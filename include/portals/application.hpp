@@ -8,6 +8,7 @@
 #include <portals/layout.hpp>
 #include <portals/layout_snapshot.hpp>
 #include <portals/render.hpp>
+#include <portals/scene_writer.hpp>
 
 namespace portals {
 
@@ -39,8 +40,8 @@ enum class ApplicationFailure {
 };
 
 /** @brief Original component error; no formatted text or borrowed exception is retained. */
-using ApplicationCause =
-  std::variant<ApplicationFailure, TerminalError, SchedulerError, TreeError, InputError, RenderError, FrameError>;
+using ApplicationCause = std::variant<ApplicationFailure, TerminalError, SchedulerError, TreeError, InputError,
+                                      RenderError, FrameError, SceneError, SceneWriterError>;
 
 /** @brief Failure after orderly shutdown, including a separate restoration failure. */
 struct ApplicationError {
@@ -72,6 +73,17 @@ enum class NativeScreenMode {
   ALTERNATE_SCREEN ///< Own an alternate screen and return to the caller's main screen on close.
 };
 
+/** @brief Opt-in mixed scene configuration, frozen before opening a session.
+ * The host supplies qualified graphics metrics and renderer; the runtime never guesses
+ * font dimensions. Preparation runs synchronously on the session executor after paint.
+ * Applications needing background preparation can use the owning scene/writer API directly.
+ */
+struct ApplicationRasterOptions {
+  std::shared_ptr<RasterRenderer> renderer; ///< Owning immutable provider registration, retained through output.
+  SceneFrameWriterOptions writer{};         ///< Explicit profile, geometry, byte limits and host output capacity.
+  SceneLimits scene{};                      ///< Paint snapshot and opaque composition limits.
+};
+
 /** @brief Finite runner and component policies; one owner services all I/O. */
 struct ApplicationOptions {
   SchedulerOptions scheduler{}; ///< Bounded existing scheduler queues and optional diagnostics.
@@ -93,6 +105,7 @@ struct ApplicationOptions {
   BackgroundOptions background{}; ///< Default synchronous-session worker limits; used only by opt-in scenes.
   NativePointerOptions
     nativePointer{}; ///< Advanced AUTO/OFF and declared host-ordering contract; defaults to cell fallback.
+  std::optional<ApplicationRasterOptions> raster{}; ///< Explicit mixed mode; empty preserves the cell-only path.
 };
 
 /** @brief Owning cumulative totals from a run or session, without samples or terminal data. */

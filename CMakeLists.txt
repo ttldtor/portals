@@ -50,7 +50,7 @@ target_include_directories(portals_utf8proc PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}
 
 add_library(portals_core STATIC src/version.cpp src/geometry.cpp src/text.cpp src/input.cpp src/cell_buffer.cpp src/render.cpp src/render/diff.cpp src/terminal/writer.cpp src/runtime/scheduler.cpp src/runtime/application.cpp src/runtime/native_application.cpp src/runtime/diagnostics.cpp src/widgets/widget.cpp src/layout/linear.cpp src/layout/grid.cpp src/layout/overlay.cpp src/widgets/focus.cpp src/widgets/event_routing.cpp src/models/model.cpp src/widgets/radio_group.cpp src/widgets/basic_controls.cpp src/widgets/numeric.cpp src/widgets/slider.cpp src/widgets/spin_box.cpp src/widgets/line_edit.cpp src/widgets/ui_ref.cpp src/widgets/managed.cpp src/views/virtual_list.cpp src/views/virtual_table.cpp src/views/scroll.cpp src/styles/style.cpp src/styles/pss.cpp src/charts/canvas.cpp src/charts/chart.cpp)
 target_sources(portals_core PRIVATE src/terminal/legacy.cpp)
-target_sources(portals_core PRIVATE src/render/raster.cpp)
+target_sources(portals_core PRIVATE src/render/raster.cpp src/render/scene_frame.cpp src/terminal/scene_writer.cpp)
 
 target_sources(portals_core PRIVATE
   src/widgets/managed_numeric.cpp
@@ -1322,7 +1322,13 @@ if(PORTALS_BUILD_TESTS)
   add_test(NAME portals.docs-raster COMMAND portals_docs_raster)
   set_tests_properties(portals.docs-raster PROPERTIES TIMEOUT 15)
 
-  foreach(raster_test IN ITEMS raster raster_paint)
+  add_executable(portals_docs_scene_frame docs/examples/guide_scene_frame.cpp)
+  target_link_libraries(portals_docs_scene_frame PRIVATE portals::core)
+  portals_enable_warnings(portals_docs_scene_frame)
+  add_test(NAME portals.docs-scene-frame COMMAND portals_docs_scene_frame)
+  set_tests_properties(portals.docs-scene-frame PROPERTIES TIMEOUT 15)
+
+  foreach(raster_test IN ITEMS raster raster_paint scene_frame scene_writer application_raster)
     add_executable(portals_${raster_test} tests/${raster_test}.cpp)
     target_link_libraries(portals_${raster_test} PRIVATE portals::core)
     target_include_directories(portals_${raster_test} SYSTEM PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/vendor/doctest")
@@ -2108,6 +2114,7 @@ if(PORTALS_BUILD_DOCS)
   list(APPEND portals_documentation_inputs docs/widget-gallery.md docs/ru/widget-gallery.md docs/button.md docs/ru/button.md docs/label.md docs/ru/label.md docs/check-box.md docs/ru/check-box.md docs/three-state.md docs/ru/three-state.md docs/password.md docs/ru/password.md docs/status-bar.md docs/ru/status-bar.md docs/border.md docs/ru/border.md docs/gauge.md docs/ru/gauge.md)
   list(APPEND portals_documentation_inputs docs/editor-contracts.md docs/ru/editor-contracts.md)
   list(APPEND portals_documentation_inputs docs/raster-resources.md docs/ru/raster-resources.md)
+  list(APPEND portals_documentation_inputs docs/mixed-scene.md docs/ru/mixed-scene.md)
   list(APPEND portals_documentation_inputs docs/log-view.md docs/ru/log-view.md)
   list(APPEND portals_documentation_inputs docs/document-view.md docs/ru/document-view.md)
   list(APPEND portals_documentation_inputs docs/document-probe-reference.md docs/ru/document-probe-reference.md)

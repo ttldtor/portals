@@ -5,9 +5,10 @@
 `RasterContext` admits bounded RGB24 storage. `WritableRaster` gives one producer
 mutable pixels; `seal` transfers the same allocation into a copyable immutable
 `RasterImage`. `Canvas::image` emits an owning image command to an optional host sink.
-These resource and paint interfaces do not yet display images in the ordinary
-`Application`: its current cell sink returns `UNSUPPORTED`. Mixed scene composition,
-terminal graphics encoding, ready-made views and streaming delivery are planned extensions.
+The default `Application` uses a cell-only sink and returns `UNSUPPORTED` for images.
+Opt-in [mixed scenes](mixed-scene.md) capture text and images and use an explicitly
+qualified renderer. A physical graphics provider, ready-made views and streaming
+delivery are separate extensions.
 
 ## Complete host-side capture example
 
@@ -73,8 +74,8 @@ intersection separately. Negative destination origins are allowed; negative exte
 out-of-source selections and unrepresentable exclusive ends fail. Empty intersections
 emit nothing. `RasterCommand` owns its image, coordinates and stamps; it contains no
 terminal byte escape hatch. A retained sink must copy or move the command, never retain
-a reference to the submit parameter, Canvas, widget or frame. Surface translation,
-ancestor clipping and mixed cell/image ordering belong to the future scene collector.
+a reference to the submit parameter, Canvas, widget or frame. The opt-in scene collector applies surface translation, ancestor clipping and shared
+cell/image ordering.
 
 `PaintContext::rasterPaint()` defaults to null, preserving existing derived sinks.
 `RenderCommand` still has only text and fill alternatives. Cell drawing and

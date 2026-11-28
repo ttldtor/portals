@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: BSL-1.0
 #include "../widgets/scroll_controls_state.hpp"
 #include "../widgets/scroll_preparation_state.hpp"
+#include "scene_paint.hpp"
 #include <portals/application.hpp>
 #include <portals/background.hpp>
 
@@ -126,6 +127,28 @@ void paintTree(WidgetTree &tree, Node<Widget> node, std::vector<RenderCommand> &
 
   for (auto child : snapshot.children) {
     paintTree(tree, child, commands, limit);
+  }
+}
+
+void paintSceneTree(WidgetTree &tree, Node<Widget> node, SceneFrame &frame) {
+  const auto snapshot = require(tree.inspect(node));
+
+  if (!snapshot.visible || !snapshot.geometry.valid) {
+    return;
+  }
+
+  std::optional<SceneError> error;
+  detail::SurfaceScenePaint sink(snapshot.geometry, frame, error);
+  auto painted = tree.paint(node, sink);
+
+  if (error) {
+    throw Failure{*error};
+  }
+
+  require(std::move(painted));
+
+  for (auto child : snapshot.children) {
+    paintSceneTree(tree, child, frame);
   }
 }
 
@@ -519,7 +542,9 @@ struct Application::State::Run {
   InputDecoder decoder;
   UiScope scope;
   SchedulerConnection<Control> channel;
-  FrameWriter writer;
+  std::optional<FrameWriter> writer;
+  std::optional<SceneFrameWriter> sceneWriter;
+  std::uint64_t rasterRevision{};
   std::optional<TerminalRead> batch;
   std::shared_ptr<const Control> pending;
   DiagnosticContext pendingContext;
@@ -592,8 +617,13 @@ struct Application::State::Run {
         error(owner.error), viewport(require(owner.ready ? owner.ready->size() : owner.legacy->size())),
         observedViewport(viewport), decoder(require(InputDecoder::create(inputOptions(state)))),
         scope(require(app.scheduler().makeScope())),
-        writer(output, state.options.writer, state.options.scheduler.diagnostics),
         frameInterval((1000u + state.options.framesPerSecond - 1) / state.options.framesPerSecond) {
+    if (state.options.raster) {
+      sceneWriter.emplace(output, state.options.raster->writer, state.options.scheduler.diagnostics);
+    } else {
+      writer.emplace(output, state.options.writer, state.options.scheduler.diagnostics);
+    }
+
     require(app.tree().invalidate(app.root(), Invalidation::LAYOUT));
     channel = require(app.scheduler().connect<Control>(
       scope,
@@ -859,6 +889,54 @@ struct Application::State::Run {
     return std::move(*frame);
   }
 
+  PreparedSceneOutput buildSceneFrame() {
+    const auto &rasterOptions = *state.options.raster;
+
+    if (rasterRevision == std::numeric_limits<std::uint64_t>::max()) {
+      throw Failure{SceneError{SceneErrorKind::INVALID_ARGUMENT}};
+    }
+
+    ++rasterRevision;
+
+    const SceneStamp stamp{1, rasterRevision, rasterRevision, rasterOptions.writer.profile.capability_revision,
+                           rasterOptions.writer.profile.identity};
+    auto frame = require(
+      SceneFrame::from(viewport, state.options.widthPolicy, rasterOptions.writer.geometry, stamp, rasterOptions.scene));
+    std::optional<Failure> failure;
+    auto framed = app.tree().frame([&] {
+      try {
+        const auto rect = require(CellRect::from({}, viewport).transform_error([](auto) {
+          return TreeError::INVALID_GEOMETRY;
+        }));
+
+        require(layoutTree(app.tree(), app.root(), rect, rect));
+        paintSceneTree(app.tree(), app.root(), frame);
+      } catch (const Failure &value) {
+        failure.emplace(value);
+      }
+    });
+
+    if (failure) {
+      throw *failure;
+    }
+
+    require(std::move(framed));
+
+    // This is the owning boundary: preparation sees no live widget text/context.
+    auto prepared = require(prepareSceneFrame(frame, state.stop.get_token()));
+
+    return require(prepareSceneOutput(std::move(prepared), rasterOptions.renderer, rasterOptions.writer.preparation,
+                                      state.stop.get_token()));
+  }
+
+  bool writerPending() const noexcept {
+    return sceneWriter ? sceneWriter->pending() : writer->pending();
+  }
+
+  TerminalWrite flushWriter(TerminalDeadline deadline, std::stop_token stop) {
+    return sceneWriter ? sceneWriter->flush(deadline, stop) : writer->flush(deadline, stop);
+  }
+
   LayoutSnapshot captureLayout() {
     std::optional<LayoutSnapshot> snapshot;
     std::optional<Failure> failure;
@@ -917,7 +995,7 @@ struct Application::State::Run {
   }
 
   void renderReady() {
-    if (writer.pending() || app.now() < nextFrame) {
+    if (writerPending() || app.now() < nextFrame) {
       return;
     }
 
@@ -941,11 +1019,29 @@ struct Application::State::Run {
     });
 
     std::optional<CellBuffer> frame;
+    std::optional<PreparedSceneOutput> mixed;
 
     phase = ApplicationPhase::RENDER;
-    state.measure(phase, [&] {
-      frame.emplace(buildFrame());
-    });
+    try {
+      state.measure(phase, [&] {
+        if (sceneWriter) {
+          mixed.emplace(buildSceneFrame());
+        } else {
+          frame.emplace(buildFrame());
+        }
+      });
+    } catch (const Failure &failure) {
+      const auto *sceneError = std::get_if<SceneError>(&failure.cause);
+      const auto *writerError = std::get_if<SceneWriterError>(&failure.cause);
+      const bool cancelled = (sceneError && sceneError->kind == SceneErrorKind::CANCELLED) ||
+                             (writerError && writerError->kind == SceneWriterErrorKind::CANCELLED);
+
+      if (state.stop.stop_requested() && cancelled) {
+        return;
+      }
+
+      throw;
+    }
 
     // arrange requests paint inside layout, but this frame has already painted it.
     // Consume that work without losing the actual submission's causal token.
@@ -955,17 +1051,23 @@ struct Application::State::Run {
 
     phase = ApplicationPhase::SUBMIT;
     state.measure(phase, [&] {
-      require(writer.submit(std::move(*frame), frameContext));
+      if (sceneWriter) {
+        const auto stamp = mixed->scene().stamp();
+
+        require(sceneWriter->submit(std::move(*mixed), stamp, frameContext));
+      } else {
+        require(writer->submit(std::move(*frame), frameContext));
+      }
     });
     ++stats.frames;
     nextFrame = app.now() + frameInterval;
   }
 
   void flushOutput() {
-    if (writer.pending()) {
+    if (writerPending()) {
       phase = ApplicationPhase::FLUSH;
       state.measure(phase, [&] {
-        const auto written = writer.flush(deadlineAt(app.now()) + state.options.outputSlice, state.stop.get_token());
+        const auto written = flushWriter(deadlineAt(app.now()) + state.options.outputSlice, state.stop.get_token());
 
         ++stats.flushes;
         stats.bytes += written.completed;
@@ -982,7 +1084,7 @@ struct Application::State::Run {
           throw Failure{TerminalError{TerminalErrorKind::SYSTEM}};
         }
 
-        if (!writer.pending()) {
+        if (!writerPending()) {
           nextFrame = app.now() + frameInterval;
         }
       });
@@ -1008,7 +1110,7 @@ struct Application::State::Run {
   bool finishedWork() const {
     return state.stop.stop_requested() ||
            (finished && !pending && !batch && app.scheduler().metrics().control.pending == 0 &&
-            !scene.hasPendingLayout() && !writer.pending());
+            !scene.hasPendingLayout() && !writerPending());
   }
 };
 
@@ -1174,6 +1276,21 @@ std::expected<std::unique_ptr<Application>, ApplicationError> Application::creat
   }
 
   try {
+    if (options.raster) {
+      auto &raster = *options.raster;
+
+      if (!raster.writer.preparation.valid()) {
+        raster.writer.preparation = require(RasterPreparationDomain::create());
+      }
+
+      require(validateSceneWriterOptions(raster.writer));
+
+      if (!raster.renderer || raster.renderer->profile() != raster.writer.profile ||
+          raster.writer.output_capacity_bytes != options.terminal.max_output_bytes) {
+        throw Failure{ApplicationFailure::INVALID_OPTIONS};
+      }
+    }
+
     auto state = std::make_unique<State>(std::move(options), clock);
 
     state->scheduler = require(Scheduler::create(state->options.scheduler, clock));

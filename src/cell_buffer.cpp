@@ -69,6 +69,13 @@ CellBuffer &CellBuffer::operator=(CellBuffer &&other) noexcept {
 
 std::expected<CellBuffer, CellBufferError> CellBuffer::from(CellSize size, WidthPolicy policy,
                                                             CellBufferLimits limits) {
+  return fromWithBudget(size, policy, limits, nullptr, nullptr);
+}
+
+std::expected<CellBuffer, CellBufferError> CellBuffer::fromWithBudget(CellSize size, WidthPolicy policy,
+                                                                      CellBufferLimits limits,
+                                                                      void (*spend)(void *, std::size_t),
+                                                                      void *budget) {
   const auto coordinate_limit = static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max());
   const auto id_count_limit = static_cast<std::size_t>(std::numeric_limits<std::uint32_t>::max());
   std::size_t maximum_bytes = sizeof(CellBuffer);
@@ -103,14 +110,30 @@ std::expected<CellBuffer, CellBufferError> CellBuffer::from(CellSize size, Width
     result.cell_count_ = *cell_count;
 
     if (*cell_count != 0) {
-      result.cells_ = std::make_unique<Cell[]>(*cell_count);
+      result.cells_ = detail::makeBudgetedArray<Cell>(*cell_count, spend, budget);
     }
 
-    result.glyphs_ = std::make_unique<GlyphRecord[]>(limits.max_glyphs);
-    result.bytes_ = std::make_unique_for_overwrite<char[]>(limits.max_glyph_bytes);
-    result.styles_ = std::make_unique<CellStyle[]>(limits.max_styles);
+    result.glyphs_ = detail::makeBudgetedArray<GlyphRecord>(limits.max_glyphs, spend, budget);
 
-    result.clear();
+    if (spend) {
+      spend(budget, 1);
+    }
+
+    result.bytes_ = detail::makeUninitializedArray<char>(limits.max_glyph_bytes);
+    result.styles_ = detail::makeBudgetedArray<CellStyle>(limits.max_styles, spend, budget);
+
+    if (spend) {
+      spend(budget, sizeof(GlyphRecord) + sizeof(CellStyle) + 1);
+    }
+
+    // Cell storage is already initialized. Establish the default intern records
+    // directly instead of clearing the entire surface a second time.
+    result.glyphs_[0] = {0, 1, 1};
+    result.bytes_[0] = ' ';
+    result.styles_[0] = {};
+    result.glyph_count_ = 1;
+    result.byte_count_ = 1;
+    result.style_count_ = 1;
 
     return result;
   } catch (const std::bad_alloc &) {
@@ -193,13 +216,62 @@ std::expected<void, CellBufferError> CellBuffer::put(CellPoint position, const G
   const auto glyph_bytes = grapheme.display == TextDisplay::UNSUPPORTED
                              ? std::string_view("?")
                              : text.bytes().substr(grapheme.byte_begin, grapheme.byte_end - grapheme.byte_begin);
+
+  return putDisplay(position, glyph_bytes, grapheme.cells, style);
+}
+
+std::expected<void, CellBufferError> CellBuffer::putDisplay(CellPoint position, std::string_view glyph_bytes,
+                                                            std::uint8_t columns, CellStyle style,
+                                                            void (*spend)(void *, std::size_t), void *budget) {
+  if (!contains(position)) {
+    return std::unexpected(CellBufferError::OUT_OF_BOUNDS);
+  }
+
+  if (columns == 2 && position.x == size_.width - 1) {
+    return std::unexpected(CellBufferError::WIDE_AT_EDGE);
+  }
+
+  const auto charge = [spend, budget](std::size_t units) {
+    if (spend) {
+      spend(budget, units);
+    }
+  };
+  const auto sameBytes = [spend, &charge](std::string_view left, std::string_view right) {
+    if (!spend) {
+      return left == right;
+    }
+
+    if (left.size() != right.size()) {
+      charge(1);
+
+      return false;
+    }
+
+    constexpr std::size_t COMPARE_CHUNK = 4096;
+
+    for (std::size_t offset = 0; offset < left.size();) {
+      const auto count = std::min(COMPARE_CHUNK, left.size() - offset);
+
+      charge(count);
+
+      if (left.substr(offset, count) != right.substr(offset, count)) {
+        return false;
+      }
+
+      offset += count;
+    }
+
+    return true;
+  };
   std::size_t glyph_id = 0;
 
   for (; glyph_id < glyph_count_; ++glyph_id) {
     const auto &candidate = glyphs_[glyph_id];
 
-    if (candidate.columns == grapheme.cells &&
-        std::string_view(bytes_.get() + candidate.offset, candidate.bytes) == glyph_bytes) {
+    charge(1);
+
+    if (candidate.columns == columns &&
+        sameBytes(std::string_view(bytes_.get() + candidate.offset, candidate.bytes), glyph_bytes)) {
       break;
     }
   }
@@ -207,6 +279,8 @@ std::expected<void, CellBufferError> CellBuffer::put(CellPoint position, const G
   std::size_t style_id = 0;
 
   for (; style_id < style_count_; ++style_id) {
+    charge(1);
+
     if (styles_[style_id] == style) {
       break;
     }
@@ -226,11 +300,25 @@ std::expected<void, CellBufferError> CellBuffer::put(CellPoint position, const G
     return std::unexpected(CellBufferError::STYLE_LIMIT);
   }
 
-  // All coordinate, policy and pool-capacity checks precede this commit point.
-  // From here onward every operation uses preallocated storage and cannot fail.
+  // Copying a new glyph only touches unused pool bytes. A preparation budget
+  // rejection during this copy leaves counts and observable cells unchanged.
   if (glyph_id == glyph_count_) {
-    std::ranges::copy(glyph_bytes, bytes_.get() + byte_count_);
-    glyphs_[glyph_id] = {byte_count_, glyph_bytes.size(), grapheme.cells};
+    if (spend) {
+      constexpr std::size_t COPY_CHUNK = 4096;
+
+      for (std::size_t offset = 0; offset < glyph_bytes.size();) {
+        const auto count = std::min(COPY_CHUNK, glyph_bytes.size() - offset);
+
+        charge(count);
+        std::ranges::copy(glyph_bytes.substr(offset, count), bytes_.get() + byte_count_ + offset);
+        offset += count;
+      }
+    } else {
+      std::ranges::copy(glyph_bytes, bytes_.get() + byte_count_);
+    }
+
+    // No callbacks or failing operations remain after this commit point.
+    glyphs_[glyph_id] = {byte_count_, glyph_bytes.size(), columns};
     byte_count_ += glyph_bytes.size();
     ++glyph_count_;
   }
@@ -244,16 +332,16 @@ std::expected<void, CellBufferError> CellBuffer::put(CellPoint position, const G
 
   clearGlyph(destination);
 
-  if (grapheme.cells == 2) {
+  if (columns == 2) {
     clearGlyph(destination + 1);
   }
 
   const GlyphId glyph{static_cast<std::uint32_t>(glyph_id)};
   const StyleId interned_style{static_cast<std::uint32_t>(style_id)};
 
-  cells_[destination] = {glyph, interned_style, CellKind::LEAD, grapheme.cells};
+  cells_[destination] = {glyph, interned_style, CellKind::LEAD, columns};
 
-  if (grapheme.cells == 2) {
+  if (columns == 2) {
     cells_[destination + 1] = {glyph, interned_style, CellKind::CONTINUATION, 0};
   }
 

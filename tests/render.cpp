@@ -8,19 +8,28 @@
 #include <iostream>
 #include <limits>
 #include <new>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
 
 namespace {
-bool fail_next_scalar_allocation = false;
+std::optional<std::size_t> fail_after_scalar_allocations;
+std::size_t scalar_allocations{};
 } // namespace
 
-// Keep array allocation separate so failure targets renderer temporary storage.
+// Count scalar allocations so the probe can skip CellBuffer's allocator-backed storage.
 void *operator new(std::size_t bytes) {
-  if (fail_next_scalar_allocation) {
-    fail_next_scalar_allocation = false;
+  ++scalar_allocations;
+
+  if (fail_after_scalar_allocations && *fail_after_scalar_allocations == 0) {
+    fail_after_scalar_allocations.reset();
+
     throw std::bad_alloc();
+  }
+
+  if (fail_after_scalar_allocations) {
+    --*fail_after_scalar_allocations;
   }
 
   if (auto *memory = std::malloc(bytes == 0 ? 1 : bytes)) {
@@ -401,12 +410,21 @@ void temporaryAllocationFailure() {
   const auto value = text("x");
   const std::array<RenderCommand, 1> commands{TextCommand{{0, 0}, value, rect(0, 0, 1, 1)}};
 
-  fail_next_scalar_allocation = true;
+  const auto before = scalar_allocations;
+
+  {
+    const auto buffer = CellBuffer::from({1, 1}, {}, limits().buffer);
+
+    check(buffer.has_value(), "buffer allocation probe succeeds");
+  }
+
+  // Derive the buffer's allocation count instead of depending on its allocator family.
+  fail_after_scalar_allocations = scalar_allocations - before;
 
   const auto result = renderFullFrame({1, 1}, commands, {}, limits());
 
   errorKind(result, RenderErrorKind::ALLOCATION_FAILURE, "temporary allocation failure returns no frame");
-  check(!fail_next_scalar_allocation, "failure injection reached renderer temporary allocation");
+  check(!fail_after_scalar_allocations, "failure injection reached renderer temporary allocation");
   cell(render({1, 1}, commands), {0, 0}, "x");
 }
 

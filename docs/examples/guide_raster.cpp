@@ -8,7 +8,7 @@
 #include <optional>
 
 // An embedding host owns this bounded one-command collector.
-// The ordinary Application renderer currently accepts only cell commands.
+// Application's default renderer accepts only cell commands; mixed mode is opt-in.
 class Capture final : public portals::PaintContext, public portals::RasterPaintContext {
 public:
   explicit Capture(std::uint64_t domain) : domain_(domain) {

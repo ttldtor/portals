@@ -7,6 +7,13 @@ planned work is not included. An **Unreleased** heading has no publication date.
 
 ### Added
 
+- Mixed scenes capture owning text, fills and RGB image placements, resolve opaque
+  clipping and overlap, and prepare bounded visible tiles. The opt-in scene writer
+  combines cell and graphics damage in one retryable transaction, with shared
+  preparation quotas and explicit terminal qualification. Application can use a
+  supplied renderer and graphics geometry; the default cell-only path remains.
+  Physical graphics providers and streaming views are separate extensions.
+
 - SpinBox adds standard, compact and arrow button skins through the fluent API and
   loaded scenes. The existing editor and step-button classes remain independently
   stylable; both buttons also share the `spin-box-button` class. The complete

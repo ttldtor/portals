@@ -1,5 +1,6 @@
 // Copyright (c) 2026 ttldtor.
 // SPDX-License-Identifier: BSL-1.0
+#include "output_progress.hpp"
 #include <portals/diff.hpp>
 #include <utility>
 
@@ -117,39 +118,14 @@ TerminalWrite FrameWriter::flush(TerminalDeadline deadline, std::stop_token stop
   try {
     // Submit once, then retry only the transport-owned suffix after a known stop/deadline.
     // Re-submitting the original batch would duplicate bytes already accepted.
-    if (!submitted_) {
-      auto accepted = output_.submit(std::move(bytes_));
+    auto result = detail::flushOutputBatch(output_, bytes_, remaining_, submitted_, deadline, stop);
 
-      if (!accepted) {
-        return failure(accepted.error());
-      }
-
-      submitted_ = true;
-    }
-
-    auto result = output_.flush(deadline, stop);
-
-    if (result.status == TerminalStatus::FAILED || result.error) {
-      result.status = TerminalStatus::FAILED;
-
-      if (!result.error) {
-        result.error = TerminalError{TerminalErrorKind::SYSTEM};
-      }
+    if (result.status == TerminalStatus::FAILED) {
 
       poison();
 
       return result;
     }
-
-    // Transport accounting is a trust boundary: inconsistent progress is just as
-    // unsafe as an explicit error. Never infer a displayed frame from accepted bytes.
-    if (result.completed > remaining_ || result.pending != remaining_ - result.completed ||
-        result.status == TerminalStatus::END_OF_INPUT ||
-        (result.status == TerminalStatus::PROGRESS && result.pending != 0)) {
-      return failure({TerminalErrorKind::SYSTEM});
-    }
-
-    remaining_ = result.pending;
 
     // Only complete, consistent output promotes the desired frame to our historical
     // terminal belief. Partial writes retain the previous committed frame.
