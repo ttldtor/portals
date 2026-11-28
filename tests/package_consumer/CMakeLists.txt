@@ -1438,6 +1438,17 @@ if(MSVC)
   target_compile_options(portals_document_hex_resource_consumer PRIVATE /utf-8)
 endif()
 
+add_executable(portals_raster_consumer raster.cpp raster_header.cpp raster_paint_header.cpp)
+target_link_libraries(portals_raster_consumer PRIVATE portals::core)
+set_target_properties(portals_raster_consumer PROPERTIES CXX_EXTENSIONS OFF)
+if(MSVC)
+  target_compile_options(portals_raster_consumer PRIVATE /W4 /WX /utf-8)
+else()
+  target_compile_options(portals_raster_consumer PRIVATE -Wall -Wextra -Wpedantic -Werror)
+endif()
+add_test(NAME consumer.raster COMMAND portals_raster_consumer)
+set_tests_properties(consumer.raster PROPERTIES TIMEOUT 15)
+
 # Keep this block last: package_fixture.cmake extracts its tail into an isolated project.
 # Snapshot all declarations at the end of directory processing.
 function(portalsDefinePackageGroups)

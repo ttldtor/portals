@@ -138,3 +138,5 @@ frame is supplied. There is no output encoding or terminal I/O here.
 
 
 </details>
+
+[Raster resource and optional paint contracts](raster-resources.md).

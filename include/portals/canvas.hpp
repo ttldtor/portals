@@ -1,13 +1,15 @@
 // Copyright (c) 2026 ttldtor.
 // SPDX-License-Identifier: BSL-1.0
 #pragma once
+#include <portals/raster_paint.hpp>
 #include <portals/widget_types.hpp>
 
 namespace portals {
 /** @brief Synchronous clipped cell drawing inside a retained widget's paint hook.
  * The context and optional brush are borrowed through the enclosing frame. Commands use
  * widget-local coordinates; the frame sink applies surface translation and ancestor clipping.
- * No I/O, allocation, model access or invalidation. Discard the frame's commands on error.
+ * No I/O, pixel allocation, model access or invalidation. Cell commands borrow text; raster commands own their image
+ * lease. Discard the frame's commands on error.
  */
 class Canvas {
 public:
@@ -32,6 +34,26 @@ public:
    * @return Success, invalid brush, or the first sink error; earlier commands may already be submitted.
    */
   std::expected<void, TreeError> line(CellPoint first, CellPoint last, CellStyle style = {});
+
+  /** @brief Submit an immutable image in explicit local graphics units.
+   * @param image Owning RGB resource; its pixel storage is never copied by painting.
+   * @param destination Complete local placement; negative origins are allowed.
+   * @param source Half-open selection inside the original image, independent of clipping.
+   * @param z Ascending paint order; equal values preserve command order.
+   * @return Success for visible submission or an empty intersection; checked geometry,
+   * unsupported sink, foreign domain, allocation or extension failure otherwise.
+   * @note Uses only captured sink metrics. No decoding, encoding, scheduling or I/O.
+   * Retained commands own their resource; this Canvas/context is never retained.
+   */
+  std::expected<void, RasterError> image(const RasterImage &image, CanvasPixelRect destination, ImagePixelRect source,
+                                         std::int32_t z = 0);
+
+  /** @brief Place the complete immutable source image.
+   * @param image Owning RGB resource; an empty handle is invalid.
+   * @param destination Local placement in explicit graphics units.
+   * @return The same checked result as image with the complete source rectangle.
+   */
+  std::expected<void, RasterError> image(const RasterImage &image, CanvasPixelRect destination);
 
 private:
   PaintContext &context_;

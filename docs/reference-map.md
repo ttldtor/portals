@@ -105,3 +105,5 @@ for source revisions and update rules.
 
 - [Text anchors, document selection and savepoints](text-anchors.md).
 - [Portable navigation metadata and provider codecs](navigation-checkpoint.md).
+
+- [RGB resources and Canvas image commands](raster-resources.md).
