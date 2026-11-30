@@ -459,7 +459,8 @@ TEST_CASE("resource classes preserve absent empty and explicit factory overrides
         REQUIRE(commands < expectedClips.size());
         std::visit(
           [this](const auto &command) {
-            if constexpr (std::same_as<std::remove_cvref_t<decltype(command)>, ShadowCommand>) {
+            if constexpr (std::same_as<std::remove_cvref_t<decltype(command)>, ShadowCommand> ||
+                          std::same_as<std::remove_cvref_t<decltype(command)>, TexturedShadowCommand>) {
               FAIL_CHECK("class-style fixture does not request a shadow");
             } else {
               CHECK(command.style.foreground == RgbColor{1, 2, 3});

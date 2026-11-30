@@ -4,6 +4,7 @@
 
 #include <bit>
 #include <portals/detail/pss_data.hpp>
+#include <portals/detail/pss_shadow_texture.hpp>
 
 namespace portals::detail {
 /** @brief Admission policy; both modes share the complete PSS v0 grammar. */
@@ -46,7 +47,7 @@ constexpr std::size_t pssGlyphIndex(PssProperty property) noexcept {
  * @return Whether it selects one of the state-independent shadow leaves.
  */
 constexpr bool pssShadowProperty(PssProperty property) noexcept {
-  return property >= PssProperty::SHADOW && property <= PssProperty::SHADOW_OPACITY;
+  return property >= PssProperty::SHADOW && property <= PssProperty::SHADOW_TEXTURE;
 }
 
 inline constexpr std::string_view PSS_ROLE_PROPERTY_PREFIX = "role-";
@@ -223,7 +224,8 @@ inline constexpr std::array<std::string_view, PSS_PROPERTY_COUNT> PSS_PROPERTY_N
   "shadow-offset-x",
   "shadow-offset-y",
   "shadow-color",
-  "shadow-opacity"};
+  "shadow-opacity",
+  "shadow-texture"};
 /** @brief Pseudo-state names in the existing StyleState order after ANY. */
 inline constexpr std::array<std::string_view, 6> PSS_STATE_NAMES{"normal",   "focused", "disabled",
                                                                  "selected", "header",  "caret"};
@@ -792,7 +794,28 @@ private:
     const auto valueLocation = location_;
     std::string_view text;
 
-    if (peek() == '\'' || peek() == '"') {
+    if (view(*name) == "shadow-texture" && (peek() == '\'' || peek() == '"')) {
+      const auto begin = location_.offset;
+      char quote{};
+      bool escaped{};
+      while (peek() != '\0' && (quote || (peek() != ';' && peek() != '}'))) {
+        const auto character = peek();
+        if (escaped) {
+          escaped = false;
+        } else if (quote && character == '\\') {
+          escaped = true;
+        } else if (quote && character == quote) {
+          quote = 0;
+        } else if (!quote && (character == '\'' || character == '"')) {
+          quote = character;
+        }
+        advance();
+      }
+      if (quote || escaped) {
+        return failAt(PssErrorCode::INVALID_VALUE, valueLocation, "Unterminated shadow texture row");
+      }
+      text = source_.substr(begin, location_.offset - begin);
+    } else if (peek() == '\'' || peek() == '"') {
       const auto quote = peek();
       advance();
       const auto begin = location_.offset;
@@ -846,12 +869,25 @@ private:
     declaration.roleName = roleName;
 
     const auto opening = valueLocation.offset < source_.size() ? source_[valueLocation.offset] : '\0';
-    if (!pssGlyphProperty(property) && (opening == '\'' || opening == '"')) {
+    if (!pssGlyphProperty(property) && property != PssProperty::SHADOW_TEXTURE && (opening == '\'' || opening == '"')) {
       return failAt(PssErrorCode::INVALID_VALUE, valueLocation, "Quoted values require a literal glyph property",
                     propertyName);
     }
 
-    if (pssGlyphProperty(property)) {
+    if (property == PssProperty::SHADOW_TEXTURE) {
+      if (opening == '\'' || opening == '"') {
+        declaration.pattern = static_cast<std::int32_t>(ShadowTexturePattern::CUSTOM);
+        declaration.glyph = text;
+      } else {
+        constexpr std::array<std::string_view, 8> NAMES{"none", "light",        "medium", "dense",
+                                                        "dots", "checkerboard", "slash",  "backslash"};
+        const auto selected = std::ranges::find(NAMES, text);
+        if (selected == NAMES.end()) {
+          return failAt(PssErrorCode::INVALID_VALUE, valueLocation, "Invalid shadow texture", propertyName);
+        }
+        declaration.pattern = static_cast<std::int32_t>(selected - NAMES.begin());
+      }
+    } else if (pssGlyphProperty(property)) {
       if ((opening != '\'' && opening != '"') || text.size() > DEFAULT_SCROLLBAR_GLYPH_BYTES) {
         return failAt(PssErrorCode::INVALID_VALUE, valueLocation, "Expected quoted scrollbar glyph (at most 64 bytes)",
                       propertyName);
@@ -1002,7 +1038,7 @@ private:
  * @param destination Existing declarations updated with last-occurrence semantics.
  */
 constexpr void assignPssDeclaration(PssProperty property, PssValue value, StyleDeclarations &destination) {
-  if (pssGlyphProperty(property) || pssRoleProperty(property)) {
+  if (pssGlyphProperty(property) || pssRoleProperty(property) || property == PssProperty::SHADOW_TEXTURE) {
     return;
   }
 
@@ -1364,6 +1400,8 @@ constexpr void assignPssDeclaration(PssProperty property, PssValue value, StyleD
     break;
   case PssProperty::SHADOW_OPACITY:
     destination.shadow.opacity = static_cast<std::uint8_t>(value.width);
+    break;
+  case PssProperty::SHADOW_TEXTURE:
     break;
   case PssProperty::MIN_WIDTH:
     destination.minWidth = value.width;

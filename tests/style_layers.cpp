@@ -2830,3 +2830,31 @@ TEST_CASE("semantic palette staging failures preserve its previous published rev
   CHECK(failures > 0);
   CHECK(succeeded);
 }
+
+TEST_CASE("textured shadow owning sources survive layer add replacement update and unrelated staging") {
+  Fixture fixture;
+  take(fixture.engine.enableLayers());
+  StyleLayerHandle layer;
+  {
+    const auto source = take(parsePss(R"(Widget { shadow: solid; shadow-texture: "░ ", " ░" / ". ", " ."; })"));
+    layer = take(fixture.engine.addLayer(StyleTier::APPLICATION, "texture", source));
+  }
+  const auto first = fixture.read();
+  REQUIRE(first.shadowPaint);
+  CHECK(first.shadowTexture.builtin() == ShadowTexturePattern::CUSTOM);
+  CHECK(first.shadowPaint->tile->size() == CellSize{2, 2});
+  CHECK_FALSE(first.shadowPaint->tile->graphemeIndex(1, 0));
+
+  take(fixture.engine.addLayer(StyleTier::USER, "unrelated", foreground(RED)));
+  CHECK(fixture.read().shadowTexture == first.shadowTexture);
+  CHECK(fixture.read().shadowPaint == first.shadowPaint);
+
+  take(fixture.engine.replaceLayer(layer, take(parsePss("Widget { shadow: solid; shadow-texture: medium; }"))));
+  REQUIRE(fixture.read().shadowPaint);
+  CHECK(fixture.read().shadowTexture == ShadowTexture::medium());
+
+  const std::array updates{StyleLayerUpdate{layer, take(parsePss("Widget { shadow: solid; shadow-texture: dots; }"))}};
+  take(fixture.engine.updateLayers(updates));
+  REQUIRE(fixture.read().shadowPaint);
+  CHECK(fixture.read().shadowTexture == ShadowTexture::dots());
+}

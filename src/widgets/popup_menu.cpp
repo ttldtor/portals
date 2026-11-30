@@ -103,7 +103,8 @@ public:
             translated.area = *area;
             translated.clip = *clip;
 
-            if constexpr (std::same_as<std::decay_t<decltype(value)>, ShadowCommand>) {
+            if constexpr (std::same_as<std::decay_t<decltype(value)>, ShadowCommand> ||
+                          std::same_as<std::remove_cvref_t<decltype(value)>, TexturedShadowCommand>) {
               const auto occluder = value.occluder.translated(offset_);
 
               if (!occluder) {
@@ -543,7 +544,7 @@ std::expected<CellSize, TreeError> PopupMenu::measure(CellSize available) {
 
       // A child begins at its parent's selected row, so the plane includes each cumulative row offset.
       desired.height = std::max(desired.height, static_cast<std::int32_t>(std::min<std::int64_t>(
-        offset + height, state_->options.maximumPanelSize.height)));
+                                                  offset + height, state_->options.maximumPanelSize.height)));
       offset += panel.selected.value_or(first) - std::min(first, panel.selected.value_or(first));
     }
 

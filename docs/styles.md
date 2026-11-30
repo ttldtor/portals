@@ -488,3 +488,78 @@ Native frame owners must handle the additional owning `ShadowCommand` and use
 `NodeSnapshot::decorationClip` for that command, retaining the ordinary clip for
 text and fills. `Widget::paintShadow` lets a custom multi-part control choose
 its actual casters. Rebuild native consumers after this interface change.
+
+### Textured shadows {#styles-shadow-textures}
+
+Use a texture to draw a repeated cell pattern instead of a plain shadow:
+
+```cpp
+| ui::shadow(note, {.mode = ShadowMode::SOLID,
+                    .color = RgbColor{105, 119, 131},
+                    .texture = ShadowTexture::checkerboard()})
+```
+
+The built-in `ShadowTexture` factories are `light`, `medium`, `dense`, `dots`,
+`checkerboard`, `slash` and `backslash`. Each supplies Unicode and ASCII forms.
+The normal `glyph-profile: ascii` selection chooses the ASCII form. Other
+profiles try the Unicode tile, then ASCII if the captured width policy rejects
+its one-cell glyphs. Textures provide these two maps, without an additional
+Nerd Font map; both admission fallback choices therefore reach ASCII after
+Unicode rejection. This does not detect installed fonts.
+
+In PSS, `shadow-texture` takes a preset name, `none`, or quoted rows separated
+by commas. An optional `/` introduces the ASCII rows of the same tile:
+
+```css
+#note {
+  shadow: solid;
+  shadow-color: #697783;
+  shadow-texture: "░ ", " ░" / ". ", " .";
+}
+```
+
+Rows must form a rectangle of one-cell graphemes. An ASCII space is a transparent
+hole; a non-space cell is selected. Both forms must have the same dimensions and
+holes. Invalid UTF-8, controls, wide glyphs, ragged rows and mismatching masks are
+errors. Without explicit ASCII rows, custom patterns use `#` for selected cells.
+Typed code creates an owning custom source with `ShadowTexture::fromRows` and
+checks its `std::expected` result. The factory copies caller-provided rows;
+subsequent changes to those strings do not change the texture.
+
+`solid` textures draw glyphs in `shadow-color`, retain the underlying background
+and ignore opacity. `overlay` textures use only the cell mask: selected cells tint
+existing colors, preserving text and attributes. For example, slash and backslash
+have the same fully selected overlay mask; their glyph shapes matter in solid
+mode. `shadow-texture: none` removes only the texture, retaining the ordinary
+shadow mode and colors. Set `shadow: none` to disable the entire effect.
+
+The tile origin follows the full shifted caster, before clipping. A wide underlying
+grapheme remains unchanged if any of its cells is a hole, outside the shadow area
+or clip, or inside the caster. Textures do not change layout, focus or hit testing;
+leave spacing when the shadow should remain visible between neighboring controls.
+
+The [complete texture comparison](examples/guide_shadow_textures.cpp) displays all
+presets and custom Unicode/ASCII tiles with live theme selection:
+
+\include guide_shadow_textures.cpp
+
+![Textured shadows in Nord](images/shadow-textures-dark.gif)
+
+![Textured shadows in Latte](images/shadow-textures-light.gif)
+
+Preparation owns and validates the tile before style publication. Normal shadows
+continue to use `ShadowCommand`; textured shadows use `TexturedShadowCommand`,
+which owns a shared immutable payload. Custom native frame collectors must handle
+both alternatives, translate the full `area` and `occluder`, and apply the ancestor
+`NodeSnapshot::decorationClip`. Do not intersect `area` before rendering: that would
+restart the pattern. `renderFullFrame` checks tile policy and byte limits even for
+offscreen commands. Native applications using a non-default width policy should
+supply it as the fourth `StyleEngine` constructor argument; managed scenes do this
+automatically. Rebuild native consumers after changing the render command variant.
+
+For native typed rules, set scalar leaves on `rule.declarations.shadow` and assign
+`rule.shadowTexture = ShadowTexture::dots()`. The scalar field uses
+`ShadowAppearanceDeclarations`, which remains a literal type for compile-time PSS.
+Code that explicitly assigned a named `ShadowDeclarations` value to that field
+must use the scalar type instead; brace initialization of scalar leaves is unchanged.
+The scoped `ui::shadow` helper continues to take the complete `ShadowDeclarations`.

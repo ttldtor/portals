@@ -389,6 +389,40 @@ std::string shadowRules(const ShadowDeclarations &appearance) {
     rules += " shadow-opacity: " + std::to_string(*appearance.opacity) + ";";
   }
 
+  if (appearance.texture) {
+    constexpr std::array<std::string_view, 8> NAMES{"none", "light",        "medium", "dense",
+                                                    "dots", "checkerboard", "slash",  "backslash"};
+    rules += " shadow-texture: ";
+    if (appearance.texture->builtin() == ShadowTexturePattern::CUSTOM) {
+      const auto appendRows = [&](std::span<const std::string> rows) {
+        bool first = true;
+        for (const auto &row : rows) {
+          if (!first) {
+            rules += ", ";
+          }
+          first = false;
+          rules += '"';
+          for (const char character : row) {
+            if (character == '"' || character == '\\') {
+              rules += '\\';
+            }
+            rules += character;
+          }
+          rules += '"';
+        }
+      };
+      appendRows(appearance.texture->unicodeRows());
+      if (!appearance.texture->asciiRows().empty()) {
+        rules += " / ";
+        appendRows(appearance.texture->asciiRows());
+      }
+    } else {
+      const auto pattern = static_cast<std::size_t>(appearance.texture->builtin());
+      rules += pattern < NAMES.size() ? NAMES[pattern] : "invalid";
+    }
+    rules += ';';
+  }
+
   rules += " }";
 
   return rules;

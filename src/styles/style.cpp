@@ -46,6 +46,15 @@ StyleError error(TreeError cause, std::string_view message) {
 // Lookup is logarithmic in live/staged values, followed by equality checks within a hash bucket.
 template <class T> using StyleBlockIndex = std::multimap<std::size_t, std::shared_ptr<const T>>;
 
+bool samePreparedShadow(const std::shared_ptr<const PreparedTexturedShadow> &left,
+                        const std::shared_ptr<const PreparedTexturedShadow> &right) noexcept {
+  return left == right || (left && right && *left == *right);
+}
+
+bool matchesPreparedStyle(const StyleSnapshot &snapshot, const ComputedStyle &next) noexcept {
+  return snapshot == next && (!next.shadowPaint || samePreparedShadow(snapshot.texturedShadow(), next.shadowPaint));
+}
+
 template <class T> void seedStyleBlock(StyleBlockIndex<T> &index, const std::shared_ptr<const T> &value) {
   if (!value) {
     return;
@@ -298,7 +307,7 @@ ComputedStyle resolveRules(const Visit &visit, const StyleTarget &target, Comput
   const bool preserveSegments = defaults.scrollbarThumbSegments.has_value();
   std::optional<CascadeRank> rank;
   std::array<std::optional<CascadeRank>, 5> sizingRanks;
-  std::array<std::optional<CascadeRank>, 5> shadowRanks;
+  std::array<std::optional<CascadeRank>, 6> shadowRanks;
   visit([&](const StyleRule &rule, auto &&makeRank) {
     // Test applicability once before inspecting any extension leaves. Using the selector's own
     // state preserves state-specific declarations for their later per-state paint resolution.
@@ -326,7 +335,7 @@ ComputedStyle resolveRules(const Visit &visit, const StyleTarget &target, Comput
                     hasPaintDeclarations(values.scrollbarThumbBody) || hasPaintDeclarations(values.scrollbarThumbEnd) ||
                     hasPaintDeclarations(values.scrollbarThumbSingle);
 
-    if ((!values.minWidth && !rule.sizing && values.shadow.empty()) ||
+    if ((!values.minWidth && !rule.sizing && values.shadow.empty() && !rule.shadowTexture) ||
         !matches(rule.selector, target, StyleState::ANY, readOnly)) {
       return;
     }
@@ -378,6 +387,15 @@ ComputedStyle resolveRules(const Visit &visit, const StyleTarget &target, Comput
 
     applyOffset(values.shadow.offsetX, true, 1);
     applyOffset(values.shadow.offsetY, false, 2);
+
+    if (rule.shadowTexture && (!shadowRanks[5] || candidate >= *shadowRanks[5])) {
+      shadowRanks[5] = candidate;
+      defaults.shadowTexture = *rule.shadowTexture;
+      defaults.shadowPaint.reset();
+      if (!defaults.shadow && !defaults.shadowTexture.empty()) {
+        defaults.shadow = ShadowStyle{.mode = ShadowMode::NONE};
+      }
+    }
 
     if (rule.sizing) {
       applySizing(rule.sizing->width, &StyleSizing::width, 0);
@@ -568,7 +586,7 @@ std::expected<void, StyleError> validate(const StyleSheet &sheet) {
       return !value || *value >= 0;
     };
     const auto &sizing = rule.sizing ? *rule.sizing : StyleSizing{};
-    const bool metrics = d.minWidth || rule.sizing || !d.shadow.empty();
+    const bool metrics = d.minWidth || rule.sizing || !d.shadow.empty() || rule.shadowTexture;
 
     if ((d.shadow.mode && (*d.shadow.mode < ShadowMode::NONE || *d.shadow.mode > ShadowMode::SOLID)) ||
         (d.shadow.opacity && *d.shadow.opacity > 100)) {
@@ -849,8 +867,8 @@ StyleSheet catppuccinLatteTheme() {
                           .heading = {0xFE, 0x64, 0x0B}});
 }
 
-StyleEngine::StyleEngine(WidgetTree &tree, std::size_t maxBindings, StyleRoleLimits roleLimits)
-    : tree_(tree), maxBindings_(maxBindings), roleLimits_(roleLimits) {
+StyleEngine::StyleEngine(WidgetTree &tree, std::size_t maxBindings, StyleRoleLimits roleLimits, WidthPolicy widthPolicy)
+    : tree_(tree), maxBindings_(maxBindings), roleLimits_(roleLimits), widthPolicy_(widthPolicy) {
 }
 
 ComputedStyle StyleEngine::resolve(const StyleSheet &sheet, const LayerState &state, const StyleTarget &target,
@@ -1278,10 +1296,10 @@ StyleEngine::mutate(Mutation mutation, StyleLayerOptions options, StyleTier tier
         partCount(d.sliderFill) + partCount(d.sliderThumb) + d.foreground.has_value() + d.background.has_value() +
         d.bold.has_value() + d.italic.has_value() + d.underline.has_value() + d.minWidth.has_value() +
         d.shadow.mode.has_value() + d.shadow.offsetX.has_value() + d.shadow.offsetY.has_value() +
-        d.shadow.color.has_value() + d.shadow.opacity.has_value() + sizing.width.has_value() +
-        sizing.height.has_value() + sizing.maxWidth.has_value() + sizing.minHeight.has_value() +
-        sizing.maxHeight.has_value() + d.scrollbarTrackPattern.has_value() + d.scrollbarThumbPattern.has_value() +
-        d.scrollbarArrowPattern.has_value() +
+        d.shadow.color.has_value() + d.shadow.opacity.has_value() + rule.shadowTexture.has_value() +
+        sizing.width.has_value() + sizing.height.has_value() + sizing.maxWidth.has_value() +
+        sizing.minHeight.has_value() + sizing.maxHeight.has_value() + d.scrollbarTrackPattern.has_value() +
+        d.scrollbarThumbPattern.has_value() + d.scrollbarArrowPattern.has_value() +
         (rule.scrollbarGlyphs ? std::ranges::count_if(*rule.scrollbarGlyphs,
                                                       [](const auto &leaf) {
                                                         return bool(leaf);
@@ -1301,6 +1319,16 @@ StyleEngine::mutate(Mutation mutation, StyleLayerOptions options, StyleTier tier
           if (!charge(bytes, sizeof(StyleRolePatch), options.maxOwnedBytes) || !chargeString(patch.name) ||
               !charge(declarations, partCount(patch.paint), options.maxDeclarations)) {
             return std::unexpected(error(TreeError::INVALID_ARGUMENT, "Semantic role payload budget exhausted"));
+          }
+        }
+      }
+
+      if (rule.shadowTexture) {
+        for (const auto rows : {rule.shadowTexture->unicodeRows(), rule.shadowTexture->asciiRows()}) {
+          for (const auto &row : rows) {
+            if (!charge(bytes, sizeof(std::string), options.maxOwnedBytes) || !chargeString(row)) {
+              return std::unexpected(error(TreeError::INVALID_ARGUMENT, "Shadow texture payload budget exhausted"));
+            }
           }
         }
       }
@@ -1390,6 +1418,7 @@ StyleEngine::mutate(Mutation mutation, StyleLayerOptions options, StyleTier tier
 
         copied.declarations = rule.declarations;
         copied.scrollbarGlyphs = rule.scrollbarGlyphs;
+        copied.shadowTexture = rule.shadowTexture;
         copied.sizing = rule.sizing;
         if (rule.roles) {
           copied.roles = std::make_shared<const std::vector<StyleRolePatch>>(*rule.roles);
@@ -1405,6 +1434,7 @@ StyleEngine::mutate(Mutation mutation, StyleLayerOptions options, StyleTier tier
         destination.selector.readOnly = copied.selector.readOnly;
         destination.declarations = copied.declarations;
         destination.scrollbarGlyphs = copied.scrollbarGlyphs;
+        destination.shadowTexture = copied.shadowTexture;
         destination.sizing = copied.sizing;
         destination.roles = copied.roles;
       }
@@ -2094,6 +2124,38 @@ StyleEngine::install(StyleSheet sheet, std::vector<Binding> &&bindings, LayerSta
             return;
           }
 
+          if (!next.shadow && !next.shadowTexture.empty()) {
+            result = std::unexpected(error(TreeError::INVALID_ARGUMENT, "A shadow texture requires shadow appearance"));
+            return;
+          }
+
+          next.shadowPaint.reset();
+          if (next.shadow && !next.shadowTexture.empty()) {
+            const GlyphSelection selection{next.glyphs[0].profile.value_or(GlyphProfile::DEFAULT),
+                                           next.glyphs[0].fallback.value_or(GlyphFallback::UNICODE_GLYPHS)};
+            const auto previousPaint =
+              (*widget)->computedStyle_ ? (*widget)->computedStyle_->texturedShadow() : nullptr;
+            if (previousPaint && previousPaint->tile && previousPaint->source == next.shadowTexture &&
+                previousPaint->selection == selection && previousPaint->tile->policy() == widthPolicy_) {
+              next.shadowPaint = previousPaint->appearance == *next.shadow
+                                   ? previousPaint
+                                   : std::make_shared<const PreparedTexturedShadow>(*next.shadow, next.shadowTexture,
+                                                                                    previousPaint->tile, 0, selection);
+            } else {
+              auto tile = next.shadowTexture.prepare(widthPolicy_, selection);
+
+              if (!tile) {
+                const auto kind = tile.error() == ShadowTextureError::ALLOCATION_FAILURE ? TreeError::NO_MEMORY
+                                                                                         : TreeError::INVALID_ARGUMENT;
+                result = std::unexpected(error(kind, "Shadow texture preparation failed"));
+                return;
+              }
+
+              next.shadowPaint =
+                std::make_shared<const PreparedTexturedShadow>(*next.shadow, next.shadowTexture, *tile, 0, selection);
+            }
+          }
+
           const auto policy =
             detail::effectiveSizePolicy(**widget, next.minWidth, next.sizing ? &*next.sizing : nullptr);
 
@@ -2116,7 +2178,9 @@ StyleEngine::install(StyleSheet sheet, std::vector<Binding> &&bindings, LayerSta
           if ((previous ? previous->minWidth : defaults.minWidth) != next.minWidth || sizingChanged ||
               previousHasShadow != nextHasShadow) {
             invalidation = Invalidation::LAYOUT;
-          } else if (invalidation == Invalidation::NONE && (previous ? *previous != next : defaults != next)) {
+          } else if (invalidation == Invalidation::NONE &&
+                     (previous ? !matchesPreparedStyle(*previous, next)
+                               : defaults != next || !samePreparedShadow(defaults.shadowPaint, next.shadowPaint))) {
             invalidation = Invalidation::PAINT;
           }
 
@@ -2164,14 +2228,14 @@ StyleEngine::install(StyleSheet sheet, std::vector<Binding> &&bindings, LayerSta
           }
 
           std::shared_ptr<const StyleSnapshot> snapshot;
-          if (!staged.empty() && *staged.back().style == next) {
+          if (!staged.empty() && matchesPreparedStyle(*staged.back().style, next)) {
             // Common control runs share a value without rehashing its absent extension states.
             snapshot = staged.back().style;
           } else {
             const auto hash = StyleSnapshot::contentHash(next);
             const auto bucket = snapshots.equal_range(hash);
             auto shared = std::find_if(bucket.first, bucket.second, [&](const auto &entry) {
-              return *entry.second == next;
+              return matchesPreparedStyle(*entry.second, next);
             });
             if (shared != bucket.second) {
               snapshot = shared->second;
@@ -2189,7 +2253,11 @@ StyleEngine::install(StyleSheet sheet, std::vector<Binding> &&bindings, LayerSta
               if (next.glyphs != std::array<GlyphAppearance, 6>{} || next.scrollbarGlyphs.has_value() || next.sizing ||
                   next.shadow || next.sliderParts) {
                 detail::StyleGlyphBlock block{next.glyphs};
-                block.shadow = next.shadow;
+                if (next.shadowPaint) {
+                  block.shadow = next.shadowPaint;
+                } else if (next.shadow) {
+                  block.shadow = *next.shadow;
+                }
                 if (next.scrollbarGlyphs.has_value()) {
                   block.literals = std::make_shared<const detail::ScrollbarGlyphStates>(*next.scrollbarGlyphs);
                 }

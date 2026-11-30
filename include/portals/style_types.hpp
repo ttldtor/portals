@@ -9,8 +9,10 @@
 #include <portals/glyph_profile.hpp>
 #include <portals/scrollbar_skin.hpp>
 #include <portals/shadow.hpp>
+#include <portals/textured_shadow.hpp>
 #include <string>
 #include <type_traits>
+#include <variant>
 
 namespace portals {
 namespace detail {
@@ -193,6 +195,8 @@ struct ComputedStyle {
   /// @endcond
   std::optional<StyleSizing> sizing{}; ///< Inline scratch constraints; resolution and copying never allocate.
   std::optional<ShadowStyle> shadow{}; ///< Optional owning decoration; independent of frames.
+  ShadowTexture shadowTexture{};       ///< Owning tile source; requires shadow, empty preserves ordinary paint.
+  std::shared_ptr<const PreparedTexturedShadow> shadowPaint; ///< Prepared before transaction publication.
   /** @param other Owning value to compare.
    * @return True when every paint value and metric agrees.
    */
@@ -205,7 +209,7 @@ struct StyleGlyphBlock {
   std::array<GlyphAppearance, 6> values{};
   std::shared_ptr<const ScrollbarGlyphStates> literals;
   std::shared_ptr<const StyleSizing> sizing;
-  std::optional<ShadowStyle> shadow;
+  std::variant<std::monostate, ShadowStyle, std::shared_ptr<const PreparedTexturedShadow>> shadow;
   std::shared_ptr<const std::array<SliderAppearance, 6>> sliderParts;
 
   bool operator==(const StyleGlyphBlock &other) const noexcept;
@@ -250,7 +254,9 @@ public:
   CellStyle caret;         ///< Editor software caret.
   std::int32_t minWidth{}; ///< Nonnegative hard column minimum.
 
-  /** @brief Prepare the complete immutable value; may throw std::bad_alloc.
+  /** @brief Prepare immutable storage, preserving a matching prepared texture policy; may throw std::bad_alloc.
+   * A new texture uses the default width policy; StyleEngine prepares its captured terminal policy.
+   * @throws std::invalid_argument If a manually supplied texture cannot be prepared.
    * @param value Owning resolved value to copy into sparse storage.
    */
   explicit StyleSnapshot(const ComputedStyle &value);
@@ -275,6 +281,8 @@ public:
   const StyleSizing *sizing() const noexcept;
   /** @return Borrowed shadow owned by this immutable snapshot, or null; expires with the snapshot. */
   const ShadowStyle *shadow() const noexcept;
+  /** @return Owning prepared textured decoration, or empty for an ordinary shadow. */
+  std::shared_ptr<const PreparedTexturedShadow> texturedShadow() const noexcept;
   /** @return Whether this value owns a frame extension. */
   bool hasFrame() const noexcept;
   /** @return Whether this value owns a scrollbar extension. */
@@ -318,6 +326,12 @@ struct ComputedStyleView {
   const ScrollbarGlyphStates *scrollbarGlyphs;
   const StyleSizing *sizing;
   const ShadowStyle *shadow;
+  const ShadowTexture &shadowTexture;
+
+  static const ShadowTexture &emptyShadowTexture() noexcept {
+    static const ShadowTexture EMPTY_SHADOW_TEXTURE;
+    return EMPTY_SHADOW_TEXTURE;
+  }
 
   ComputedStyleView(const ComputedStyle &value) noexcept
       : normal(value.normal), focused(value.focused), disabled(value.disabled), selected(value.selected),
@@ -326,7 +340,8 @@ struct ComputedStyleView {
         scrollbarThumbSegments(value.scrollbarThumbSegments ? &*value.scrollbarThumbSegments : nullptr),
         sliderParts(value.sliderParts ? &*value.sliderParts : nullptr), glyphs(value.glyphs),
         scrollbarGlyphs(value.scrollbarGlyphs ? &*value.scrollbarGlyphs : nullptr),
-        sizing(value.sizing ? &*value.sizing : nullptr), shadow(value.shadow ? &*value.shadow : nullptr) {
+        sizing(value.sizing ? &*value.sizing : nullptr), shadow(value.shadow ? &*value.shadow : nullptr),
+        shadowTexture(value.shadowTexture) {
   }
 
   ComputedStyleView(const StyleSnapshot &value) noexcept
@@ -334,7 +349,8 @@ struct ComputedStyleView {
         header(value.header), caret(value.caret), minWidth(value.minWidth), frame(value.frame()),
         scrollbar(value.scrollbar()), scrollbarThumbSegments(value.scrollbarThumbSegments()),
         sliderParts(value.sliderParts()), glyphs(value.glyphs()), scrollbarGlyphs(value.scrollbarGlyphs()),
-        sizing(value.sizing()), shadow(value.shadow()) {
+        sizing(value.sizing()), shadow(value.shadow()),
+        shadowTexture(value.texturedShadow() ? value.texturedShadow()->source : emptyShadowTexture()) {
   }
 };
 

@@ -145,6 +145,7 @@ std::expected<void, PssError> validateStyleDocument(const PssDocument &document)
     const auto &rule = document.sheet.rules[ruleIndex];
     std::array<std::size_t, PSS_PROPERTY_COUNT> last;
     StyleDeclarations effective;
+    std::optional<ShadowTexture> effectiveTexture;
     std::optional<StyleSizing> sizing;
     detail::ScrollbarGlyphRefs glyphs;
     std::optional<std::vector<StyleRolePatch>> roles;
@@ -157,6 +158,7 @@ std::expected<void, PssError> validateStyleDocument(const PssDocument &document)
       const auto property = static_cast<std::size_t>(declaration.property);
       const auto &value = declaration.value;
       const bool glyph = detail::pssGlyphProperty(declaration.property);
+      const bool texture = declaration.property == PssProperty::SHADOW_TEXTURE;
       if (glyph) {
         if (!declaration.glyph || declaration.glyph->text.size() > DEFAULT_SCROLLBAR_GLYPH_BYTES ||
             !detail::validatePssUtf8(declaration.glyph->text) || declaration.glyph->line != declaration.location.line ||
@@ -170,6 +172,21 @@ std::expected<void, PssError> validateStyleDocument(const PssDocument &document)
                                                   "PSS glyph occurrences exceed document budget"));
         }
         glyphs[detail::pssGlyphIndex(declaration.property)] = declaration.glyph;
+      } else if (texture) {
+        const bool custom = value.pattern == static_cast<std::int32_t>(ShadowTexturePattern::CUSTOM);
+        if (custom != bool(declaration.glyph)) {
+          return invalid(declaration.location, "Invalid owning texture occurrence payload");
+        }
+        if (custom && (declaration.glyph->line != declaration.location.line ||
+                       declaration.glyph->column != declaration.location.column ||
+                       (declaration.glyph->source && (declaration.glyph->source->size() > MAX_PSS_SOURCE_NAME_BYTES ||
+                                                      !detail::validatePssUtf8(*declaration.glyph->source))))) {
+          return invalid(declaration.location, "Invalid texture occurrence provenance");
+        }
+        if (custom && !charge(sizeof(detail::ScrollbarGlyphLiteral) + declaration.glyph->text.size())) {
+          return std::unexpected(detail::pssError(PssErrorCode::DOCUMENT_LIMIT, declaration.location,
+                                                  "PSS texture occurrences exceed document budget"));
+        }
       } else if (declaration.glyph) {
         return invalid(declaration.location, "Unexpected PSS glyph occurrence payload");
       }
@@ -222,23 +239,24 @@ std::expected<void, PssError> validateStyleDocument(const PssDocument &document)
                            declaration.property == PssProperty::SCROLLBAR_ARROW_PATTERN ||
                            declaration.property == PssProperty::GLYPH_PROFILE ||
                            declaration.property == PssProperty::GLYPH_FALLBACK ||
-                           declaration.property == PssProperty::SHADOW;
+                           declaration.property == PssProperty::SHADOW || texture;
 
       if ((!color && value.color != RgbColor{}) ||
           ((color || width || pattern || glyph || axis || offset || opacity) && value.boolean) ||
           (!width && !axis && !offset && !opacity && value.width != 0) || (!pattern && !axis && value.pattern != 0) ||
           (pattern &&
            (value.pattern < 0 ||
-            value.pattern > (declaration.property == PssProperty::SHADOW ? static_cast<std::int32_t>(ShadowMode::SOLID)
-                             : declaration.property == PssProperty::GLYPH_PROFILE
-                               ? static_cast<std::int32_t>(GlyphProfile::NF_BACKSLASH)
-                             : declaration.property == PssProperty::GLYPH_FALLBACK
-                               ? static_cast<std::int32_t>(GlyphFallback::ASCII)
-                             : declaration.property == PssProperty::SCROLLBAR_TRACK_PATTERN
-                               ? static_cast<std::int32_t>(ScrollbarPattern::FRACTIONAL_BLOCK)
-                             : declaration.property == PssProperty::SCROLLBAR_THUMB_PATTERN
-                               ? static_cast<std::int32_t>(ScrollbarThumbPattern::FRACTIONAL_BLOCK)
-                               : static_cast<std::int32_t>(ScrollbarArrowPattern::ASCII))))) {
+            value.pattern >
+              (texture                                       ? static_cast<std::int32_t>(ShadowTexturePattern::CUSTOM)
+               : declaration.property == PssProperty::SHADOW ? static_cast<std::int32_t>(ShadowMode::SOLID)
+               : declaration.property == PssProperty::GLYPH_PROFILE
+                 ? static_cast<std::int32_t>(GlyphProfile::NF_BACKSLASH)
+               : declaration.property == PssProperty::GLYPH_FALLBACK ? static_cast<std::int32_t>(GlyphFallback::ASCII)
+               : declaration.property == PssProperty::SCROLLBAR_TRACK_PATTERN
+                 ? static_cast<std::int32_t>(ScrollbarPattern::FRACTIONAL_BLOCK)
+               : declaration.property == PssProperty::SCROLLBAR_THUMB_PATTERN
+                 ? static_cast<std::int32_t>(ScrollbarThumbPattern::FRACTIONAL_BLOCK)
+                 : static_cast<std::int32_t>(ScrollbarArrowPattern::ASCII))))) {
         return invalid(declaration.location, "Noncanonical PSS scalar fields");
       }
 
@@ -285,6 +303,13 @@ std::expected<void, PssError> validateStyleDocument(const PssDocument &document)
           failure.cause = TreeError::NO_MEMORY;
           return std::unexpected(failure);
         }
+      } else if (texture) {
+        auto source = detail::parsePssShadowTexture(value.pattern, declaration.glyph ? declaration.glyph->text : "",
+                                                    declaration.location);
+        if (!source) {
+          return std::unexpected(source.error());
+        }
+        effectiveTexture = *source;
       } else if (declaration.property >= PssProperty::WIDTH && declaration.property <= PssProperty::MAX_HEIGHT) {
         if (!sizing) {
           sizing.emplace();
@@ -311,8 +336,13 @@ std::expected<void, PssError> validateStyleDocument(const PssDocument &document)
         }
       }
     }
-    if (last != origin.effectiveDeclaration || effective != rule.declarations) {
+    if (last != origin.effectiveDeclaration || effective != rule.declarations ||
+        effectiveTexture != rule.shadowTexture) {
       return invalid(origin.selector, "PSS last-wins provenance disagrees with final declarations");
+    }
+    if (rule.shadowTexture && !detail::chargePssShadowTexture(*rule.shadowTexture, charge)) {
+      return std::unexpected(detail::pssError(PssErrorCode::DOCUMENT_LIMIT, origin.selector,
+                                              "PSS typed texture rows exceed document budget"));
     }
     if (sizing.has_value() != bool(rule.sizing) || (sizing && *sizing != *rule.sizing)) {
       return invalid(origin.selector, "PSS sizing provenance disagrees with final declarations");

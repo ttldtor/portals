@@ -115,8 +115,8 @@ void retireInactiveActivities(std::vector<std::weak_ptr<ui::detail::SceneActivit
 
 ManagedScene::ManagedScene(Application &app, ManagedOptions options)
     : app_(app), owner_(std::this_thread::get_id()), options_(options), lifetime_(std::make_shared<const bool>(true)),
-      asyncActivities_(0), styles_(app.tree(), managedStyleCapacity(options.maxNodes)), entries_(0), properties_(0),
-      models_(0), errors_(options.diagnostics.maxErrors) {
+      asyncActivities_(0), styles_(app.tree(), managedStyleCapacity(options.maxNodes), {}, app.widthPolicy()),
+      entries_(0), properties_(0), models_(0), errors_(options.diagnostics.maxErrors) {
 }
 
 ManagedError ManagedScene::error(ManagedPhase phase, Node<Widget> node, TreeError cause) {

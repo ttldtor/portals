@@ -2110,3 +2110,29 @@ TEST_CASE("shadow clips reach the native frame owner without expanding the ances
     CHECK(pixels.cells[4].style.background == RgbColor{200, 200, 200});
   }
 }
+
+TEST_CASE("scoped texture shadow stages publish prepared tiles through layered style admission") {
+  for (const bool typed : {false, true}) {
+    ui::Ref<Label> note;
+    auto owner = ui::scene(ui::label(note, "note"));
+    if (typed) {
+      owner | ui::shadow(note, {.mode = ShadowMode::SOLID, .texture = ShadowTexture::checkerboard()});
+    } else {
+      owner | ui::style(note, "* { shadow: solid; shadow-texture: checkerboard; }");
+    }
+    bool inspected{};
+    owner.configure([&](ManagedScene &, Application &application) {
+      REQUIRE(application.tree().read(note.node(), [&](const Label &widget) {
+        const auto paint = widget.computedStyle()->texturedShadow();
+        REQUIRE(paint);
+        CHECK(paint->source == ShadowTexture::checkerboard());
+        CHECK(paint->tile->size() == CellSize{2, 2});
+        CHECK_FALSE(paint->tile->graphemeIndex(1, 0));
+        inspected = true;
+      }));
+    });
+    REQUIRE(owner.prepareChecked());
+    CHECK(inspected);
+    REQUIRE(owner.close());
+  }
+}

@@ -1435,6 +1435,105 @@ void shadowStyleValues() {
   check(!ordinary.shadow() && !ordinary.hasGlyphs(), "ordinary snapshot owns no shadow extension");
 }
 
+void texturedShadowStyleValues() {
+  const auto builtin = take(parsePss("Label { shadow: solid; shadow-texture: checkerboard; }"));
+  const auto value = resolveStyle(builtin, {.type = "Label"});
+  check(value.shadowTexture == ShadowTexture::checkerboard(), "PSS retains the named texture source");
+  const StyleSnapshot snapshot(value);
+  const auto paint = snapshot.texturedShadow();
+  check(paint && paint->source == value.shadowTexture && paint->tile,
+        "snapshot owns a prepared source and its policy-specific tile");
+  check(snapshot.flatten() == value && snapshot == value && snapshot.contentHash() == StyleSnapshot::contentHash(value),
+        "texture source survives flattening and semantic identity");
+  const StyleSnapshot independent(value);
+  check(independent == snapshot && independent.texturedShadow() != paint,
+        "independently allocated textures compare by content");
+
+  auto changed = snapshot.flatten();
+  changed.shadow->offset.x = 5;
+  const StyleSnapshot changedSnapshot(changed);
+  check(changedSnapshot.shadow()->offset.x == 5 && changedSnapshot.texturedShadow()->appearance.offset.x == 5,
+        "reconstructing a flattened style does not retain a stale prepared appearance");
+
+  const auto custom = take(parsePss(R"(Label { shadow: solid; shadow-texture: "░ ", " ░" / ". ", " ."; })"));
+  const auto customValue = resolveStyle(custom, {.type = "Label"});
+  const StyleSnapshot customSnapshot(customValue);
+  const auto customPaint = customSnapshot.texturedShadow();
+  check(customPaint && customPaint->tile->size() == CellSize{2, 2}, "custom PSS rows prepare a rectangular tile");
+  check(customPaint && !customPaint->tile->graphemeIndex(1, 0), "spaces retain transparent mask cells");
+  check(!parsePss(R"(Label { shadow-texture: "..", "."; })"), "ragged resource rows are rejected");
+  check(!parsePss(R"(Label { shadow-texture: "░ " / ".."; })"), "ASCII masks cannot alter Unicode holes");
+  check(!parsePss("Label:focused { shadow-texture: dots; }"), "textures remain state-independent");
+  check(!parsePss("Label { shadow-texture: unknown; }"), "unknown presets are rejected");
+  const auto cleared = take(parsePss("Label { shadow: solid; shadow-texture: dots; } "
+                                     "Label { shadow-texture: none; }"));
+  const auto plain = resolveStyle(cleared, {.type = "Label"});
+  check(plain.shadow && plain.shadow->mode == ShadowMode::SOLID && plain.shadowTexture.empty(),
+        "clearing a texture preserves the independently selected shadow mode");
+}
+
+struct PolicyShadowCaster : Widget {
+  ComputedStyle styleDefaults() const override {
+    ComputedStyle value;
+    value.shadow = ShadowStyle{.mode = ShadowMode::SOLID};
+    value.shadowTexture = ShadowTexture::checkerboard();
+    return value;
+  }
+};
+
+void texturedShadowSequentialEnginePolicy() {
+  auto scheduler = take(Scheduler::create());
+  auto tree = take(WidgetTree::create(*scheduler));
+  const auto root = take(tree->root());
+  const auto first = take(tree->emplace<PolicyShadowCaster>(root));
+  const auto second = take(tree->emplace<PolicyShadowCaster>(root));
+  const auto snapshotOf = [&](auto node) {
+    std::shared_ptr<const StyleSnapshot> result;
+    take(tree->read(node, [&](const Widget &widget) {
+      result = widget.computedStyle();
+    }));
+    return result;
+  };
+  {
+    StyleEngine engine(*tree);
+    take(engine.bind(first, {"Caster", "first", {}}));
+    take(engine.bind(second, {"Caster", "second", {}}));
+    take(engine.replacePss("Caster { shadow: solid; shadow-texture: checkerboard; }"));
+  }
+  const auto before = snapshotOf(first);
+  const auto original = before->texturedShadow();
+  const WidthPolicy requested{AmbiguousWidth::WIDE, EmojiWidth::TWO, 41};
+  StyleEngine replacement(*tree, 4096, {}, requested);
+  check(take(replacement.bind(first, {"Caster", "first", {}})) == Invalidation::PAINT,
+        "changing the prepared width policy invalidates paint when logical appearance stays equal");
+  take(replacement.bind(second, {"Caster", "second", {}}));
+  check(take(replacement.replacePss("Caster { shadow: solid; shadow-texture: checkerboard; }")) == Invalidation::NONE,
+        "same-engine replacement with the same policy retains its no-change result");
+  const auto after = snapshotOf(first);
+  const auto paint = after->texturedShadow();
+  const auto peer = snapshotOf(second);
+  const auto peerPaint = peer->texturedShadow();
+  check(paint && peerPaint && paint->tile->policy() == requested && peerPaint->tile->policy() == requested,
+        "both seeded bucket lookup and staged-neighbor sharing use the replacement engine policy");
+  check(paint && original && paint != original && paint->source == original->source,
+        "repreparation changes the physical tile without changing its logical texture source");
+  check(peer == after, "equal prepared textures still share snapshots within one engine policy");
+  take(replacement.replacePss("Caster { shadow: solid; shadow-texture: checkerboard; }"));
+  check(snapshotOf(first) == after && snapshotOf(first)->texturedShadow() == paint,
+        "same-engine repeated styling reuses the snapshot and prepared tile");
+
+  const auto viewport = take(CellRect::from({}, {12, 6}));
+  const auto body = take(CellRect::from({}, {4, 2}));
+  Sink sink;
+  take(tree->frame([&] {
+    take(tree->arrange(root, viewport, viewport));
+    take(tree->arrange(first, body, viewport));
+    take(tree->paint(first, sink));
+  }));
+  const auto rendered = renderFullFrame(viewport.size(), sink.commands, requested);
+  check(rendered.has_value(), "replacement-engine commands render under the requested complete width policy");
+}
+
 void shadowLayoutClipsAndFailure() {
   Fixture fixture;
   const auto node = take(fixture.tree->emplace<Label>(fixture.root, take(GraphemeText::from("note"))));
@@ -1505,6 +1604,8 @@ int main(int argc, char **argv) {
 
   parserAndCascade(argv[1]);
   shadowStyleValues();
+  texturedShadowStyleValues();
+  texturedShadowSequentialEnginePolicy();
   shadowLayoutClipsAndFailure();
   literalStorageNoAllocation();
   sliderPartParserAdmission();

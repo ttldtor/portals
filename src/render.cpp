@@ -53,6 +53,38 @@ ShadowRegions shadowRegions(const ShadowCommand &command, CellRect surface) noex
   return result;
 }
 
+ShadowCommand shadowGeometry(const TexturedShadowCommand &command) noexcept {
+  const auto &appearance = command.paint->appearance;
+
+  return {command.area,       command.clip,    command.occluder, appearance.color,
+          appearance.opacity, appearance.mode, command.paint->z};
+}
+
+std::expected<void, RenderError> checkShadow(const ShadowCommand &shadow, CellRect surface, const RenderLimits &limits,
+                                             std::size_t &work) noexcept {
+  if ((shadow.mode != ShadowMode::NONE && shadow.mode != ShadowMode::OVERLAY && shadow.mode != ShadowMode::SOLID) ||
+      shadow.opacity > 100) {
+    return std::unexpected(RenderError{RenderErrorKind::INVALID_SHADOW});
+  }
+
+  if (shadow.mode == ShadowMode::NONE || (shadow.mode == ShadowMode::OVERLAY && shadow.opacity == 0)) {
+    return {};
+  }
+
+  for (const auto area : shadowRegions(shadow, surface).areas) {
+    const auto width = static_cast<std::size_t>(area.size().width);
+    const auto height = static_cast<std::size_t>(area.size().height);
+
+    if (height != 0 && width > (limits.max_work - work) / height / 2) {
+      return std::unexpected(RenderError{RenderErrorKind::WORK_LIMIT});
+    }
+
+    work += 2 * width * height;
+  }
+
+  return {};
+}
+
 // Resolve index-only ranges before any allocation or grapheme access.
 bool textRange(const TextCommand &command, std::size_t &count) noexcept {
   const auto size = command.text.graphemes().size();
@@ -97,25 +129,30 @@ std::expected<void, RenderError> preflight(std::span<const RenderCommand> comman
         return std::unexpected(RenderError{RenderErrorKind::WORK_LIMIT});
       }
     } else if (const auto *shadow = std::get_if<ShadowCommand>(&command)) {
-      if ((shadow->mode != ShadowMode::NONE && shadow->mode != ShadowMode::OVERLAY &&
-           shadow->mode != ShadowMode::SOLID) ||
-          shadow->opacity > 100) {
+      const auto checked = checkShadow(*shadow, surface, limits, work);
+
+      if (!checked) {
+        return checked;
+      }
+    } else if (const auto *textured = std::get_if<TexturedShadowCommand>(&command)) {
+      if (!textured->paint || !textured->paint->tile || textured->paint->source.empty()) {
         return std::unexpected(RenderError{RenderErrorKind::INVALID_SHADOW});
       }
 
-      if (shadow->mode == ShadowMode::NONE || (shadow->mode == ShadowMode::OVERLAY && shadow->opacity == 0)) {
-        continue;
+      const auto &tile = *textured->paint->tile;
+
+      if (tile.policy() != policy) {
+        return std::unexpected(RenderError{RenderErrorKind::POLICY_MISMATCH});
       }
 
-      for (const auto area : shadowRegions(*shadow, surface).areas) {
-        const auto width = static_cast<std::size_t>(area.size().width);
-        const auto height = static_cast<std::size_t>(area.size().height);
+      if (!consume(tile.byteSize(), limits.max_text_bytes, text_bytes)) {
+        return std::unexpected(RenderError{RenderErrorKind::TEXT_BYTE_LIMIT});
+      }
 
-        if (height != 0 && width > (limits.max_work - work) / height / 2) {
-          return std::unexpected(RenderError{RenderErrorKind::WORK_LIMIT});
-        }
+      const auto checked = checkShadow(shadowGeometry(*textured), surface, limits, work);
 
-        work += 2 * width * height;
+      if (!checked) {
+        return checked;
       }
     } else {
       const auto area = fillArea(std::get<FillCommand>(command), surface);
@@ -136,7 +173,11 @@ std::expected<void, RenderError> preflight(std::span<const RenderCommand> comman
 std::int32_t zOrder(const RenderCommand &command) noexcept {
   return std::visit(
     [](const auto &value) {
-      return value.z;
+      if constexpr (std::same_as<std::remove_cvref_t<decltype(value)>, TexturedShadowCommand>) {
+        return value.paint->z;
+      } else {
+        return value.z;
+      }
     },
     command);
 }
@@ -282,6 +323,102 @@ std::expected<void, CellBufferError> paintShadow(CellBuffer &buffer, const Shado
 
   for (const auto area : shadowRegions(command, surface).areas) {
     const auto painted = paintShadowRegion(buffer, area, clip, command, space);
+
+    if (!painted) {
+      return painted;
+    }
+  }
+
+  return {};
+}
+
+std::optional<std::size_t> textureCell(const TexturedShadowCommand &command, std::int32_t x, std::int32_t y) noexcept {
+  const auto &tile = *command.paint->tile;
+  const auto size = tile.size();
+  // Expand before subtracting: two int32 coordinates need not have an int32 difference.
+  const auto column = (static_cast<std::int64_t>(x) - command.area.origin().x) % size.width;
+  const auto row = (static_cast<std::int64_t>(y) - command.area.origin().y) % size.height;
+
+  return tile.graphemeIndex(static_cast<std::size_t>((column + size.width) % size.width),
+                            static_cast<std::size_t>((row + size.height) % size.height));
+}
+
+bool textureCovers(const TexturedShadowCommand &command, CellRect footprint, CellRect clip) noexcept {
+  if (!command.area.contains(footprint) || !clip.contains(footprint) ||
+      !footprint.intersection(command.occluder).empty()) {
+    return false;
+  }
+
+  for (auto column = footprint.origin().x; column < footprint.right(); ++column) {
+    if (!textureCell(command, column, footprint.origin().y)) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+std::expected<void, CellBufferError> paintTextureGrapheme(CellBuffer &buffer, CellRect footprint, CellStyle original,
+                                                          const TexturedShadowCommand &command,
+                                                          const ShadowCommand &geometry) noexcept {
+  if (geometry.mode == ShadowMode::OVERLAY) {
+    return buffer.restyle(footprint.origin(), shadowStyle(original, geometry));
+  }
+
+  const CellStyle style{.foreground = geometry.color, .background = original.background};
+
+  for (auto column = footprint.origin().x; column < footprint.right(); ++column) {
+    const auto changed = buffer.put({column, footprint.origin().y}, command.paint->tile->text(),
+                                    *textureCell(command, column, footprint.origin().y), style);
+
+    if (!changed) {
+      return changed;
+    }
+  }
+
+  return {};
+}
+
+std::expected<void, CellBufferError> paintTextureRegion(CellBuffer &buffer, CellRect region, CellRect clip,
+                                                        const TexturedShadowCommand &command) noexcept {
+  const auto geometry = shadowGeometry(command);
+
+  for (auto y = region.origin().y; y < region.bottom(); ++y) {
+    for (auto x = region.origin().x; x < region.right();) {
+      const auto cell = *buffer.at({x, y});
+      const auto lead = cell.cell.kind == CellKind::CONTINUATION ? x - 1 : x;
+      const auto first = *buffer.at({lead, y});
+      const auto footprint = *CellRect::from({lead, y}, {first.cell.columns, 1});
+
+      x = footprint.right();
+
+      if (!textureCovers(command, footprint, clip)) {
+        continue;
+      }
+
+      const auto changed = paintTextureGrapheme(buffer, footprint, first.style, command, geometry);
+
+      if (!changed) {
+        return changed;
+      }
+    }
+  }
+
+  return {};
+}
+
+std::expected<void, CellBufferError> paintShadow(CellBuffer &buffer, const TexturedShadowCommand &command,
+                                                 CellRect surface, const GraphemeText &) noexcept {
+  const auto geometry = shadowGeometry(command);
+
+  if (geometry.mode == ShadowMode::NONE || (geometry.mode == ShadowMode::OVERLAY && geometry.opacity == 0)) {
+    return {};
+  }
+
+  const auto clip = command.clip.intersection(surface);
+
+  for (const auto area : shadowRegions(geometry, surface).areas) {
+    const auto painted = paintTextureRegion(buffer, area, clip, command);
 
     if (!painted) {
       return painted;

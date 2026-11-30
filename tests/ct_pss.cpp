@@ -3,6 +3,7 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest.h>
 #include <portals/style_pss.hpp>
+#include <portals/style_source.hpp>
 
 #include <bit>
 #include <cstdlib>
@@ -158,7 +159,7 @@ static_assert(static_cast<std::size_t>(PssProperty::MAX_HEIGHT) + 1 ==
               static_cast<std::size_t>(PssProperty::ROLE_FOREGROUND));
 static_assert(static_cast<std::size_t>(PssProperty::ROLE_UNDERLINE) + 1 ==
               static_cast<std::size_t>(PssProperty::SHADOW));
-static_assert(static_cast<std::size_t>(PssProperty::SHADOW_OPACITY) + 1 == PSS_PROPERTY_COUNT);
+static_assert(static_cast<std::size_t>(PssProperty::SHADOW_TEXTURE) + 1 == PSS_PROPERTY_COUNT);
 constexpr auto SCROLLBAR_PATTERNS =
   sc::pss("ScrollBar{scrollbar-track-pattern:minimal;scrollbar-thumb-pattern:block;scrollbar-arrow-pattern:ascii;}");
 static_assert(SCROLLBAR_PATTERNS.declarations().size() == 3);
@@ -729,4 +730,74 @@ TEST_CASE("runtime shadow properties retain owning metadata without entering the
   CHECK(document->declarations.back().property == PssProperty::SHADOW_OPACITY);
   CHECK(document->declarations.back().value.width == 65);
   CHECK(static_cast<std::size_t>(PssProperty::SHADOW) >= PSS_SCALAR_PROPERTY_COUNT);
+}
+
+TEST_CASE("runtime textured shadows own both maps and retain declaration provenance") {
+  std::string input = R"(Label { shadow: solid; shadow-texture: "░ ", " ░" / ". ", " ."; })";
+  auto document = parsePssDocument(input, "textures.pss");
+  REQUIRE(document);
+  input.assign(input.size(), 'x');
+  REQUIRE(document->declarations.size() == 2);
+  const auto &texture = document->sheet.rules[0].shadowTexture;
+  REQUIRE(texture);
+  CHECK(texture->builtin() == ShadowTexturePattern::CUSTOM);
+  CHECK(texture->unicodeRows().size() == 2);
+  CHECK(texture->asciiRows()[1] == " .");
+  const auto &occurrence = document->declarations.back();
+  CHECK(occurrence.property == PssProperty::SHADOW_TEXTURE);
+  REQUIRE(occurrence.glyph);
+  CHECK(occurrence.glyph->text == R"("░ ", " ░" / ". ", " .")");
+  REQUIRE(occurrence.glyph->source);
+  CHECK(*occurrence.glyph->source == "textures.pss");
+  CHECK(occurrence.location.line == 1);
+}
+
+TEST_CASE("runtime texture rows reject malformed delimiters and preserve quoted punctuation") {
+  CHECK_FALSE(parsePss(R"(Label { shadow-texture: "..",; })"));
+  CHECK_FALSE(parsePss(R"(Label { shadow-texture: ".." /; })"));
+  CHECK_FALSE(parsePss(R"(Label { shadow-texture: ".." / ".." / ".."; })"));
+  CHECK_FALSE(parsePss(R"(Label { shadow-texture: ".." garbage; })"));
+  CHECK_FALSE(parsePss(R"(Label { shadow-texture: "\n"; })"));
+  const auto escaped = parsePss(R"(Label { shadow-texture: "\"\\;/{}"; })");
+  REQUIRE(escaped);
+  REQUIRE(escaped->rules[0].shadowTexture);
+  CHECK(escaped->rules[0].shadowTexture->unicodeRows()[0] == "\"\\;/{}");
+}
+
+TEST_CASE("owning PSS texture rows participate in the same logical document budget as provenance") {
+  // Each one-cell row occurs in both owning maps; raw quoted provenance is a separate retained copy.
+  const auto fixed = sizeof(StyleRule) + sizeof(PssRuleOrigin) + sizeof(PssDeclarationOrigin) +
+                     sizeof(detail::ScrollbarGlyphLiteral) + 2 * sizeof(std::vector<std::string>);
+  const auto rowCost = 2 * (sizeof(std::string) + 1) + 4;
+  const auto rows = (MAX_PSS_DOCUMENT_BYTES - fixed + 1) / rowCost;
+  const auto logicalBytes = fixed + rows * rowCost - 1;
+  REQUIRE(rows > 0);
+  REQUIRE(logicalBytes <= MAX_PSS_DOCUMENT_BYTES);
+  const auto source = [&](std::size_t count) {
+    std::string input = "*{shadow-texture:";
+    for (std::size_t index = 0; index < count; ++index) {
+      if (index) {
+        input += ',';
+      }
+      input += "\"#\"";
+    }
+    return input + ";}";
+  };
+  const auto input = source(rows);
+  REQUIRE(input.size() < MAX_PSS_BYTES);
+  auto document = parsePssDocument(input);
+  REQUIRE(document);
+  CHECK(detail::validateStyleDocument(*document));
+
+  const auto rejected = parsePssDocument(source(rows + 1));
+  REQUIRE_FALSE(rejected);
+  CHECK(rejected.error().code == PssErrorCode::DOCUMENT_LIMIT);
+
+  // Runtime documents are mutable: admission must also account typed rows after an external edit.
+  const auto excess = MAX_PSS_DOCUMENT_BYTES - logicalBytes + 1;
+  REQUIRE(excess <= MAX_PSS_SOURCE_NAME_BYTES);
+  document->sourceName.assign(excess, 'a');
+  const auto invalidDocument = detail::validateStyleDocument(*document);
+  REQUIRE_FALSE(invalidDocument);
+  CHECK(invalidDocument.error().code == PssErrorCode::DOCUMENT_LIMIT);
 }
