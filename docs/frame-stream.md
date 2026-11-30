@@ -32,6 +32,12 @@ temporarily owns terminal modes and an alternate screen and restores them on
 orderly exit. Resize or font zoom requires restarting the native example to
 negotiate a new graphics grid.
 
+The example scales its finite preparation work allowance to the negotiated
+window pixel area. This covers enlargement of the small generated source;
+the SDK defaults and its storage and output limits remain unchanged. Application
+failures report their phase and cause, including a writer `WORK_LIMIT` or a native
+terminal error code.
+
 See the [complete source](../examples/frame_stream/main.cpp) for all setup,
 checked errors and source cleanup. No terminal window is opened by the help test.
 

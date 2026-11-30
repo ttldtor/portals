@@ -1,5 +1,6 @@
 // Copyright (c) 2026 ttldtor.
 // SPDX-License-Identifier: BSL-1.0
+#include "support.hpp"
 #include <portals/application.hpp>
 #include <portals/canvas_view.hpp>
 #include <portals/grid.hpp>
@@ -132,9 +133,10 @@ int play(int seconds) {
   const auto metrics = *native.capabilities.units_per_cell;
   const CanvasPixelSize units{static_cast<std::int32_t>(metrics.width), static_cast<std::int32_t>(metrics.height)};
   const auto viewport = native.capabilities.viewport;
+  const auto setup = require(frame_stream_example::rasterSetup(viewport, units), "configure viewport preparation");
   // Qualification is specific to Windows Terminal; a DA1 response alone does not establish it.
   constexpr RasterWriterProfile PROFILE{1, 1, true, true, true, true};
-  auto renderer = require(createSixelRenderer(PROFILE, {{viewport.width * units.width, viewport.height * units.height}}),
+  auto renderer = require(createSixelRenderer(PROFILE, {setup.pixels}),
                           "create SIXEL renderer");
   //! [stream-domain]
   auto resources = require(RasterContext::create(), "create resource domain");
@@ -148,6 +150,8 @@ int play(int seconds) {
   options.raster->renderer = std::move(renderer);
   options.raster->writer.geometry = {units, 1, RasterGeometryProvenance::NEGOTIATED, resources.domainId()};
   options.raster->writer.profile = PROFILE;
+  options.raster->writer.preparation = require(RasterPreparationDomain::create(setup.preparation),
+                                               "create viewport preparation budget");
   options.raster->writer.output_capacity_bytes = terminalOptions.max_output_bytes;
   options.raster->writer.limits.max_output_bytes = terminalOptions.max_output_bytes;
 
@@ -190,7 +194,8 @@ int play(int seconds) {
     if (error && error->protocol_issue == TerminalProtocolIssue::RASTER_GEOMETRY_CHANGED) {
       std::cerr << "\nTerminal graphics geometry changed. Restart the example to negotiate a fresh grid.\n";
     } else {
-      std::cerr << "\nFrameStream application failed.\n";
+      std::cerr << '\n'
+                << frame_stream_example::applicationFailure(result.error()) << '\n';
     }
 
     return 1;
