@@ -1024,6 +1024,86 @@ DWORD frameCase(HANDLE resultPipe, const wchar_t *kind) {
   return 0;
 }
 
+int rasterProbeCase(HANDLE resultPipe) {
+  NativeConsole native;
+  std::vector<INPUT_RECORD> startup;
+
+  for (const wchar_t ch : std::wstring_view(L"a\x1b[6;20;10tb")) {
+    startup.push_back(key(ch));
+  }
+
+  // Inject independent native records; the host's own geometry response may arrive later.
+  native.inject(startup);
+
+  NativeRasterProbeOptions probe;
+
+  probe.sixel_override = true;
+  probe.display_mode_override = true;
+
+  auto opened =
+    openNativeRasterApplicationTerminal(native.handles(), {}, probe, 1s, false, NativeScreenMode::MAIN_SCREEN);
+
+  require(opened.has_value(), "native raster geometry acquisition");
+  require(opened->capabilities.status == TerminalStatus::PROGRESS && opened->capabilities.sixel &&
+            opened->capabilities.screen_origin && !opened->capabilities.geometry_overridden &&
+            opened->capabilities.units_per_cell == TerminalGraphicsCellSize{10, 20},
+          "native records report independent SIXEL geometry");
+
+  std::vector<InputEvent> retained;
+  const auto deadline = std::chrono::steady_clock::now() + 1s;
+
+  while (retained.size() < 2 && std::chrono::steady_clock::now() < deadline) {
+    auto batch = opened->terminal->read(deadline, {});
+
+    require(!batch.error, "native raster retained input read");
+    retained.insert(retained.end(), batch.events.begin(), batch.events.end());
+  }
+
+  require(retained == std::vector<InputEvent>{TextInputEvent{U'a'}, TextInputEvent{U'b'}},
+          "native startup retains user records around geometry replies");
+
+  std::vector<INPUT_RECORD> replies;
+
+  for (const wchar_t ch : std::wstring_view(L"x\x1b[6;20;10ty\x1b[?62;1;4c\x1b[Z")) {
+    replies.push_back(key(ch));
+  }
+
+  native.inject(replies);
+
+  std::vector<InputProtocolEvent> protocols;
+  std::vector<InputEvent> events;
+
+  while ((protocols.size() < 2 || events.size() < 3) && std::chrono::steady_clock::now() < deadline) {
+    auto batch = opened->terminal->read(deadline, {});
+
+    require(!batch.error, "native raster ordered protocol read");
+    events.insert(events.end(), batch.events.begin(), batch.events.end());
+
+    if (batch.protocol) {
+      protocols.push_back(*batch.protocol);
+    }
+  }
+
+  require(protocols.size() >= 2 &&
+            std::ranges::find(protocols, InputProtocolEvent{InputCellSizeReport{20, 10}}) != protocols.end() &&
+            std::ranges::find(protocols, InputProtocolEvent{InputDeviceAttributesReport{true}}) != protocols.end(),
+          "Windows native decoder returns owning geometry and capability reports");
+  require(events == std::vector<InputEvent>{TextInputEvent{U'x'}, TextInputEvent{U'y'},
+                                            KeyEvent{InputKey::TAB, 0, {true, false, false, false}}},
+          "native geometry replies do not consume adjacent user keys");
+
+  const auto invalidated = opened->terminal->protocol(InputCellSizeReport{21, 10});
+
+  require(!invalidated && invalidated.error().protocol_issue == TerminalProtocolIssue::RASTER_GEOMETRY_CHANGED &&
+            !opened->terminal->submit("must-not-write"),
+          "native raster conflicting grid remains invalidated");
+  require(opened->terminal->close().has_value(), "native raster close");
+  native.checkRestored();
+  report(resultPipe, INPUT_DONE, 0, RESTORED);
+
+  return 0;
+}
+
 int nativeSmoke(const wchar_t *reportPath) {
   Handle outputReport(
     CreateFileW(reportPath, GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
@@ -1490,7 +1570,7 @@ void launch(Session &session, const wchar_t *kind) {
                                               session.inputRead.value, session.outputWrite.value, 0, &session.console);
 
   require(SUCCEEDED(created), "CreatePseudoConsole");
-  session.enabled.store(wcscmp(kind, L"input") == 0 ||
+  session.enabled.store(wcscmp(kind, L"input") == 0 || wcscmp(kind, L"raster-probe") == 0 ||
                         (wcsncmp(kind, L"screen-", 7) == 0 && wcsncmp(kind, L"screen-uncertain", 16) != 0));
   session.reader = std::thread(drain, session.outputRead.value, std::ref(session.enabled), std::ref(session.stop),
                                std::ref(session.drained));
@@ -1712,6 +1792,10 @@ int wmain(int argc, wchar_t **argv) {
         return frameCase(result, argv[2]);
       }
 
+      if (wcscmp(argv[2], L"raster-probe") == 0) {
+        return rasterProbeCase(result);
+      }
+
       return wcscmp(argv[2], L"input") == 0 ? inputCase(result) : pressureCase(result, argv[2]);
     } catch (const std::exception &error) {
       report(result, CHILD_FAILURE, GetLastError(), 0, 0, 0, error.what());
@@ -1723,6 +1807,10 @@ int wmain(int argc, wchar_t **argv) {
   try {
     if (argc == 2 && wcscmp(argv[1], L"--input-only") == 0) {
       return hostCase(L"input") ? 0 : 1;
+    }
+
+    if (argc == 2 && wcscmp(argv[1], L"--raster-probe") == 0) {
+      return hostCase(L"raster-probe") ? 0 : 1;
     }
 
     if (argc == 2 && wcscmp(argv[1], L"--screen-uncertain-slow-drain") == 0) {

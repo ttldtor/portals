@@ -673,6 +673,37 @@ void providerOutlivesPreparedLeases() {
   check(provider.expired() && released_after_leases,
         "provider destruction occurs only after every prepared RGB/payload lease is released");
 }
+
+void additionalProviderCancellation() {
+  auto domain = RasterPreparationDomain::create();
+
+  check(domain.has_value(), "create shared cancellation domain");
+
+  if (!domain) {
+    return;
+  }
+
+  RasterPreparation preparation(*domain);
+  const auto baseline = domain->usage();
+  std::stop_source providerStop;
+
+  providerStop.request_stop();
+
+  const auto encoded = preparation.allocateEncoded(8192, providerStop.get_token());
+  const auto scratch = preparation.allocateScratch(8192, providerStop.get_token());
+  const auto after = domain->usage();
+
+  check(!encoded && encoded.error().kind == SceneWriterErrorKind::CANCELLED && !scratch &&
+          scratch.error().kind == SceneWriterErrorKind::CANCELLED,
+        "independent provider token cancels both allocation services");
+  check(after.encoded_bytes == baseline.encoded_bytes && after.scratch_bytes == baseline.scratch_bytes &&
+          after.metadata_bytes == baseline.metadata_bytes && after.allocations == baseline.allocations,
+        "cancelled provider allocation preserves every domain charge");
+
+  auto active = preparation.allocateEncoded(8);
+
+  check(active.has_value(), "additional token does not permanently cancel the preparation batch");
+}
 } // namespace
 
 int main() {
@@ -685,6 +716,7 @@ int main() {
   sharedPreparationDomain();
   cancellationReleasesOnlyActualLeases();
   providerOutlivesPreparedLeases();
+  additionalProviderCancellation();
 
   return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }

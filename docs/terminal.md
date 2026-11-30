@@ -7,6 +7,11 @@ Native Windows ConPTY and Linux PTY/pipe fixtures exercise the actual backends.
 The separate diagnostic probe does not implement this API.
 Other POSIX targets have not been qualified.
 
+For opt-in graphics negotiation through this same owner, see
+[SIXEL geometry and the illustrated page](sixel.md). `TerminalRead::protocol`
+preserves one native-decoded report after preceding events; raw POSIX bytes keep
+their existing decoder path.
+
 ## POSIX ownership and modes
 
 Call `TerminalSession::open({input_fd, output_fd}, options)` from the terminal

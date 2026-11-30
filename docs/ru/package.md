@@ -161,3 +161,9 @@ cmake "-DARCHIVE=<absolute archive path>" "-DTEST_WORK_DIR=<new absolute tempora
 [конфигурации сборки](https://cmake.org/cmake/help/latest/manual/cmake-buildsystem.7.html#build-configurations),
 [GNUInstallDirs](https://cmake.org/cmake/help/latest/module/GNUInstallDirs.html),
 [runtime MSVC](https://cmake.org/cmake/help/latest/prop_tgt/MSVC_RUNTIME_LIBRARY.html).
+
+## Необязательный рендерер SIXEL
+
+Включите `PORTALS_ENABLE_SIXEL=ON` при сборке SDK, запросите `COMPONENTS sixel`
+в `find_package` и свяжитесь с `portals::sixel`. Граф зависимостей обычного
+ячеечного приложения сохраняется. См. [пример графики и контракт хоста](sixel.md).

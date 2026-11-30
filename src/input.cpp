@@ -513,12 +513,30 @@ std::optional<InputEvent> InputDecoder::sequence(InputTime now, std::optional<In
     return {};
   }
 
+  if (size_report && count > 0 && values[0] == 6) {
+    if (count != 3 || values[1] == 0 || values[2] == 0) {
+      return sequenceIssue(InputIssueKind::INVALID_SEQUENCE);
+    }
+
+    protocol = InputCellSizeReport{values[1], values[2]};
+
+    return {};
+  }
+
   const bool in_window = sequence_started_ >= window_.opens_at && now < window_.deadline;
 
   if (!ss3 && prefix == '?' && final == 'c' && count > 0 && in_window && window_.device_attributes) {
     window_.device_attributes = false;
 
     return InputProbeCandidate{InputProbeKind::PRIMARY_DEVICE_ATTRIBUTES, window_.generation, values, count};
+  }
+
+  if (options_.terminal_reports && !ss3 && prefix == '?' && final == 'c' && count > 0) {
+    protocol =
+      InputDeviceAttributesReport{std::find(values.begin() + 1, values.begin() + static_cast<std::ptrdiff_t>(count),
+                                            std::uint32_t{4}) != values.begin() + static_cast<std::ptrdiff_t>(count)};
+
+    return {};
   }
 
   if (!ss3 && prefix == 0 && final == 'R' && count == 2 && values[0] > 0 && values[1] > 0 && in_window &&

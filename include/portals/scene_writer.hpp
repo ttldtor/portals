@@ -20,10 +20,11 @@ struct RasterWriterProfile {
   bool cell_write_erases_graphics{};   ///< Qualified complete cell writes erase graphics in those cells.
   bool transparent_subcell_padding{};  ///< Qualified payload padding never paints outside a requested clip.
   bool screen_clear_erases_graphics{}; ///< Qualified full-screen clear removes old graphics after viewport changes.
+  bool screen_origin{}; ///< Payload uses absolute screen coordinates; otherwise it starts at the clip's cell cursor.
 
   /** @brief Compare the complete immutable qualification.
    * @param other Profile to compare.
-   * @return Whether identity, revision and qualification flags all match.
+   * @return Whether identity, revision, origin policy and qualification flags all match.
    */
   bool operator==(const RasterWriterProfile &other) const noexcept = default;
 };
@@ -202,14 +203,18 @@ public:
   RasterPreparation &operator=(const RasterPreparation &) = delete; ///< No escaping copies of mutable services.
   /** @brief Allocate exact zero-initialized encoded storage, charging initialization work.
    * @param bytes Positive allocation size; all encoded allocations share one cap.
+   * @param stop Additional provider cancellation, checked together with the batch token during initialization.
    * @return Exclusive mutable storage or explicit error without increasing charges.
    */
-  [[nodiscard]] std::expected<RasterPreparationBuffer, SceneWriterError> allocateEncoded(std::size_t bytes);
+  [[nodiscard]] std::expected<RasterPreparationBuffer, SceneWriterError> allocateEncoded(std::size_t bytes,
+                                                                                         std::stop_token stop = {});
   /** @brief Allocate exact zero-initialized scratch storage, charging initialization work.
    * @param bytes Positive allocation size; only simultaneously retained scratch is charged.
+   * @param stop Additional provider cancellation, checked together with the batch token during initialization.
    * @return Exclusive mutable scratch or explicit error without increasing charges.
    */
-  [[nodiscard]] std::expected<RasterPreparationBuffer, SceneWriterError> allocateScratch(std::size_t bytes);
+  [[nodiscard]] std::expected<RasterPreparationBuffer, SceneWriterError> allocateScratch(std::size_t bytes,
+                                                                                         std::stop_token stop = {});
   /** @brief Reserve logical work before visiting/copying/emitting bytes or sampling texels.
    * @param units Conservative upper bound; bilinear sampling counts every sampled texel.
    * @return Success or work/cancellation error; cancellation checks occur at reservations.
@@ -220,7 +225,8 @@ public:
 private:
   friend std::expected<PreparedSceneOutput, SceneWriterError>
   prepareSceneOutput(PreparedScene &&, std::shared_ptr<RasterRenderer>, RasterPreparationDomain, std::stop_token);
-  std::expected<RasterPreparationBuffer, SceneWriterError> allocate(std::size_t bytes, bool encoded);
+  std::expected<RasterPreparationBuffer, SceneWriterError> allocate(std::size_t bytes, bool encoded,
+                                                                    std::stop_token stop);
   std::shared_ptr<detail::RasterPreparationState> state_;
 };
 

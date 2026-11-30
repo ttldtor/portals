@@ -508,6 +508,12 @@ TerminalRead TerminalSession::read(TerminalDeadline deadline, std::stop_token st
       state.input_offset = 0;
     }
 
+    if (decoded->protocol) {
+      result.protocol = std::move(decoded->protocol);
+
+      return result;
+    }
+
     if (result.events.size() >= state.options.max_input_events) {
       return result;
     }

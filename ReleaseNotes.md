@@ -12,7 +12,15 @@ planned work is not included. An **Unreleased** heading has no publication date.
   combines cell and graphics damage in one retryable transaction, with shared
   preparation quotas and explicit terminal qualification. Application can use a
   supplied renderer and graphics geometry; the default cell-only path remains.
-  Physical graphics providers and streaming views are separate extensions.
+  The optional SIXEL provider connects this path to native terminal output;
+  streaming views are a separate extension.
+
+- Optional `portals::sixel` encodes bounded RGB332 image payloads for mixed scenes.
+  Native graphics startup queries support and graphics-cell geometry through the
+  existing input owner, preserves unrelated input, and owns/restores DECSDM for
+  screen-origin output without scrolling partial bottom bands. An illustrated
+  page example targets Windows Terminal on Windows and WSL. Graphics snapshots
+  require reopening after resize or zoom.
 
 - SpinBox adds standard, compact and arrow button skins through the fluent API and
   loaded scenes. The existing editor and step-button classes remain independently

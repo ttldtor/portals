@@ -1338,6 +1338,302 @@ ssize_t scriptedRead(int, void *bytes, std::size_t count) {
   return count ? 1 : 0;
 }
 
+std::expected<NativeRasterTerminal, TerminalError> openRasterTestTerminal(Pty &pty, std::string replies,
+                                                                          NativeRasterProbeOptions raster = {},
+                                                                          TerminalOptions options = {},
+                                                                          std::string *queries = nullptr) {
+  std::jthread responder([&] {
+    std::string received;
+    const auto deadline = Clock::now() + 300ms;
+
+    while (Clock::now() < deadline) {
+      received += drainOutput(pty);
+
+      if (received.find("\x1b[?80$p") != std::string::npos) {
+        if (queries) {
+          *queries = received;
+        }
+
+        for (const char byte : replies) {
+          if (::write(pty.master.get(), &byte, 1) != 1) {
+            break;
+          }
+
+          std::this_thread::yield();
+        }
+
+        return;
+      }
+
+      std::this_thread::yield();
+    }
+  });
+
+  raster.query_timeout = 200ms;
+
+  return openNativeRasterApplicationTerminal(pty.handles(), options, raster, 200ms, false,
+                                             NativeScreenMode::MAIN_SCREEN);
+}
+
+void managedRasterGeometry() {
+  constexpr std::string_view CELL_REPORT = "\x1b[6;20;10t";
+  constexpr std::string_view DEVICE_REPORT = "\x1b[?62;1;4;6c";
+  const std::string user = "before\x1b[Z\x1b[<0;3;2Mafter";
+
+  for (const int mode : {1, 2, 3}) {
+    Pty pty;
+    std::string queries;
+    const auto replies =
+      user + std::string(CELL_REPORT) + std::string(DEVICE_REPORT) + "\x1b[?80;" + std::to_string(mode) + "$y";
+    auto opened = openRasterTestTerminal(pty, replies, {}, {}, &queries);
+
+    check(opened.has_value(), "raster startup accepts reported graphics metrics and usable DECSDM states");
+
+    if (!opened) {
+      continue;
+    }
+
+    check(queries == "\x1b[16t\x1b[c\x1b[?80$p", "raster queries are explicit and share one bounded output owner");
+    check(opened->capabilities.status == TerminalStatus::PROGRESS && opened->capabilities.sixel &&
+            opened->capabilities.screen_origin && !opened->capabilities.geometry_overridden &&
+            opened->capabilities.units_per_cell == TerminalGraphicsCellSize{10, 20} &&
+            opened->capabilities.viewport == CellSize{80, 25},
+          "CSI 16 t reports the 10x20 graphics grid without consulting physical font metrics");
+
+    const auto retained = opened->terminal->read(Clock::now() + 20ms, {});
+
+    check(retained.bytes == user && opened->terminal->terminalReports(),
+          "geometry/support/mode replies are removed while Shift-Tab and mouse bytes remain in order");
+    check(opened->terminal->close().has_value() && pty.restored(), "raster close restores native terminal state");
+
+    const auto output = drainOutput(pty);
+
+    check(mode == 2 ? output == "\x1b[?80h\x18\x1b[?80l" : output.empty(),
+          "only reset DECSDM is changed, and its exact original state is restored");
+  }
+
+  for (const int mode : {0, 4}) {
+    Pty pty;
+    auto opened = openRasterTestTerminal(pty, std::string(CELL_REPORT) + std::string(DEVICE_REPORT) + "\x1b[?80;" +
+                                                std::to_string(mode) + "$y");
+
+    check(!opened && opened.error().kind == TerminalErrorKind::UNSUPPORTED && pty.restored(),
+          "unknown or permanently reset DECSDM cannot qualify screen-origin graphics");
+    check(drainOutput(pty).empty(), "unsupported DECSDM is never set speculatively");
+  }
+
+  {
+    Pty pty;
+    auto opened = openRasterTestTerminal(pty, std::string(CELL_REPORT) + "\x1b[?62;1;6c\x1b[?80;0$y");
+
+    check(opened && !opened->capabilities.sixel && !opened->capabilities.screen_origin,
+          "unsupported SIXEL is an explicit complete capability observation");
+    check(opened && opened->terminal->close().has_value(),
+          "unsupported graphics can retain an ordinary cell transport");
+  }
+
+  {
+    Pty pty;
+    NativeRasterProbeOptions options;
+
+    options.units_per_cell_override = TerminalGraphicsCellSize{8, 16};
+    options.sixel_override = true;
+    options.display_mode_override = true;
+
+    auto opened =
+      openNativeRasterApplicationTerminal(pty.handles(), {}, options, 100ms, false, NativeScreenMode::MAIN_SCREEN);
+
+    check(opened && opened->capabilities.geometry_overridden && opened->capabilities.sixel_overridden &&
+            opened->capabilities.units_per_cell == TerminalGraphicsCellSize{8, 16},
+          "explicit graphics metrics and support are retained with their provenance");
+    check(drainOutput(pty).empty(), "complete explicit declarations skip all optional query bytes");
+
+    winsize changed{26, 81, 0, 0};
+
+    check(ioctl(pty.slave.get(), TIOCSWINSZ, &changed) == 0, "raster fixture viewport changes");
+
+    const auto submitted = opened->terminal->submit("must-not-write");
+
+    check(!submitted && submitted.error().protocol_issue == TerminalProtocolIssue::RASTER_GEOMETRY_CHANGED,
+          "resized raster viewport fails before admitting more graphics output");
+    check(opened->terminal->read(Clock::now() + 10ms, {}).error->protocol_issue ==
+            TerminalProtocolIssue::RASTER_GEOMETRY_CHANGED,
+          "resized raster input also fails closed");
+    check(opened->terminal->close().has_value() && pty.restored(), "geometry failure still restores native state");
+    check(drainOutput(pty).empty(), "geometry rejection never emits the rejected payload");
+  }
+
+  {
+    Pty pty;
+    NativeRasterProbeOptions options;
+
+    options.units_per_cell_override = TerminalGraphicsCellSize{10, 20};
+    options.sixel_override = true;
+    options.display_mode_override = true;
+
+    auto opened =
+      openNativeRasterApplicationTerminal(pty.handles(), {}, options, 100ms, false, NativeScreenMode::MAIN_SCREEN);
+    const auto changed = opened->terminal->protocol(InputCellSizeReport{21, 10});
+
+    check(!changed && changed.error().protocol_issue == TerminalProtocolIssue::RASTER_GEOMETRY_CHANGED,
+          "later conflicting cell-unit reports invalidate frozen graphics geometry");
+    check(!opened->terminal->submit("must-not-write"), "conflicting geometry rejection remains sticky");
+    check(opened->terminal->close().has_value(), "conflicting metric shutdown succeeds");
+  }
+
+  {
+    Pty pty;
+    NativeRasterProbeOptions options;
+
+    options.query_timeout = 15ms;
+
+    auto opened =
+      openNativeRasterApplicationTerminal(pty.handles(), {}, options, 100ms, false, NativeScreenMode::MAIN_SCREEN);
+
+    check(opened && opened->capabilities.status == TerminalStatus::DEADLINE && !opened->capabilities.units_per_cell &&
+            !opened->capabilities.screen_origin,
+          "missing geometry replies return a bounded incomplete result without qualification");
+    check(drainOutput(pty) == "\x1b[16t\x1b[c\x1b[?80$p", "timeout does not repeat optional queries");
+
+    const std::string late = std::string(CELL_REPORT) + std::string(DEVICE_REPORT) + "\x1b[Z";
+
+    check(::write(pty.master.get(), late.data(), late.size()) == static_cast<ssize_t>(late.size()),
+          "late raster replies enter the existing input owner");
+
+    const auto read = opened->terminal->read(Clock::now() + 20ms, {});
+    auto decoderOptions = InputOptions{};
+
+    decoderOptions.terminal_reports = opened->terminal->terminalReports();
+
+    auto decoder = *InputDecoder::create(decoderOptions);
+    std::size_t offset{};
+    std::size_t protocols{}, keys{};
+
+    while (offset < read.bytes.size()) {
+      const auto step = decoder.next(std::string_view(read.bytes).substr(offset), 0);
+
+      check(step.has_value(), "late reply parser makes bounded progress");
+
+      if (!step) {
+        break;
+      }
+
+      offset += step->consumed;
+      protocols += step->protocol.has_value();
+      keys += step->event && std::holds_alternative<KeyEvent>(*step->event);
+    }
+
+    check(protocols == 2 && keys == 1, "late geometry/support remain protocol while following Shift-Tab remains a key");
+    check(opened->terminal->close().has_value(), "timed-out probe transport can close normally");
+  }
+
+  {
+    Pty pty;
+    std::stop_source stopped;
+
+    stopped.request_stop();
+
+    auto opened =
+      openNativeRasterApplicationTerminal(pty.handles(), {}, {}, 100ms, false, NativeScreenMode::MAIN_SCREEN, false,
+                                          NativePointerOptions{NativePointerPolicy::OFF}, stopped.get_token());
+
+    check(!opened && opened.error().native_code == ECANCELED && pty.restored() && drainOutput(pty).empty(),
+          "pre-stopped raster acquisition performs no native mutation or output");
+  }
+
+  {
+    Pty pty;
+    std::stop_source stopped;
+    std::jthread requester([&] {
+      const auto deadline = Clock::now() + 200ms;
+      std::string received;
+
+      while (Clock::now() < deadline) {
+        received += drainOutput(pty);
+
+        if (received.find("\x1b[?80$p") != std::string::npos) {
+          stopped.request_stop();
+
+          return;
+        }
+
+        std::this_thread::yield();
+      }
+    });
+
+    auto opened =
+      openNativeRasterApplicationTerminal(pty.handles(), {}, {}, 100ms, false, NativeScreenMode::MAIN_SCREEN, false,
+                                          NativePointerOptions{NativePointerPolicy::OFF}, stopped.get_token());
+
+    check(opened && opened->capabilities.status == TerminalStatus::STOPPED && !opened->capabilities.screen_origin,
+          "stop interrupts optional reads without publishing raster qualification");
+    check(opened && opened->terminal->close().has_value() && pty.restored(),
+          "stopped optional probe retains a closeable native owner");
+  }
+
+  {
+    Pty pty;
+    TerminalOptions bounds;
+
+    bounds.max_input_bytes = 1;
+
+    auto opened = openRasterTestTerminal(
+      pty, "abcdef" + std::string(CELL_REPORT) + std::string(DEVICE_REPORT) + "\x1b[?80;2$y", {}, bounds);
+
+    check(!opened && opened.error().kind == TerminalErrorKind::INPUT_LIMIT && pty.restored(),
+          "raster startup cannot publish retained user input beyond the configured cap");
+  }
+
+  {
+    Pty pty;
+    const std::string malformed = "\x1b[6;0;10t";
+    auto opened =
+      openRasterTestTerminal(pty, malformed + std::string(CELL_REPORT) + std::string(DEVICE_REPORT) + "\x1b[?80;2$y");
+
+    check(opened && opened->capabilities.units_per_cell == TerminalGraphicsCellSize{10, 20},
+          "malformed graphics geometry does not replace a later valid observation");
+
+    if (opened) {
+      check(opened->terminal->read(Clock::now() + 20ms, {}).bytes == malformed,
+            "malformed reply bytes remain available to the ordinary input decoder");
+      check(opened->terminal->close().has_value(), "malformed optional observation cleanup succeeds");
+    }
+  }
+
+#ifdef PORTALS_TEST_WRAP_TERMIOS
+  {
+    Pty pty;
+    NativeRasterProbeOptions options;
+
+    options.units_per_cell_override = TerminalGraphicsCellSize{10, 20};
+    options.sixel_override = true;
+    precision_failure_prefix = "\x1b[?80$p";
+    precision_failure_cut = 1;
+
+    auto opened =
+      openNativeRasterApplicationTerminal(pty.handles(), {}, options, 100ms, false, NativeScreenMode::MAIN_SCREEN);
+
+    check(!opened && opened.error().kind == TerminalErrorKind::SYSTEM && pty.restored(),
+          "failed optional query restores native state");
+    check(drainOutput(pty) == "\x1b\x18", "failed partial query is cancelled without replaying its suffix");
+  }
+
+  {
+    Pty pty;
+
+    precision_failure_prefix = "\x1b[?80h";
+    precision_failure_cut = 3;
+
+    auto opened = openRasterTestTerminal(pty, std::string(CELL_REPORT) + std::string(DEVICE_REPORT) + "\x1b[?80;2$y");
+
+    check(!opened && opened.error().kind == TerminalErrorKind::SYSTEM && pty.restored(),
+          "partial DECSDM set failure still restores the native owner");
+    check(drainOutput(pty) == "\x1b[?\x18\x1b[?80l",
+          "partial DECSDM set is cancelled and the actual initial reset state is restored");
+  }
+#endif
+}
+
 void interruptedIo() {
   script = {};
 
@@ -1850,6 +2146,7 @@ int run() {
   confirmedButtonMotion();
   managedMouseQueries();
   managedMouseFailures();
+  managedRasterGeometry();
   interruptedIo();
   terminalEof();
   pipes();

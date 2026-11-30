@@ -34,6 +34,7 @@ if(PORTALS_BUILD_TESTS AND
 endif()
 option(PORTALS_BUILD_EXAMPLES "Build Portals example consumer" ${PROJECT_IS_TOP_LEVEL})
 option(PORTALS_ENABLE_GZIP "Build the optional offline gzip document adapter" OFF)
+option(PORTALS_ENABLE_SIXEL "Build the optional native SIXEL raster renderer" OFF)
 option(PORTALS_BUILD_WASM_GALLERY "Build the opt-in Emscripten gallery" OFF)
 option(PORTALS_BUILD_FUZZERS "Build opt-in Clang libFuzzer targets with sanitizers" OFF)
 option(PORTALS_BUILD_DOCS "Build Portals API documentation with Doxygen" OFF)
@@ -260,6 +261,10 @@ if(PORTALS_ENABLE_GZIP)
   include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/PortalsGzip.cmake")
 endif()
 
+if(PORTALS_ENABLE_SIXEL)
+  include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/PortalsSixel.cmake")
+endif()
+
 if(PORTALS_BUILD_TOOLS)
   add_executable(portals_compactness tools/compactness/main.cpp tools/compactness/scanner.cpp
     tools/compactness/report.cpp)
@@ -307,6 +312,9 @@ if(PORTALS_BUILD_WASM_GALLERY)
 endif()
 
 if(PORTALS_BUILD_EXAMPLES)
+  if(PORTALS_ENABLE_SIXEL)
+    add_subdirectory(examples/mixed_graphics)
+  endif()
   add_subdirectory(examples/consumer)
   add_subdirectory(examples/gallery)
   add_subdirectory(examples/editor_history)
@@ -1269,6 +1277,11 @@ if(PORTALS_BUILD_TESTS)
     "-DGENERATOR=${CMAKE_GENERATOR}" "-DMAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}"
     -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/package_fixture.cmake")
   set_tests_properties(portals.package-fixture PROPERTIES TIMEOUT 30 LABELS "package")
+  add_test(NAME portals.package-configurations COMMAND "${CMAKE_COMMAND}"
+    "-DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}" "-DBINARY_DIR=${CMAKE_CURRENT_BINARY_DIR}"
+    "-DGENERATOR=${CMAKE_GENERATOR}" "-DMAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/package_configurations.cmake")
+  set_tests_properties(portals.package-configurations PROPERTIES TIMEOUT 30 LABELS "package")
 
   function(portals_add_package_fixture testName timeout)
     set(stateFile "${CMAKE_CURRENT_BINARY_DIR}/${testName}-$<CONFIG>.ready")
@@ -2022,6 +2035,8 @@ if(PORTALS_BUILD_TESTS)
     target_link_libraries(portals_terminal_windows PRIVATE portals::core)
     portals_enable_warnings(portals_terminal_windows)
     add_test(NAME portals.terminal.windows COMMAND portals_terminal_windows)
+    add_test(NAME portals.terminal.windows.raster-probe COMMAND portals_terminal_windows --raster-probe)
+    set_tests_properties(portals.terminal.windows.raster-probe PROPERTIES TIMEOUT 30)
     # Sequential ConPTY cases retain their own deadlines; older hosts drain large batches more slowly.
     set_tests_properties(portals.terminal.windows PROPERTIES TIMEOUT 120)
   endif()
@@ -2115,6 +2130,7 @@ if(PORTALS_BUILD_DOCS)
   list(APPEND portals_documentation_inputs docs/editor-contracts.md docs/ru/editor-contracts.md)
   list(APPEND portals_documentation_inputs docs/raster-resources.md docs/ru/raster-resources.md)
   list(APPEND portals_documentation_inputs docs/mixed-scene.md docs/ru/mixed-scene.md)
+  list(APPEND portals_documentation_inputs docs/sixel.md docs/ru/sixel.md)
   list(APPEND portals_documentation_inputs docs/log-view.md docs/ru/log-view.md)
   list(APPEND portals_documentation_inputs docs/document-view.md docs/ru/document-view.md)
   list(APPEND portals_documentation_inputs docs/document-probe-reference.md docs/ru/document-probe-reference.md)

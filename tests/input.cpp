@@ -763,6 +763,65 @@ void terminalReports() {
   partitions("\x1b[?0;0$y", options);
 }
 
+void rasterReports() {
+  InputOptions options;
+
+  options.terminal_reports = true;
+
+  const std::string cell = "\x1b[6;20;10t";
+  const std::string attributes = "\x1b[?62;1;4;6c";
+  const auto cellReport = InputProtocolEvent{InputCellSizeReport{20, 10}};
+  const auto sixelReport = InputProtocolEvent{InputDeviceAttributesReport{true}};
+  const auto mixed = cell + "\x1b[Z" + attributes + "\x1b[<0;3;2M";
+
+  check(decode(mixed, {}, options).outputs ==
+          std::vector<Output>{cellReport, key(InputKey::TAB, {true, false, false, false}), sixelReport,
+                              InputEvent{MouseInputEvent{2, 1, MouseButton::LEFT, MouseAction::PRESS, {}}}},
+        "graphics replies leave Shift-Tab and mouse packets in their original stream order");
+  check(decode(std::string("\x1b") + cell + "\x1b[Z", {}, options).outputs ==
+          std::vector<Output>{key(InputKey::ESCAPE), cellReport, key(InputKey::TAB, {true, false, false, false})},
+        "an adjacent user Escape survives a subsequently received geometry reply");
+  check(decode("\x1b[?4c", {}, options).outputs ==
+          std::vector<Output>{InputProtocolEvent{InputDeviceAttributesReport{false}}},
+        "DA1 device class is not confused with a SIXEL support parameter");
+  check(decode("\x1b[?62;1;6c", {}, options).outputs ==
+          std::vector<Output>{InputProtocolEvent{InputDeviceAttributesReport{false}}},
+        "DA1 without capability 4 explicitly reports no SIXEL support");
+
+  const auto pasted = "\x1b[200~" + cell + attributes + "\x1b[201~" + cell;
+
+  check(decode(pasted, {}, options).outputs ==
+          std::vector<Output>{InputEvent{PasteInputEvent{cell + attributes}}, cellReport},
+        "pasted reply-shaped data is never interpreted as a geometry observation");
+
+  for (const auto &wire : {cell, attributes, mixed, pasted}) {
+    partitions(wire, options);
+    partitions(wire, options, true);
+  }
+
+  for (const std::string wire : {"\x1b[6;0;10t", "\x1b[6;20;0t", "\x1b[6;20t", "\x1b[6;20;10;1t", "\x1b[6:1;20;10t"}) {
+    const auto rejected = decode(wire + "q", {}, options);
+
+    check(rejected.events ==
+            std::vector<InputEvent>{InputIssue{InputIssueKind::INVALID_SEQUENCE, 0, wire.size()}, text(U'q')},
+          "malformed graphics-unit reports recover without producing metrics");
+    partitions(wire + "q", options);
+  }
+
+  auto decoder = *InputDecoder::create(options);
+  Run run;
+
+  check(decoder.expectReplies({true, false, 91, 0, 10}).has_value(),
+        "DA1 expectation can expire beside report decoding");
+  feed(decoder, attributes, 11, run);
+  check(run.outputs == std::vector<Output>{sixelReport}, "late DA1 remains protocol data after the probe window");
+
+  for (const auto &wire : {cell, attributes}) {
+    check(std::holds_alternative<InputIssue>(decode(wire).events.front()),
+          "new graphics reports remain opt-in for legacy input decoders");
+  }
+}
+
 void pointerContexts() {
   InputOptions options;
 
@@ -865,6 +924,7 @@ int main() {
   timing();
   partitionAndFuzz();
   terminalReports();
+  rasterReports();
   pointerContexts();
   optionsAndOwnership();
   std::cout << "Input partition/fuzz runs: " << partition_runs << "; failures: " << failures << '\n';

@@ -71,8 +71,9 @@ enum class TerminalErrorKind {
 
 /** @brief Concrete protocol context failures, independent of native errno values. */
 enum class TerminalProtocolIssue {
-  NONE,                         ///< No additional protocol context classification.
-  INITIAL_PIXEL_CONTEXT_UNKNOWN ///< Input predates managed cell setup while 1016 is already active.
+  NONE,                          ///< No additional protocol context classification.
+  INITIAL_PIXEL_CONTEXT_UNKNOWN, ///< Input predates managed cell setup while 1016 is already active.
+  RASTER_GEOMETRY_CHANGED        ///< A frozen raster viewport or graphics-unit snapshot no longer matches.
 };
 
 /** @brief Owning error value, independent of session lifetime. */
@@ -100,7 +101,38 @@ struct TerminalRead {
   std::optional<CellSize> resized;                 ///< Newly observed dimensions, if changed.
   std::optional<TerminalError> error;              ///< Present exactly when status is error.
   std::optional<InputCoordinateMode>
-    coordinate_mode{}; ///< Proven units before this batch; preserve partial decoder state.
+    coordinate_mode{};                          ///< Proven units before this batch; preserve partial decoder state.
+  std::optional<InputProtocolEvent> protocol{}; ///< One native-decoded report after events; later input is retained.
+};
+
+/** @brief Graphics-coordinate extent of one terminal cell; not guessed physical font pixels. */
+struct TerminalGraphicsCellSize {
+  std::uint32_t width{};  ///< Positive horizontal graphics units per column.
+  std::uint32_t height{}; ///< Positive vertical graphics units per row.
+  /** @brief Compare both dimensions.
+   * @param other Owning extent to compare.
+   * @return Whether the dimensions match.
+   */
+  bool operator==(const TerminalGraphicsCellSize &other) const = default;
+};
+
+/** @brief Explicit opt-in startup queries; none are enabled by ordinary native factories. */
+struct NativeRasterProbeOptions {
+  std::optional<TerminalGraphicsCellSize> units_per_cell_override{}; ///< Explicit graphics grid; skips CSI 16 t.
+  std::optional<bool> sixel_override{};          ///< Explicit support declaration; skips primary device attributes.
+  std::optional<bool> display_mode_override{};   ///< Declared initial DECSDM state; skips DECRPM 80.
+  std::chrono::milliseconds query_timeout{1000}; ///< Positive bounded query/write/read budget in milliseconds.
+};
+
+/** @brief Owning startup observations; support alone does not qualify compositing/erasure behavior. */
+struct TerminalRasterCapabilities {
+  CellSize viewport{};                                      ///< Cell viewport for the frozen graphics snapshot.
+  std::optional<TerminalGraphicsCellSize> units_per_cell{}; ///< Exact reported or explicitly supplied graphics grid.
+  bool geometry_overridden{};                               ///< True when grid units came from explicit configuration.
+  bool sixel{};            ///< DA1 or explicit support declaration, independent of erase/transparency semantics.
+  bool sixel_overridden{}; ///< True when support came from explicit configuration.
+  bool screen_origin{};    ///< DECSDM is set, so SIXEL is anchored to the screen origin without scrolling.
+  TerminalStatus status{TerminalStatus::PROGRESS}; ///< PROGRESS means all requested observations completed.
 };
 
 /** @brief Owning output progress for this flush call, not a rendered-frame commit. */

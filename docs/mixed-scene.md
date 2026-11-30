@@ -7,6 +7,17 @@ selected text during submission, so preparation can run after the enclosing tree
 frame ends. `prepareSceneFrame` resolves overlap into owning cells and visible
 image fragments. This operation needs no terminal and performs no output.
 
+For actual terminal graphics, use the optional [SIXEL component and illustrated
+page example](sixel.md). It connects this pipeline to one native application
+session in Windows Terminal, including WSL.
+
+`RasterWriterProfile::screen_origin` selects absolute screen placement for
+payloads with a transparent prefix. Its default preserves cursor-relative
+providers. The SIXEL renderer requires screen-origin placement and an owned
+DECSDM set mode, avoiding bottom-band scrolling. Rebuild binary consumers when
+updating the SDK; exhaustive `InputProtocolEvent` visitors must also account for
+cell-size and primary-device-attributes reports.
+
 ## Prepare an independent scene
 
 The [complete example](examples/guide_scene_frame.cpp) places an image beneath a
@@ -112,7 +123,8 @@ Default Application, existing sinks and `renderFullFrame` retain the cell-only p
 update exhaustive error visitors when rebuilding consumers. `RenderCommand`
 retains its text/fill alternatives, and existing `FrameWriter` defaults remain.
 
-This component supplies composition and output ownership. A physical SIXEL provider,
-capability negotiation, streaming delivery and ready-made media/document views are
-separate extensions. Neither this example nor the capture fixtures qualify a
+This component supplies composition and output ownership. The optional
+[SIXEL provider and native geometry negotiation](sixel.md) supply terminal output.
+Streaming delivery and ready-made media/document views are separate layers.
+The preparation-only example and capture fixtures do not qualify a physical
 terminal's graphics behavior.

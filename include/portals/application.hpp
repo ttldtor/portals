@@ -284,6 +284,38 @@ openNativeApplicationTerminal(NativeTerminalHandles handles, TerminalOptions opt
                               std::chrono::milliseconds modeTimeout, bool mouseReporting, NativeScreenMode screen,
                               bool buttonMotion, NativePointerOptions pointer);
 
+/** @brief One exclusive native owner and independently owned startup raster observations. */
+struct NativeRasterTerminal {
+  std::unique_ptr<ApplicationTerminal> terminal; ///< Sole input/output and restoration owner.
+  TerminalRasterCapabilities capabilities;       ///< Observations captured before application construction.
+};
+
+/** @brief Open once and negotiate bounded SIXEL geometry through the existing input owner.
+ * Unrelated raw input, native events and paste are retained for subsequent reads. Valid late replies remain
+ * protocol data, never keys. DA1 reports support, not physical-host compositing qualification. Incomplete replies
+ * return DEADLINE/STOPPED capabilities and do not enable screen-origin graphics. Output failures remain errors.
+ * Reported dimensions are graphics units (the Windows Terminal SIXEL grid), not console font metrics.
+ * The successful raster snapshot is frozen: observed viewport or later conflicting grid changes fail closed;
+ * reopen after resizing/zooming. Unreported host changes cannot be detected. This owner sets reset DECSDM and
+ * restores its prior state on close; unsupported/permanently reset mode 80 cannot qualify screen-origin graphics.
+ * @param handles Exclusively borrowed terminal handles; duplicated exactly once.
+ * @param options Existing bounded I/O/storage policy.
+ * @param raster Query timeout and explicit overrides; no terminal type is inferred from environment variables.
+ * @param modeTimeout Independent managed screen/mouse setup and restoration budget.
+ * @param mouseReporting Whether to enable managed mouse reporting.
+ * @param screen Managed main/alternate screen policy.
+ * @param buttonMotion Whether held-button motion/release is required.
+ * @param pointer Independent existing precise-pointer options.
+ * @param stop Cooperative cancellation, checked before acquisition and between bounded query operations.
+ * @return Sole native adapter and owning observations, or typed acquisition/output/restoration error.
+ * @throws std::bad_alloc If allocation fails; acquired state receives best-effort cleanup.
+ */
+[[nodiscard]] std::expected<NativeRasterTerminal, TerminalError> openNativeRasterApplicationTerminal(
+  NativeTerminalHandles handles, TerminalOptions options = {}, NativeRasterProbeOptions raster = {},
+  std::chrono::milliseconds modeTimeout = std::chrono::milliseconds{2000}, bool mouseReporting = true,
+  NativeScreenMode screen = NativeScreenMode::ALTERNATE_SCREEN, bool buttonMotion = false,
+  NativePointerOptions pointer = NativePointerOptions{NativePointerPolicy::OFF}, std::stop_token stop = {});
+
 class Application;
 
 /** @brief Borrowed scene extension; bindings/models/providers belong to the caller.

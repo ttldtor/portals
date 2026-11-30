@@ -1,0 +1,31 @@
+// Copyright (c) 2026 ttldtor.
+// SPDX-License-Identifier: BSL-1.0
+#pragma once
+
+#include <portals/scene_writer.hpp>
+
+namespace portals {
+/** @brief Bounds for one screen-origin SIXEL image, in terminal graphics pixels. */
+struct SixelRendererOptions {
+  /** @brief Maximum DCS extent in 1..65535 units, including transparent prefix from the screen origin. */
+  CanvasPixelSize max_encoded_extent{1920, 1080};
+};
+
+/** @brief Create an optional RGB332 SIXEL provider without terminal I/O or detection.
+ * @param qualifiedProfile Explicit host qualification, including nonzero identity/revision
+ * and the writer's three required erase/padding guarantees plus screen_origin=true.
+ * Identity does not detect a host; the output owner must establish the qualified screen-origin mode.
+ * @param options Encoded extent cap in 1..65535 units per axis; preparation services separately bound memory,
+ * encoded bytes and work. Large/high-entropy images can exceed their default work cap.
+ * @return Shared, concurrently usable renderer, or INVALID_ARGUMENT, UNSUPPORTED_PROFILE
+ * or ALLOCATION_FAILURE. No terminal state changes on success or failure.
+ * @note Each call uses nearest-neighbor scaling and a complete fixed RGB332 palette.
+ * Payloads contain DCS/SIXEL only. They preserve final clipping with a transparent
+ * prefix from the screen origin and paint every visible pixel opaquely; no cursor or erase commands occur.
+ * The caller retains its immutable resource throughout preparation. No encoder cache or
+ * mutable per-call state is retained by the provider; scratch/payload leases use the supplied
+ * RasterPreparation ledger. This component does not make a presentation/FPS guarantee.
+ */
+[[nodiscard]] std::expected<std::shared_ptr<RasterRenderer>, SceneWriterError>
+createSixelRenderer(RasterWriterProfile qualifiedProfile, SixelRendererOptions options = {});
+} // namespace portals

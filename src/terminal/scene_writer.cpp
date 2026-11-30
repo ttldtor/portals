@@ -281,9 +281,13 @@ void appendGraphics(TransactionBytes &out, TransactionWork &work, std::span<cons
     }
 
     out.append("\x1b[");
-    out.number(static_cast<std::uint64_t>(raster.clip.y / raster.geometry.units_per_cell.height) + 1);
+    out.number(next->profile.screen_origin
+                 ? 1
+                 : static_cast<std::uint64_t>(raster.clip.y / raster.geometry.units_per_cell.height) + 1);
     out.append(";");
-    out.number(static_cast<std::uint64_t>(raster.clip.x / raster.geometry.units_per_cell.width) + 1);
+    out.number(next->profile.screen_origin
+                 ? 1
+                 : static_cast<std::uint64_t>(raster.clip.x / raster.geometry.units_per_cell.width) + 1);
     out.append("H");
 
     const auto payload = next->payloads[i].bytes();
@@ -564,12 +568,13 @@ std::expected<void, SceneWriterError> RasterPreparation::spend(std::size_t units
   return {};
 }
 
-std::expected<RasterPreparationBuffer, SceneWriterError> RasterPreparation::allocate(std::size_t bytes, bool encoded) {
+std::expected<RasterPreparationBuffer, SceneWriterError> RasterPreparation::allocate(std::size_t bytes, bool encoded,
+                                                                                     std::stop_token stop) {
   if (bytes == 0) {
     return std::unexpected(error(SceneWriterErrorKind::INVALID_ARGUMENT));
   }
 
-  if (state_->stop.stop_requested()) {
+  if (state_->stop.stop_requested() || stop.stop_requested()) {
     return std::unexpected(error(SceneWriterErrorKind::CANCELLED));
   }
 
@@ -628,6 +633,11 @@ std::expected<RasterPreparationBuffer, SceneWriterError> RasterPreparation::allo
 
     for (std::size_t offset = 0; offset < bytes;) {
       const auto chunk = std::min(STOP_WORK_CHUNK, bytes - offset);
+
+      if (stop.stop_requested()) {
+        return std::unexpected(error(SceneWriterErrorKind::CANCELLED));
+      }
+
       const auto active = spend(0);
 
       if (!active) {
@@ -638,18 +648,24 @@ std::expected<RasterPreparationBuffer, SceneWriterError> RasterPreparation::allo
       offset += chunk;
     }
 
+    if (stop.stop_requested() || state_->stop.stop_requested()) {
+      return std::unexpected(error(SceneWriterErrorKind::CANCELLED));
+    }
+
     return RasterPreparationBuffer(std::move(storage));
   } catch (const std::bad_alloc &) {
     return std::unexpected(error(SceneWriterErrorKind::ALLOCATION_FAILURE));
   }
 }
 
-std::expected<RasterPreparationBuffer, SceneWriterError> RasterPreparation::allocateEncoded(std::size_t bytes) {
-  return allocate(bytes, true);
+std::expected<RasterPreparationBuffer, SceneWriterError> RasterPreparation::allocateEncoded(std::size_t bytes,
+                                                                                            std::stop_token stop) {
+  return allocate(bytes, true, stop);
 }
 
-std::expected<RasterPreparationBuffer, SceneWriterError> RasterPreparation::allocateScratch(std::size_t bytes) {
-  return allocate(bytes, false);
+std::expected<RasterPreparationBuffer, SceneWriterError> RasterPreparation::allocateScratch(std::size_t bytes,
+                                                                                            std::stop_token stop) {
+  return allocate(bytes, false, stop);
 }
 
 PreparedSceneOutput::PreparedSceneOutput(std::unique_ptr<detail::PreparedSceneOutputState> state) noexcept

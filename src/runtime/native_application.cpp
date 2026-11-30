@@ -99,8 +99,8 @@ public:
   NativeTerminal(TerminalSession session, TerminalOptions options, std::chrono::milliseconds timeout, bool mouse,
                  NativeScreenMode screen, bool buttonMotion, NativePointerOptions pointer)
       : session_(std::move(session)), inputLimit_(options.max_input_bytes), outputLimit_(options.max_output_bytes),
-        timeout_(timeout), pointer_(pointer), mouseReporting_(mouse), buttonMotion_(mouse && buttonMotion),
-        screen_(screen) {
+        timeout_(timeout), eventLimit_(options.max_input_events), pointer_(pointer), mouseReporting_(mouse),
+        buttonMotion_(mouse && buttonMotion), screen_(screen) {
     InputOptions filterOptions;
 
     filterOptions.terminal_reports = true;
@@ -220,10 +220,20 @@ public:
   }
 
   bool terminalReports() const noexcept override {
-    return preciseSession_;
+    return preciseSession_ || rasterProbed_;
   }
 
   std::expected<void, TerminalError> protocol(const InputProtocolEvent &report) override {
+    if (rasterCapabilities_ && rasterCapabilities_->units_per_cell) {
+      if (const auto *cell = std::get_if<InputCellSizeReport>(&report);
+          cell && (cell->width_units != rasterCapabilities_->units_per_cell->width ||
+                   cell->height_units != rasterCapabilities_->units_per_cell->height)) {
+        rasterInvalidated_ = true;
+
+        return rasterGeometryError();
+      }
+    }
+
     const auto *mode = std::get_if<InputModeReport>(&report);
 
     if (mode && transition_ == Transition::WAIT_QUIESCE && barrier_ && mode->mode == *barrier_ && mode->state == 0) {
@@ -288,6 +298,10 @@ public:
       return {TerminalStatus::FAILED, {}, {}, {}, TerminalError{TerminalErrorKind::CLOSED}};
     }
 
+    if (const auto valid = checkRasterGeometry(); !valid) {
+      return {TerminalStatus::FAILED, {}, {}, {}, valid.error()};
+    }
+
     if (std::chrono::steady_clock::now() >= deadline) {
       if (auto checked = checkTransition(); !checked) {
         return {TerminalStatus::FAILED, {}, {}, {}, checked.error()};
@@ -304,7 +318,8 @@ public:
       return {TerminalStatus::FAILED, {}, {}, {}, pumped.error()};
     }
 
-    if (!startupInput_.bytes.empty() || startupInput_.resized) {
+    if (!startupInput_.bytes.empty() || !startupInput_.events.empty() || startupInput_.protocol ||
+        startupInput_.resized) {
       return std::exchange(startupInput_, {});
     }
 
@@ -323,6 +338,13 @@ public:
     auto result =
       session_.read(transition_ == Transition::NONE ? deadline : std::min(deadline, transitionDeadline_), stop);
 
+    if (const auto valid = checkRasterGeometry(); !valid) {
+      result.status = TerminalStatus::FAILED;
+      result.error = valid.error();
+
+      return result;
+    }
+
     if (auto checked = checkTransition(); !checked) {
       return {TerminalStatus::FAILED, {}, {}, {}, checked.error()};
     }
@@ -337,6 +359,10 @@ public:
   std::expected<void, TerminalError> submit(std::string bytes) override {
     if (closed_) {
       return std::unexpected(TerminalError{TerminalErrorKind::CLOSED});
+    }
+
+    if (const auto valid = checkRasterGeometry(); !valid) {
+      return valid;
     }
 
     if (deferredFrame_ || framePending_) {
@@ -363,6 +389,13 @@ public:
   TerminalWrite flush(TerminalDeadline deadline, std::stop_token stop) override {
     if (closed_ && !closing_) {
       return {TerminalStatus::FAILED, 0, 0, TerminalError{TerminalErrorKind::CLOSED}};
+    }
+
+    if (!closing_) {
+      if (const auto valid = checkRasterGeometry(); !valid) {
+        return {TerminalStatus::FAILED, 0, deferredFrame_ ? deferredFrame_->size() : session_.pendingBytes(),
+                valid.error()};
+      }
     }
 
     TerminalWrite result;
@@ -409,6 +442,194 @@ public:
     return result;
   }
 
+  std::expected<TerminalRasterCapabilities, TerminalError> probeRaster(NativeRasterProbeOptions options,
+                                                                       std::stop_token stop) {
+    TerminalRasterCapabilities result;
+
+    const auto initialViewport = session_.size();
+
+    if (!initialViewport) {
+      return std::unexpected(initialViewport.error());
+    }
+
+    result.viewport = *initialViewport;
+    result.units_per_cell = options.units_per_cell_override;
+    result.geometry_overridden = options.units_per_cell_override.has_value();
+    result.sixel = options.sixel_override.value_or(false);
+    result.sixel_overridden = options.sixel_override.has_value();
+
+    std::optional<std::uint32_t> displayMode;
+
+    if (options.display_mode_override) {
+      displayMode = *options.display_mode_override ? 1 : 2;
+    }
+
+    bool haveSupport = options.sixel_override.has_value();
+    std::string queries;
+
+    if (!result.units_per_cell) {
+      queries += "\x1b[16t";
+    }
+
+    if (!haveSupport) {
+      queries += "\x1b[c";
+    }
+
+    if (!displayMode) {
+      queries += "\x1b[?80$p";
+    }
+
+    const auto deadline = deadlineAfter(options.query_timeout);
+
+    rasterProbed_ = true;
+
+    if (stop.stop_requested()) {
+      result.status = TerminalStatus::STOPPED;
+
+      return rasterObservation(result);
+    }
+
+    if (!queries.empty()) {
+      if (queries.size() > outputLimit_) {
+        return std::unexpected(TerminalError{TerminalErrorKind::OUTPUT_LIMIT});
+      }
+
+      const auto cleanup = prepareRasterCleanup(false);
+
+      if (!cleanup) {
+        return std::unexpected(cleanup.error());
+      }
+
+      rasterCleanupNeeded_ = true;
+
+      const auto sent = sendRaster(queries, deadline, stop);
+
+      if (!sent) {
+        return std::unexpected(sent.error());
+      }
+
+      rasterCleanupNeeded_ = false;
+    }
+
+    while (!result.units_per_cell || !haveSupport || !displayMode) {
+      auto input = session_.read(deadline, stop);
+
+      if (input.error) {
+        return std::unexpected(*input.error);
+      }
+
+      const bool withinWindow = !stop.stop_requested() && std::chrono::steady_clock::now() < deadline;
+      const auto collected = collectStartup(input, [&](const InputProtocolEvent &report) {
+        if (const auto *cell = std::get_if<InputCellSizeReport>(&report)) {
+          if (withinWindow && !options.units_per_cell_override && !result.units_per_cell) {
+            result.units_per_cell = TerminalGraphicsCellSize{cell->width_units, cell->height_units};
+          }
+
+          return true;
+        }
+
+        if (const auto *attributes = std::get_if<InputDeviceAttributesReport>(&report)) {
+          if (withinWindow && !haveSupport) {
+            result.sixel = attributes->sixel;
+            haveSupport = true;
+          }
+
+          return true;
+        }
+
+        if (const auto *mode = std::get_if<InputModeReport>(&report); mode && mode->mode == 80) {
+          if (withinWindow && !displayMode) {
+            displayMode = mode->state;
+          }
+
+          return true;
+        }
+
+        return false;
+      });
+
+      if (!collected) {
+        return std::unexpected(collected.error());
+      }
+
+      if (!withinWindow) {
+        result.status = stop.stop_requested() ? TerminalStatus::STOPPED : TerminalStatus::DEADLINE;
+
+        return rasterObservation(result);
+      }
+
+      if (input.status == TerminalStatus::STOPPED || input.status == TerminalStatus::DEADLINE) {
+        result.status = input.status;
+
+        return rasterObservation(result);
+      }
+
+      if (input.status != TerminalStatus::PROGRESS) {
+        return std::unexpected(TerminalError{TerminalErrorKind::INPUT_PROTOCOL, EIO});
+      }
+    }
+
+    if (stop.stop_requested()) {
+      result.status = TerminalStatus::STOPPED;
+
+      return rasterObservation(result);
+    }
+
+    const auto current = session_.size();
+    const auto units = *result.units_per_cell;
+    constexpr auto MAX_GRAPHICS_EXTENT = static_cast<std::uint64_t>(std::numeric_limits<std::int32_t>::max());
+
+    if (!current) {
+      return std::unexpected(current.error());
+    }
+
+    if (*current != result.viewport) {
+      return std::unexpected(rasterGeometryError().error());
+    }
+
+    if (result.viewport.width <= 0 || result.viewport.height <= 0 || units.width > MAX_GRAPHICS_EXTENT ||
+        units.height > MAX_GRAPHICS_EXTENT ||
+        static_cast<std::uint64_t>(units.width) * result.viewport.width > MAX_GRAPHICS_EXTENT ||
+        static_cast<std::uint64_t>(units.height) * result.viewport.height > MAX_GRAPHICS_EXTENT) {
+      return std::unexpected(TerminalError{TerminalErrorKind::UNSUPPORTED});
+    }
+
+    if (result.sixel && (*displayMode == 0 || *displayMode == 4)) {
+      return std::unexpected(TerminalError{TerminalErrorKind::UNSUPPORTED});
+    }
+
+    if (result.sixel && *displayMode == 2) {
+      // Allocate the complete restoration transaction before arming a mode mutation.
+      const auto cleanup = prepareRasterCleanup(true);
+
+      if (!cleanup) {
+        return std::unexpected(cleanup.error());
+      }
+
+      rasterCleanupNeeded_ = true;
+
+      const auto enabled = sendRaster("\x1b[?80h", deadline, stop);
+
+      if (!enabled) {
+        return std::unexpected(enabled.error());
+      }
+    }
+
+    if (stop.stop_requested()) {
+      result.status = TerminalStatus::STOPPED;
+
+      return rasterObservation(result);
+    }
+
+    result.screen_origin = *displayMode == 1 || *displayMode == 3 || (result.sixel && *displayMode == 2);
+
+    if (result.sixel && result.screen_origin) {
+      rasterCapabilities_ = result;
+    }
+
+    return rasterObservation(result);
+  }
+
   std::expected<void, TerminalError> close() noexcept override {
     if (closed_) {
       return {};
@@ -420,7 +641,7 @@ public:
     const auto deadline = deadlineAfter(timeout_);
     std::string cleanup;
 
-    if (restoreNeeded_ || screenRestoreNeeded_ || captureStarted_) {
+    if (restoreNeeded_ || screenRestoreNeeded_ || captureStarted_ || rasterCleanupNeeded_) {
       if (started_) {
         try {
           auto progress = flush(deadline, {});
@@ -441,7 +662,9 @@ public:
 
       // Never complete a failed startup sequence while trying to roll it back.
 
-      if (restoreNeeded_ && screenRestoreNeeded_) {
+      if (rasterCleanupNeeded_) {
+        cleanup = std::move(rasterCleanup_);
+      } else if (restoreNeeded_ && screenRestoreNeeded_) {
         cleanup = std::move(combinedCleanup_);
       } else if (restoreNeeded_) {
         cleanup = std::move(mouseCleanup_);
@@ -487,6 +710,83 @@ public:
   }
 
 private:
+  std::expected<TerminalRasterCapabilities, TerminalError> rasterObservation(TerminalRasterCapabilities result) const {
+    if (startupInput_.bytes.size() + startupAfter_.bytes.size() > inputLimit_ ||
+        startupInput_.events.size() > eventLimit_) {
+      return std::unexpected(TerminalError{TerminalErrorKind::INPUT_LIMIT});
+    }
+
+    return result;
+  }
+
+  std::expected<void, TerminalError> prepareRasterCleanup(bool restoreDisplayMode) {
+    const auto &base = restoreNeeded_ && screenRestoreNeeded_ ? combinedCleanup_
+                       : restoreNeeded_                       ? mouseCleanup_
+                       : screenRestoreNeeded_                 ? screenCleanup_
+                       : captureStarted_                      ? captureCleanup_
+                                                              : CANCEL_SEQUENCE;
+
+    rasterCleanup_ = restoreDisplayMode ? "\x18\x1b[?80l" : "\x18";
+    rasterCleanup_ += base.empty() ? std::string_view{} : std::string_view(base).substr(1);
+
+    if (rasterCleanup_.size() > outputLimit_) {
+      return std::unexpected(TerminalError{TerminalErrorKind::OUTPUT_LIMIT});
+    }
+
+    return {};
+  }
+
+  std::expected<void, TerminalError> sendRaster(std::string_view bytes, TerminalDeadline deadline,
+                                                std::stop_token stop) {
+    const auto accepted = session_.submit(std::string(bytes));
+
+    if (!accepted) {
+      return accepted;
+    }
+
+    const auto written = session_.flush(deadline, stop);
+
+    if (written.error) {
+      return std::unexpected(*written.error);
+    }
+
+    if (written.status != TerminalStatus::PROGRESS || written.pending != 0) {
+      return std::unexpected(
+        TerminalError{TerminalErrorKind::SYSTEM, written.status == TerminalStatus::STOPPED ? ECANCELED : ETIMEDOUT});
+    }
+
+    return {};
+  }
+
+  static std::expected<void, TerminalError> rasterGeometryError() {
+    return std::unexpected(
+      TerminalError{TerminalErrorKind::INPUT_PROTOCOL, 0, 0, TerminalProtocolIssue::RASTER_GEOMETRY_CHANGED});
+  }
+
+  std::expected<void, TerminalError> checkRasterGeometry() const {
+    if (rasterInvalidated_) {
+      return rasterGeometryError();
+    }
+
+    if (!rasterCapabilities_) {
+      return {};
+    }
+
+    const auto current = session_.size();
+
+    if (!current) {
+      return std::unexpected(current.error());
+    }
+
+    if (*current != rasterCapabilities_->viewport) {
+      rasterInvalidated_ = true;
+
+      return rasterGeometryError();
+    }
+
+    return {};
+  }
+
   template <std::size_t N>
   std::expected<void, TerminalError> queryModes(TerminalDeadline deadline, const std::array<int, N> &modes) {
     std::string queries;
@@ -684,6 +984,20 @@ private:
   std::expected<void, TerminalError> collectStartup(const TerminalRead &input, Report &&report) {
     if (input.resized) {
       startupInput_.resized = input.resized;
+    }
+
+    if (input.events.size() > eventLimit_ - std::min(eventLimit_, startupInput_.events.size())) {
+      return std::unexpected(TerminalError{TerminalErrorKind::INPUT_LIMIT});
+    }
+
+    startupInput_.events.insert(startupInput_.events.end(), input.events.begin(), input.events.end());
+
+    if (input.protocol && !report(*input.protocol)) {
+      if (startupInput_.protocol) {
+        return std::unexpected(TerminalError{TerminalErrorKind::INPUT_LIMIT});
+      }
+
+      startupInput_.protocol = input.protocol;
     }
 
     for (std::size_t offset = 0; offset < input.bytes.size();) {
@@ -981,12 +1295,14 @@ private:
   std::size_t inputLimit_;
   std::size_t outputLimit_;
   std::chrono::milliseconds timeout_;
+  std::size_t eventLimit_;
   // Explicit fallible empty constructors avoid MSVC Debug container-proxy
   // allocation through implicit noexcept default construction during acquisition.
   TerminalRead startupInput_{TerminalStatus::PROGRESS, std::string(""), std::vector<InputEvent>(0), {}, {}, {}};
   TerminalRead startupAfter_{TerminalStatus::PROGRESS, std::string(""), std::vector<InputEvent>(0), {}, {}, {}};
   std::expected<InputDecoder, InputError> startupDecoder_{std::unexpected(InputError::INVALID_OPTIONS)};
   NativePointerOptions pointer_;
+  std::optional<TerminalRasterCapabilities> rasterCapabilities_;
   std::optional<InputSizeReport> startupSize_;
   std::optional<std::uint32_t> barrier_, verificationBarrier_;
   std::array<int, TRACKING_MODES.size()> trackingStates_{};
@@ -999,6 +1315,9 @@ private:
   bool initialPixel_{}, pixelSupported_{}, resizeOwned_{}, preciseSession_{}, pixel_{}, precisionBoundary_{},
     controlWriting_{}, framePending_{};
   std::string restoreBytes_, mouseCleanup_, screenCleanup_, combinedCleanup_, screenSave_, captureCleanup_;
+  std::string rasterCleanup_;
+  bool rasterProbed_{}, rasterCleanupNeeded_{};
+  mutable bool rasterInvalidated_{};
   bool mouseReporting_{}, buttonMotion_{}, restoreNeeded_{}, captureStarted_{}, screenRestoreNeeded_{}, started_{},
     closed_{}, closing_{};
   NativeScreenMode screen_;
@@ -1064,5 +1383,51 @@ openNativeApplicationTerminal(NativeTerminalHandles handles, TerminalOptions opt
   }
 
   return terminal;
+}
+
+std::expected<NativeRasterTerminal, TerminalError>
+openNativeRasterApplicationTerminal(NativeTerminalHandles handles, TerminalOptions options,
+                                    NativeRasterProbeOptions raster, std::chrono::milliseconds modeTimeout,
+                                    bool mouseReporting, NativeScreenMode screen, bool buttonMotion,
+                                    NativePointerOptions pointer, std::stop_token stop) {
+  constexpr auto MAX_GRAPHICS_UNITS = static_cast<std::uint32_t>(std::numeric_limits<std::int32_t>::max());
+
+  if (raster.query_timeout.count() <= 0 || raster.query_timeout > MAX_MODE_TIMEOUT ||
+      (raster.units_per_cell_override &&
+       (raster.units_per_cell_override->width == 0 || raster.units_per_cell_override->height == 0 ||
+        raster.units_per_cell_override->width > MAX_GRAPHICS_UNITS ||
+        raster.units_per_cell_override->height > MAX_GRAPHICS_UNITS))) {
+    return std::unexpected(TerminalError{TerminalErrorKind::INVALID_OPTIONS});
+  }
+
+  if (stop.stop_requested()) {
+    return std::unexpected(TerminalError{TerminalErrorKind::SYSTEM, ECANCELED});
+  }
+
+  // Native records and VT replies use the same Windows decoder and read owner.
+  options.windows_input.terminal_reports = true;
+
+  auto opened =
+    openNativeApplicationTerminal(handles, options, modeTimeout, mouseReporting, screen, buttonMotion, pointer);
+
+  if (!opened) {
+    return std::unexpected(opened.error());
+  }
+
+  auto &native = static_cast<detail::NativeTerminal &>(**opened);
+  auto observed = native.probeRaster(raster, stop);
+
+  if (!observed) {
+    auto error = observed.error();
+    const auto cleanup = native.close();
+
+    if (!cleanup) {
+      error.restoration_code = cleanup.error().native_code;
+    }
+
+    return std::unexpected(error);
+  }
+
+  return NativeRasterTerminal{std::move(*opened), *observed};
 }
 } // namespace portals

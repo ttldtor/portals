@@ -729,6 +729,22 @@ struct Application::State::Run {
     }
   }
 
+  void admitProtocol(const InputProtocolEvent &report, std::optional<Control> &control) {
+    require(state.ready ? state.ready->protocol(report) : state.legacy->protocol(report));
+
+    if (const auto *metrics = std::get_if<InputSizeReport>(&report)) {
+      wireMetrics = *metrics;
+
+      if (!matchesViewport(*metrics)) {
+        futureMetrics = *metrics;
+      }
+
+      if (refreshPointerContext()) {
+        control.emplace(PointerNotice{pointerContext.generation});
+      }
+    }
+  }
+
   void admitInput() {
     // Keep exactly one native batch/raw suffix and one rejected CONTROL owner. A full
     // queue never consumes the retained event; dispatch below releases queue capacity.
@@ -768,6 +784,10 @@ struct Application::State::Run {
         }
       } else if (batch && eventOffset < batch->events.size()) {
         control.emplace(batch->events[eventOffset++]);
+      } else if (batch && batch->protocol) {
+        const auto report = std::exchange(batch->protocol, {});
+
+        admitProtocol(*report, control);
       } else {
         if (finished) {
           break;
@@ -786,19 +806,7 @@ struct Application::State::Run {
         }
 
         if (step.protocol) {
-          require(state.ready ? state.ready->protocol(*step.protocol) : state.legacy->protocol(*step.protocol));
-
-          if (const auto *metrics = std::get_if<InputSizeReport>(&*step.protocol)) {
-            wireMetrics = *metrics;
-
-            if (!matchesViewport(*metrics)) {
-              futureMetrics = *metrics;
-            }
-
-            if (refreshPointerContext()) {
-              control.emplace(PointerNotice{pointerContext.generation});
-            }
-          }
+          admitProtocol(*step.protocol, control);
         }
 
         if (step.event) {

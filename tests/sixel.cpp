@@ -1,0 +1,768 @@
+// Copyright (c) 2026 ttldtor.
+// SPDX-License-Identifier: BSL-1.0
+#include "support/vt_oracle.hpp"
+#include <portals/sixel.hpp>
+
+#include <algorithm>
+#include <array>
+#include <cstdlib>
+#include <iostream>
+#include <limits>
+#include <stdexcept>
+#include <string_view>
+#include <thread>
+#include <type_traits>
+#include <vector>
+
+namespace {
+using namespace portals;
+int failures{};
+std::size_t checks{};
+constexpr RasterWriterProfile PROFILE{37, 9, true, true, true, true};
+
+void check(bool condition, const char *message) {
+  ++checks;
+
+  if (!condition) {
+    ++failures;
+    std::cerr << message << '\n';
+  }
+}
+
+template <class T, class E> T require(std::expected<T, E> value) {
+  if (!value) {
+    throw std::runtime_error("unexpected fixture failure");
+  }
+
+  if constexpr (!std::is_void_v<T>) {
+    return std::move(*value);
+  }
+}
+
+// Independent protocol interpreter. The background starts untouched, so a zero
+// bit is observably different from painting black or clearing an entire band.
+class SixelOracle {
+public:
+  explicit SixelOracle(std::span<const std::uint8_t> encoded)
+      : bytes_(reinterpret_cast<const char *>(encoded.data()), encoded.size()) {
+    literal("\x1bP");
+    const auto aspect = number();
+
+    literal(";");
+    const auto background = number();
+
+    literal(";");
+    const auto grid = number();
+
+    literal("q\"");
+    const auto vertical = number();
+
+    literal(";");
+    const auto horizontal = number();
+
+    literal(";");
+    width = number();
+    literal(";");
+    height = number();
+
+    if (aspect != 0 || background != 1 || grid != 0 || vertical != 1 || horizontal != 1 || width <= 0 || width > 4096 ||
+        height <= 0 || height > 4096) {
+      throw std::runtime_error("unexpected SIXEL raster attributes");
+    }
+
+    pixels.assign(static_cast<std::size_t>(width) * height, -1);
+
+    while (!bytes_.starts_with("\x1b\\")) {
+      if (bytes_.empty()) {
+        throw std::runtime_error("unterminated SIXEL");
+      }
+
+      const auto control = bytes_.front();
+
+      bytes_.remove_prefix(1);
+
+      if (control == '#') {
+        color();
+      } else if (control == '$') {
+        x_ = 0;
+      } else if (control == '-') {
+        x_ = 0;
+        y_ += 6;
+      } else if (control == '!') {
+        const auto count = number();
+
+        if (bytes_.empty() || count <= 0) {
+          throw std::runtime_error("invalid SIXEL repeat");
+        }
+
+        const auto sixel = bytes_.front();
+
+        bytes_.remove_prefix(1);
+        draw(sixel, count);
+      } else {
+        draw(control, 1);
+      }
+    }
+
+    literal("\x1b\\");
+
+    if (!bytes_.empty()) {
+      throw std::runtime_error("bytes outside the image protocol envelope");
+    }
+  }
+
+  int at(int x, int y) const {
+    return pixels.at(static_cast<std::size_t>(y * width + x));
+  }
+
+  int width{};
+  int height{};
+  std::vector<int> pixels;
+  std::array<std::array<int, 3>, 256> palette{};
+  std::array<bool, 256> defined{};
+
+private:
+  void literal(std::string_view expected) {
+    if (!bytes_.starts_with(expected)) {
+      throw std::runtime_error("invalid SIXEL grammar");
+    }
+
+    bytes_.remove_prefix(expected.size());
+  }
+
+  int number() {
+    if (bytes_.empty() || bytes_.front() < '0' || bytes_.front() > '9') {
+      throw std::runtime_error("missing SIXEL number");
+    }
+
+    int value{};
+
+    while (!bytes_.empty() && bytes_.front() >= '0' && bytes_.front() <= '9') {
+      if (value > 1000000) {
+        throw std::runtime_error("unbounded SIXEL number");
+      }
+
+      value = value * 10 + bytes_.front() - '0';
+      bytes_.remove_prefix(1);
+    }
+
+    return value;
+  }
+
+  void color() {
+    selected_ = number();
+
+    if (selected_ < 0 || selected_ >= 256) {
+      throw std::runtime_error("SIXEL palette index out of range");
+    }
+
+    if (bytes_.starts_with(';')) {
+      literal(";2;");
+
+      auto &entry = palette[static_cast<std::size_t>(selected_)];
+
+      entry[0] = number();
+      literal(";");
+      entry[1] = number();
+      literal(";");
+      entry[2] = number();
+      defined[static_cast<std::size_t>(selected_)] = true;
+    }
+  }
+
+  void draw(char sixel, int count) {
+    if (sixel < '?' || sixel > '~' || selected_ < 0 || !defined[static_cast<std::size_t>(selected_)] ||
+        x_ + count > width) {
+      throw std::runtime_error("invalid SIXEL drawing operation");
+    }
+
+    const auto mask = static_cast<unsigned>(sixel - '?');
+
+    for (int bit = 0; bit < 6; ++bit) {
+      if ((mask & (1u << bit)) == 0) {
+        continue;
+      }
+
+      if (y_ + bit >= height) {
+        throw std::runtime_error("paint beyond the declared image height");
+      }
+
+      for (int repeated = 0; repeated < count; ++repeated) {
+        pixels[static_cast<std::size_t>((y_ + bit) * width + x_ + repeated)] = selected_;
+      }
+    }
+
+    x_ += count;
+  }
+
+  std::string_view bytes_;
+  int x_{};
+  int y_{};
+  int selected_{-1};
+};
+
+// The existing cell VT interpreter owns cursor/style semantics. This adapter
+// only connects complete SIXEL envelopes to its cursor and qualified cell erase
+// behavior. It does not simulate host DECSDM scrolling or qualify a physical WT.
+class MixedCapture final : public FrameOutput {
+public:
+  MixedCapture() : cells(12, 3), pixels(24 * 15, -1) {
+  }
+
+  std::expected<void, TerminalError> submit(std::string bytes) override {
+    if (!pending_.empty()) {
+      return std::unexpected(TerminalError{TerminalErrorKind::OUTPUT_PENDING});
+    }
+
+    ++submissions;
+    last_batch = bytes;
+    pending_ = std::move(bytes);
+
+    return {};
+  }
+
+  TerminalWrite flush(TerminalDeadline, std::stop_token stop) override {
+    if (stop.stop_requested()) {
+      return {TerminalStatus::STOPPED, 0, pending_.size(), {}};
+    }
+
+    const auto count = pending_.size();
+
+    feed(pending_);
+    pending_.clear();
+
+    return {TerminalStatus::PROGRESS, count, 0, {}};
+  }
+
+  test_support::VtOracle cells;
+  std::vector<int> pixels;
+  std::size_t submissions{};
+  std::size_t images{};
+  std::string last_batch;
+
+private:
+  void feed(std::string_view bytes) {
+    while (!bytes.empty()) {
+      if (bytes.starts_with("\x1bP")) {
+        const auto end = bytes.find("\x1b\\");
+
+        if (end == std::string_view::npos) {
+          throw std::runtime_error("incomplete image in complete writer transaction");
+        }
+
+        const auto encoded = bytes.substr(0, end + 2);
+        const SixelOracle image({reinterpret_cast<const std::uint8_t *>(encoded.data()), encoded.size()});
+        const auto cursor = cells.snapshot().cursor;
+
+        if (cursor.x != 0 || cursor.y != 0 || image.width > 24 || image.height > 15) {
+          throw std::runtime_error("writer placed image outside the fixture viewport");
+        }
+
+        for (int y = 0; y < image.height; ++y) {
+          for (int x = 0; x < image.width; ++x) {
+            if (image.at(x, y) >= 0) {
+              pixels[static_cast<std::size_t>(y * 24 + x)] = image.at(x, y);
+            }
+          }
+        }
+
+        ++images;
+        bytes.remove_prefix(encoded.size());
+
+        continue;
+      }
+
+      if (bytes.starts_with("\x1b[")) {
+        std::size_t length = 2;
+
+        while (length < bytes.size() && (bytes[length] < '@' || bytes[length] > '~')) {
+          ++length;
+        }
+
+        if (length == bytes.size()) {
+          throw std::runtime_error("incomplete CSI in complete writer transaction");
+        }
+
+        const auto command = bytes.substr(0, length + 1);
+
+        if (command == "\x1b[2J") {
+          std::ranges::fill(pixels, -1);
+        }
+
+        cells.feed(command);
+        bytes.remove_prefix(command.size());
+
+        continue;
+      }
+
+      if (bytes.front() >= ' ' && bytes.front() <= '~') {
+        const auto cursor = cells.snapshot().cursor;
+
+        for (int y = 0; y < 5; ++y) {
+          for (int x = 0; x < 2; ++x) {
+            pixels.at(static_cast<std::size_t>((cursor.y * 5 + y) * 24 + cursor.x * 2 + x)) = -1;
+          }
+        }
+      }
+
+      cells.feed(bytes.substr(0, 1));
+      bytes.remove_prefix(1);
+    }
+  }
+
+  std::string pending_;
+};
+
+struct Fixture {
+  RasterContext resources = require(RasterContext::create());
+  std::shared_ptr<RasterRenderer> renderer = require(createSixelRenderer(PROFILE));
+
+  RasterImage image(RasterExtent size, bool uniform = false) {
+    auto writable = require(resources.makeBuffer(size));
+    auto pixels = writable.pixels();
+
+    for (int y = 0; y < size.height; ++y) {
+      for (int x = 0; x < size.width; ++x) {
+        const auto offset = static_cast<std::size_t>(y * size.width + x) * 3;
+
+        pixels[offset] = uniform ? std::uint8_t{255} : static_cast<std::uint8_t>(x * 53 + y * 17);
+        pixels[offset + 1] = uniform ? std::uint8_t{0} : static_cast<std::uint8_t>(x * 19 + y * 47);
+        pixels[offset + 2] = uniform ? std::uint8_t{0} : static_cast<std::uint8_t>(x * 71 + y * 29);
+      }
+    }
+
+    return require(std::move(writable).seal());
+  }
+
+  RasterCommand command(RasterImage value, CanvasPixelRect destination, CanvasPixelRect clip,
+                        CanvasPixelSize cell = {8, 16}) {
+    const auto extent = value.extent();
+
+    return {value,
+            {0, 0, extent.width, extent.height},
+            destination,
+            clip,
+            require(CellRect::from({}, {256, 256})),
+            {cell, 4, RasterGeometryProvenance::EXPLICIT_OVERRIDE, resources.domainId()}};
+  }
+
+  RasterPayload encode(const RasterCommand &command, RasterPreparationLimits limits = {}) {
+    RasterPreparation preparation(limits);
+
+    return require(renderer->prepare(command, preparation, {}));
+  }
+};
+
+void comparePixels(const RasterCommand &command, const SixelOracle &decoded) {
+  const auto left = command.clip.x;
+  const auto top = command.clip.y;
+
+  check(decoded.width == left + command.clip.width && decoded.height == top + command.clip.height,
+        "DCS extent includes precisely the transparent screen-origin prefix");
+
+  for (int y = 0; y < decoded.height; ++y) {
+    for (int x = 0; x < decoded.width; ++x) {
+      if (x < left || y < top) {
+        check(decoded.at(x, y) == -1, "left/top screen-origin prefix remains untouched");
+
+        continue;
+      }
+
+      const auto destination_x = command.clip.x + x - left;
+      const auto destination_y = command.clip.y + y - top;
+      const auto source_x = command.source.x + static_cast<std::int64_t>(destination_x - command.destination.x) *
+                                                 command.source.width / command.destination.width;
+      const auto source_y = command.source.y + static_cast<std::int64_t>(destination_y - command.destination.y) *
+                                                 command.source.height / command.destination.height;
+      const auto offset =
+        static_cast<std::size_t>(source_y) * command.image.stride() + static_cast<std::size_t>(source_x) * 3;
+      const auto pixels = command.image.pixels();
+      const auto expected = (pixels[offset] / 32) * 32 + (pixels[offset + 1] / 32) * 4 + pixels[offset + 2] / 64;
+
+      check(decoded.at(x, y) == expected, "visible pixel preserves full source/destination nearest-neighbor mapping");
+    }
+  }
+}
+
+void semanticFrames() {
+  Fixture fixture;
+
+  for (int height : {1, 2, 5, 6, 7, 11, 12, 13}) {
+    auto command = fixture.command(fixture.image({9, height}), {0, 0, 9, height}, {0, 0, 9, height});
+    const auto payload = fixture.encode(command);
+    const SixelOracle decoded(payload.bytes());
+
+    comparePixels(command, decoded);
+
+    for (int color = 0; color < 256; ++color) {
+      const std::array<int, 3> expected{((color / 32) % 8) * 100 / 7, ((color / 4) % 8) * 100 / 7,
+                                        (color % 4) * 100 / 3};
+
+      check(decoded.defined[static_cast<std::size_t>(color)] &&
+              decoded.palette[static_cast<std::size_t>(color)] == expected,
+            "every RGB332 register is defined independently in the payload");
+    }
+  }
+
+  auto padded = fixture.command(fixture.image({4, 3}), {13, 25, 11, 13}, {13, 25, 11, 13}, {10, 20});
+  const auto padded_payload = fixture.encode(padded);
+
+  comparePixels(padded, SixelOracle(padded_payload.bytes()));
+
+  auto cropped = fixture.command(fixture.image({9, 8}), {-5, -7, 23, 21}, {3, 2, 11, 9}, {10, 20});
+
+  cropped.source = {1, 2, 6, 5};
+
+  const auto cropped_payload = fixture.encode(cropped);
+
+  comparePixels(cropped, SixelOracle(cropped_payload.bytes()));
+
+  auto narrow = fixture.command(fixture.image({1, 7}), {9, 19, 1, 7}, {9, 19, 1, 7}, {10, 20});
+  const auto narrow_payload = fixture.encode(narrow);
+
+  comparePixels(narrow, SixelOracle(narrow_payload.bytes()));
+
+  auto repeated = fixture.command(fixture.image({120, 7}, true), {0, 0, 120, 7}, {0, 0, 120, 7});
+  const auto repeated_payload = fixture.encode(repeated);
+  const auto bytes = repeated_payload.bytes();
+  const std::string_view text(reinterpret_cast<const char *>(bytes.data()), bytes.size());
+
+  comparePixels(repeated, SixelOracle(bytes));
+  check(text.find("!120") != std::string_view::npos, "long same-mask runs use bounded SIXEL repeat syntax");
+
+  auto black = require(fixture.resources.makeBuffer({3, 7}));
+  auto black_command = fixture.command(require(std::move(black).seal()), {0, 0, 3, 7}, {0, 0, 3, 7});
+  const auto black_payload = fixture.encode(black_command);
+  const SixelOracle black_decoded(black_payload.bytes());
+
+  check(std::ranges::all_of(black_decoded.pixels,
+                            [](int pixel) {
+                              return pixel == 0;
+                            }),
+        "RGB black is opaque color zero rather than transparent background");
+}
+
+void invalidCommandsAndProfiles() {
+  Fixture fixture;
+  const auto valid = fixture.command(fixture.image({4, 4}), {0, 0, 4, 4}, {0, 0, 4, 4});
+  auto reject = [&](RasterCommand command, SceneWriterErrorKind kind) {
+    RasterPreparation preparation;
+    const auto result = fixture.renderer->prepare(command, preparation, {});
+
+    check(!result && result.error().kind == kind, "direct prepare rejects invalid geometry before sampling");
+  };
+
+  auto changed = valid;
+
+  changed.image = {};
+  reject(changed, SceneWriterErrorKind::INVALID_ARGUMENT);
+  changed = valid;
+  changed.source.x = -1;
+  reject(changed, SceneWriterErrorKind::INVALID_ARGUMENT);
+  changed = valid;
+  changed.source.width = std::numeric_limits<std::int32_t>::max();
+  reject(changed, SceneWriterErrorKind::INVALID_ARGUMENT);
+  changed = valid;
+  changed.destination = {std::numeric_limits<std::int32_t>::max(), 0, 4, 4};
+  reject(changed, SceneWriterErrorKind::INVALID_ARGUMENT);
+  changed = valid;
+  changed.destination.width = 0;
+  reject(changed, SceneWriterErrorKind::INVALID_ARGUMENT);
+  changed = valid;
+  changed.clip.width = 5;
+  reject(changed, SceneWriterErrorKind::INVALID_ARGUMENT);
+  changed = valid;
+  changed.clip.x = -1;
+  reject(changed, SceneWriterErrorKind::INVALID_ARGUMENT);
+  changed = valid;
+  changed.geometry.units_per_cell.height = 0;
+  reject(changed, SceneWriterErrorKind::INVALID_ARGUMENT);
+  changed = valid;
+  ++changed.geometry.resource_domain;
+  reject(changed, SceneWriterErrorKind::INVALID_ARGUMENT);
+  changed = valid;
+  changed.geometry.provenance = static_cast<RasterGeometryProvenance>(100);
+  reject(changed, SceneWriterErrorKind::INVALID_ARGUMENT);
+  changed = valid;
+  changed.cell_clip = {};
+  reject(changed, SceneWriterErrorKind::INVALID_ARGUMENT);
+
+  auto small = require(createSixelRenderer(PROFILE, {{10, 20}}));
+  auto padded = fixture.command(fixture.image({2, 2}), {9, 19, 2, 2}, {9, 19, 2, 2}, {10, 20});
+  RasterPreparation preparation;
+  const auto oversized = small->prepare(padded, preparation, {});
+
+  check(!oversized && oversized.error().kind == SceneWriterErrorKind::RESOURCE_LIMIT,
+        "extent cap includes padding rather than only visible dimensions");
+  check(!createSixelRenderer(PROFILE, {{0, 1}}), "zero configured extent is rejected");
+  check(createSixelRenderer(PROFILE, {{65535, 65535}}).has_value(), "maximum wire extents are configurable");
+  check(!createSixelRenderer(PROFILE, {{65536, 6}}), "width beyond the terminal parameter limit is rejected");
+  check(!createSixelRenderer(PROFILE, {{6, 65536}}), "height beyond the terminal parameter limit is rejected");
+
+  const auto maximum = std::numeric_limits<std::int32_t>::max();
+  auto very_wide = require(createSixelRenderer(PROFILE, {{65535, 6}}));
+  auto expanded = valid;
+
+  expanded.destination = expanded.clip = {0, 0, maximum, 6};
+  expanded.geometry.units_per_cell = {1, 1};
+  expanded.cell_clip = require(CellRect::from({}, {maximum, 6}));
+
+  const auto unrepresentable_extent = very_wide->prepare(expanded, preparation, {});
+
+  check(!unrepresentable_extent && unrepresentable_extent.error().kind == SceneWriterErrorKind::RESOURCE_LIMIT,
+        "unrepresentable placement is rejected before sparse node allocation");
+
+  for (int field = 0; field < 6; ++field) {
+    auto profile = PROFILE;
+
+    if (field == 0) {
+      profile.identity = 0;
+    } else if (field == 1) {
+      profile.capability_revision = 0;
+    } else if (field == 2) {
+      profile.cell_write_erases_graphics = false;
+    } else if (field == 3) {
+      profile.transparent_subcell_padding = false;
+    } else if (field == 4) {
+      profile.screen_clear_erases_graphics = false;
+    } else {
+      profile.screen_origin = false;
+    }
+
+    const auto result = createSixelRenderer(profile);
+
+    check(!result && result.error().kind == SceneWriterErrorKind::UNSUPPORTED_PROFILE,
+          "factory requires all explicit host qualification fields");
+  }
+
+  check(fixture.renderer->profile() == PROFILE, "factory preserves exact caller-owned profile values");
+}
+
+void limitsAndLifetimes() {
+  Fixture fixture;
+  const auto command = fixture.command(fixture.image({12, 9}), {3, 5, 12, 9}, {3, 5, 12, 9});
+
+  for (int kind = 0; kind < 3; ++kind) {
+    RasterPreparationLimits limits;
+
+    if (kind == 0) {
+      limits.max_encoded_bytes = 1;
+    } else if (kind == 1) {
+      limits.max_scratch_bytes = 1;
+    } else {
+      limits.max_work = 1;
+    }
+
+    auto domain = require(RasterPreparationDomain::create(limits));
+    RasterPreparation preparation(domain);
+    const auto before = domain.usage();
+    const auto result = fixture.renderer->prepare(command, preparation, {});
+    const auto after = domain.usage();
+
+    check(!result && result.error().kind ==
+                       (kind == 2 ? SceneWriterErrorKind::WORK_LIMIT : SceneWriterErrorKind::RESOURCE_LIMIT),
+          "provider reports the exhausted byte/scratch/work budget");
+    check(before.encoded_bytes == after.encoded_bytes && before.scratch_bytes == after.scratch_bytes &&
+            before.allocations == after.allocations,
+          "failed preparation releases every real scratch/encoded allocation");
+  }
+
+  std::stop_source stop;
+
+  stop.request_stop();
+
+  RasterPreparation preparation;
+  const auto cancelled = fixture.renderer->prepare(command, preparation, stop.get_token());
+  RasterPreparation batch_cancelled(RasterPreparationLimits{}, stop.get_token());
+  const auto cancelled_batch = fixture.renderer->prepare(command, batch_cancelled, {});
+
+  check(!cancelled && cancelled.error().kind == SceneWriterErrorKind::CANCELLED && !cancelled_batch &&
+          cancelled_batch.error().kind == SceneWriterErrorKind::CANCELLED,
+        "both provider and batch cancellation are observed without payload publication");
+
+  const auto measured = fixture.encode(command).bytes().size();
+  RasterPreparationLimits limits;
+
+  limits.max_encoded_bytes = measured;
+
+  auto domain = require(RasterPreparationDomain::create(limits));
+  RasterPayload first;
+
+  {
+    RasterPreparation first_batch(domain);
+
+    first = require(fixture.renderer->prepare(command, first_batch, {}));
+  }
+
+  const auto retained = domain.usage();
+
+  {
+    RasterPreparation second_batch(domain);
+    const auto second = fixture.renderer->prepare(command, second_batch, {});
+
+    check(!second && second.error().kind == SceneWriterErrorKind::RESOURCE_LIMIT,
+          "payload lease consumes one shared quota even after its preparation service is gone");
+  }
+
+  check(domain.usage().encoded_bytes == retained.encoded_bytes && domain.usage().scratch_bytes == 0,
+        "rejected concurrent payload does not leak scratch or release the retained payload");
+
+  const auto alias = first;
+
+  first = {};
+  fixture.resources.close();
+  comparePixels(command, SixelOracle(alias.bytes()));
+
+  check(domain.usage().encoded_bytes == measured, "immutable payload alias retains exact encoded bytes");
+}
+
+void concurrentPreparation() {
+  Fixture fixture;
+  const auto command = fixture.command(fixture.image({17, 13}), {1, 2, 17, 13}, {1, 2, 17, 13});
+  auto domain = require(RasterPreparationDomain::create());
+  std::array<bool, 4> results{};
+  std::array<std::thread, 4> workers;
+
+  for (std::size_t index = 0; index < workers.size(); ++index) {
+    workers[index] = std::thread([&, index] {
+      RasterPreparation preparation(domain);
+      const auto result = fixture.renderer->prepare(command, preparation, {});
+
+      if (result) {
+        const SixelOracle decoded(result->bytes());
+
+        results[index] = decoded.at(0, 0) == -1 && decoded.at(1, 2) >= 0;
+      }
+    });
+  }
+
+  for (auto &worker : workers) {
+    worker.join();
+  }
+
+  check(std::ranges::all_of(results,
+                            [](bool value) {
+                              return value;
+                            }),
+        "one immutable provider supports independent concurrent preparation calls");
+  check(domain.usage().encoded_bytes == 0 && domain.usage().scratch_bytes == 0 && domain.usage().allocations == 0,
+        "all concurrent preparation leases return their shared charges");
+}
+
+void realMixedTransactions() {
+  Fixture fixture;
+  const RasterPaintGeometry geometry{
+    {2, 5}, 4, RasterGeometryProvenance::EXPLICIT_OVERRIDE, fixture.resources.domainId()};
+  const SceneStamp stamp{1, 1, 1, PROFILE.capability_revision, PROFILE.identity};
+  auto domain = require(RasterPreparationDomain::create());
+  const auto viewport = require(CellRect::from({}, {12, 3}));
+  auto red = fixture.image({6, 6}, true);
+  auto blue_buffer = require(fixture.resources.makeBuffer({6, 6}));
+
+  for (std::size_t index = 2; index < blue_buffer.pixels().size(); index += 3) {
+    blue_buffer.pixels()[index] = 255;
+  }
+
+  auto blue = require(std::move(blue_buffer).seal());
+  auto black_buffer = require(fixture.resources.makeBuffer({4, 7}));
+  auto black = require(std::move(black_buffer).seal());
+  MixedCapture output;
+  SceneFrameWriterOptions options;
+
+  options.geometry = geometry;
+  options.preparation = domain;
+  options.profile = PROFILE;
+  options.output_capacity_bytes = options.limits.max_output_bytes;
+
+  SceneFrameWriter writer(output, options);
+
+  auto prepared = [&](RasterImage first) {
+    auto scene = require(SceneFrame::from({12, 3}, {}, geometry, stamp));
+
+    require(scene.submit(RasterCommand{first, {0, 0, 6, 6}, {0, 0, 6, 6}, {0, 0, 6, 6}, viewport, geometry}));
+    // Its screen-origin DCS height is fifteen: a partial final band ends exactly at
+    // the viewport bottom. Real host scrolling is a separate physical smoke.
+    require(scene.submit(RasterCommand{black, {0, 0, 4, 7}, {14, 8, 4, 7}, {14, 8, 4, 7}, viewport, geometry}));
+
+    const auto label = require(GraphemeText::from("T"));
+    const RenderCommand text = TextCommand{{1, 0}, label, viewport, {}, 2};
+
+    require(scene.submit(std::span(&text, 1)));
+
+    auto composed = require(prepareSceneFrame(scene));
+
+    return require(prepareSceneOutput(std::move(composed), fixture.renderer, domain));
+  };
+
+  auto compare = [&](int first_color) {
+    check(output.cells.snapshot().cells[1].glyph == "T", "native text survives the real SIXEL writer transaction");
+
+    for (int y = 0; y < 15; ++y) {
+      for (int x = 0; x < 24; ++x) {
+        int expected = -1;
+
+        if (x < 6 && y < 6 && !(x >= 2 && x < 4 && y < 5)) {
+          expected = first_color;
+        }
+
+        if (x >= 14 && x < 18 && y >= 8) {
+          expected = 0;
+        }
+
+        check(output.pixels[static_cast<std::size_t>(y * 24 + x)] == expected,
+              "real composed graphics preserve text occlusion, CUP placement and the neighboring image");
+      }
+    }
+  };
+
+  require(writer.submit(prepared(red), stamp));
+
+  check(writer.flush(TerminalDeadline::max()).status == TerminalStatus::PROGRESS && output.images >= 2,
+        "one writer emits two independently placed real SIXEL image regions");
+  compare(224);
+  require(writer.submit(prepared(blue), stamp));
+
+  check(writer.flush(TerminalDeadline::max()).status == TerminalStatus::PROGRESS,
+        "image-only change produces a completed real mixed repaint");
+  compare(3);
+
+  const auto submissions = output.submissions;
+
+  require(writer.submit(prepared(blue), stamp));
+  static_cast<void>(writer.flush(TerminalDeadline::max()));
+
+  check(output.submissions == submissions, "unchanged mixed scene needs no additional terminal transaction");
+
+  auto cells = require(CellBuffer::from({12, 3}, {}));
+  const auto label = require(GraphemeText::from("L"));
+
+  require(cells.put({0, 0}, label, 0));
+  require(writer.submit(std::move(cells)));
+
+  check(writer.flush(TerminalDeadline::max()).status == TerminalStatus::PROGRESS &&
+          output.last_batch.find("\x1bP") == std::string::npos && output.cells.snapshot().cells.front().glyph == "L" &&
+          std::ranges::all_of(output.pixels,
+                              [](int pixel) {
+                                return pixel == -1;
+                              }),
+        "mixed-to-cell-only transition erases every retained image without another SIXEL payload");
+}
+} // namespace
+
+int main() {
+  try {
+    semanticFrames();
+    invalidCommandsAndProfiles();
+    limitsAndLifetimes();
+    concurrentPreparation();
+    realMixedTransactions();
+  } catch (const std::exception &error) {
+    std::cerr << error.what() << '\n';
+
+    return EXIT_FAILURE;
+  }
+
+  std::cout << "SIXEL semantic checks: " << checks << "; failures: " << failures << '\n';
+
+  return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
+}

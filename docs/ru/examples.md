@@ -24,6 +24,7 @@
 
 | Категория | Программа и руководство | Что показывает |
 | --- | --- | --- |
+| Графика | [Иллюстрированная страница](sixel.md), `portals_mixed_graphics` | Два изображения SIXEL, выделяемый терминальный текст, обрезка, перекрытие и очистка графики. Нужна опция `PORTALS_ENABLE_SIXEL`; Windows Terminal и WSL. |
 | Основы | [Булев Switch](switch.md), `portals_switch_example` | Модель, readOnly и короткие программные присваивания. |
 | Основы | [Числовой Slider](sliders.md), `portals_slider_example` | Громкость и баланс, live preview, Reset и завершение жеста. |
 | Основы | [Command desk](menus.md), `portals_commands_example` | Одна команда Save в меню, кнопке и сочетании клавиш; редактируемый черновик и сохранённая подпись. Без CLI. |

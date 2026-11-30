@@ -412,8 +412,32 @@ struct InputModeReport {
   bool operator==(const InputModeReport &other) const = default;
 };
 
+/** @brief Owning CSI 6 report in the terminal's graphics coordinate units.
+ * Windows Terminal reports its SIXEL grid units, which need not be physical font pixels.
+ */
+struct InputCellSizeReport {
+  std::uint32_t height_units{}; ///< Positive graphics units per terminal row.
+  std::uint32_t width_units{};  ///< Positive graphics units per terminal column.
+  /** @brief Compare both reported dimensions.
+   * @param other Independently owned report.
+   * @return Whether the dimensions match.
+   */
+  bool operator==(const InputCellSizeReport &other) const = default;
+};
+
+/** @brief Owning primary device-attributes support declaration; not host authentication. */
+struct InputDeviceAttributesReport {
+  bool sixel{}; ///< The bounded DA1 parameter list contains SIXEL capability 4 after its device class.
+  /** @brief Compare the retained capability declaration.
+   * @param other Independently owned report.
+   * @return Whether SIXEL support matches.
+   */
+  bool operator==(const InputDeviceAttributesReport &other) const = default;
+};
+
 /** @brief Terminal protocol data kept separate from user input and single-use probe windows. */
-using InputProtocolEvent = std::variant<InputSizeReport, InputModeReport>;
+using InputProtocolEvent =
+  std::variant<InputSizeReport, InputModeReport, InputCellSizeReport, InputDeviceAttributesReport>;
 
 /** @brief Why a pull stopped; deliver its event or report before calling again. */
 enum class InputStatus {
@@ -445,7 +469,7 @@ struct InputOptions {
   InputTime paste_timeout{30000};           ///< Whole paste interval from begin delimiter; positive.
   bool sgr_mouse{true};                     ///< Decode SGR cell mouse reports.
   bool bracketed_paste{true};               ///< Decode bracketed paste delimiters.
-  bool terminal_reports{false};             ///< Decode CSI 48 and DEC private mode reports outside paste.
+  bool terminal_reports{false};             ///< Decode CSI 48/6, DA1 and DEC private mode reports outside paste.
   // CSI 48 requires four primary dimensions; ignored colon slots retain all resource bounds.
 };
 
