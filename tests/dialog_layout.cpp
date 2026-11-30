@@ -319,15 +319,21 @@ struct Sink : PaintContext {
     for (const auto &command : commands) {
       std::visit(
         [&](const auto &value) {
-          const auto clip = take(value.clip.translated(geometry.surface.origin())).intersection(geometry.clip);
+          auto result = value;
 
-          if constexpr (std::same_as<std::decay_t<decltype(value)>, TextCommand>) {
-            output.emplace_back(TextCommand{take(translated(value.origin, geometry.surface.origin())), value.text, clip,
-                                            value.style, value.z});
+          result.clip = take(value.clip.translated(geometry.surface.origin())).intersection(geometry.clip);
+
+          if constexpr (std::same_as<std::remove_cvref_t<decltype(value)>, TextCommand>) {
+            result.origin = take(translated(value.origin, geometry.surface.origin()));
           } else {
-            output.emplace_back(
-              FillCommand{take(value.area.translated(geometry.surface.origin())), clip, value.style, value.z});
+            result.area = take(value.area.translated(geometry.surface.origin()));
+
+            if constexpr (std::same_as<std::remove_cvref_t<decltype(value)>, ShadowCommand>) {
+              result.occluder = take(value.occluder.translated(geometry.surface.origin()));
+            }
           }
+
+          output.emplace_back(result);
         },
         command);
     }

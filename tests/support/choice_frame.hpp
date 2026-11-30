@@ -58,6 +58,10 @@ public:
             output.origin = take(translated(value.origin, geometry_.surface.origin()));
           } else {
             output.area = take(value.area.translated(geometry_.surface.origin()));
+
+            if constexpr (std::same_as<std::remove_cvref_t<decltype(value)>, ShadowCommand>) {
+              output.occluder = take(value.occluder.translated(geometry_.surface.origin()));
+            }
           }
           commands_.emplace_back(output);
         },

@@ -67,6 +67,10 @@ public:
             return std::unexpected(TreeError::INVALID_GEOMETRY);
           }
 
+          auto result = value;
+
+          result.clip = clip->intersection(geometry_.clip);
+
           if constexpr (std::same_as<std::decay_t<decltype(value)>, TextCommand>) {
             auto origin = translated(value.origin, geometry_.surface.origin());
 
@@ -74,8 +78,7 @@ public:
               return std::unexpected(TreeError::INVALID_GEOMETRY);
             }
 
-            commands_.emplace_back(
-              TextCommand{*origin, value.text, clip->intersection(geometry_.clip), value.style, value.z});
+            result.origin = *origin;
           } else {
             auto area = value.area.translated(geometry_.surface.origin());
 
@@ -83,8 +86,20 @@ public:
               return std::unexpected(TreeError::INVALID_GEOMETRY);
             }
 
-            commands_.emplace_back(FillCommand{*area, clip->intersection(geometry_.clip), value.style, value.z});
+            result.area = *area;
+
+            if constexpr (std::same_as<std::decay_t<decltype(value)>, ShadowCommand>) {
+              auto occluder = value.occluder.translated(geometry_.surface.origin());
+
+              if (!occluder) {
+                return std::unexpected(TreeError::INVALID_GEOMETRY);
+              }
+
+              result.occluder = *occluder;
+            }
           }
+
+          commands_.emplace_back(result);
 
           return {};
         },
