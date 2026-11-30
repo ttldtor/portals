@@ -75,6 +75,12 @@ ready-only host injects its existing `BackgroundExecutor` through application
 options and keeps servicing normal application steps while work is pending.
 The view does not create an executor or add a media event loop.
 
+`CanvasViewOptions::allowUpscale` defaults to `true`. Set it to `false` to
+keep the fitted image at or below one graphics unit per source pixel. A smaller
+viewport still reduces the image, preserving its aspect ratio; `center` controls
+placement independently. This is useful when a decoder already applies an
+application's maximum output dimensions.
+
 The default application limits are 64 attached views and 64 KiB of stream-host
 metadata (`ApplicationRasterOptions::max_stream_views` and
 `max_stream_metadata_bytes`). The latter bounds registry, capture and active-job

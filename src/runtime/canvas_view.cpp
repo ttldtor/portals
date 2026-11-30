@@ -98,7 +98,9 @@ std::expected<void, TreeError> CanvasView::paint(PaintContext &context) {
     return {};
   }
 
-  const auto scale = std::min(static_cast<double>(width) / extent.width, static_cast<double>(height) / extent.height);
+  const auto fittedScale =
+    std::min(static_cast<double>(width) / extent.width, static_cast<double>(height) / extent.height);
+  const auto scale = state_->options.allowUpscale ? fittedScale : std::min(fittedScale, 1.0);
   const auto fittedWidth = std::max(1, static_cast<int>(extent.width * scale));
   const auto fittedHeight = std::max(1, static_cast<int>(extent.height * scale));
   const auto clip = CellRect::from({}, size_);

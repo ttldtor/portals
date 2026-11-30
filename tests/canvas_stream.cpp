@@ -104,6 +104,7 @@ public:
 
   std::shared_ptr<Gate> gate;
   bool reject{};
+  std::optional<CanvasPixelRect> destination;
 
   RasterWriterProfile profile() const noexcept override {
     return {1, 1, true, true, true};
@@ -111,6 +112,8 @@ public:
 
   std::expected<RasterPayload, SceneWriterError> prepare(const RasterCommand &command, RasterPreparation &budget,
                                                          std::stop_token) override {
+    destination = command.destination;
+
     if (gate) {
       std::unique_lock lock(gate->mutex);
 
@@ -293,6 +296,34 @@ struct Fixture {
     }
   }
 };
+
+void boundedImageFit() {
+  const auto fit = [](CanvasPixelSize source, bool allowUpscale, bool center, CanvasPixelRect expected) {
+    Fixture f;
+    auto stream = take(f.resources.makeFrameStream());
+    CanvasViewOptions options;
+
+    options.allowUpscale = allowUpscale;
+    options.center = center;
+    options.onFinished = [&](auto outcome) {
+      f.outcomes.push_back(outcome);
+    };
+
+    take(f.app->canvasView(f.host, std::move(stream.consumer), options));
+    auto buffer = take(f.resources.makeBuffer({source.width, source.height}));
+
+    take(stream.producer.publish(take(std::move(buffer).seal())));
+    take(stream.producer.finish());
+    f.start();
+    f.complete();
+    check(f.renderer->destination == expected, "CanvasView fitting exceeded its scale policy or lost centering");
+  };
+
+  fit({1, 1}, true, true, {1, 0, 2, 2});
+  fit({1, 1}, false, true, {1, 0, 1, 1});
+  fit({1, 1}, false, false, {0, 0, 1, 1});
+  fit({8, 4}, false, true, {0, 0, 4, 2});
+}
 
 void latestAndDrain() {
   Fixture f;
@@ -1067,6 +1098,7 @@ int main(int argc, char **argv) {
     return 0;
   }
 
+  boundedImageFit();
   latestAndDrain();
   zeroEofAndLateAttach();
   partialPending();

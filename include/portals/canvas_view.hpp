@@ -15,6 +15,7 @@ struct CanvasViewState;
 struct CanvasViewOptions {
   bool center{true};                                        ///< Center the fitted image in the arranged view.
   std::function<void(FramePresentationOutcome)> onFinished; ///< Optional UI-only, once-only terminal observer.
+  bool allowUpscale{true}; ///< Allow enlargement above one graphics unit per source pixel.
 };
 
 /** @brief Owning attachment rejection; the caller retains its consumer on failure. */
