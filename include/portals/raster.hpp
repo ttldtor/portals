@@ -42,16 +42,19 @@ struct RasterResourceId {
 
 /** @brief Typed raster validation, resource, lifecycle and preparation failures. */
 enum class RasterErrorKind {
-  INVALID_ARGUMENT,    ///< An option, byte span or empty handle is invalid.
-  INVALID_GEOMETRY,    ///< Dimensions, stride, source bounds or coordinate arithmetic are invalid.
-  RESOURCE_LIMIT,      ///< A configured pixel, retained-byte or metadata cap would be exceeded.
-  WORK_LIMIT,          ///< Initialization or copying would exceed its operation work cap.
-  ALLOCATION_FAILURE,  ///< An allocation failed after validation; reservations are rolled back.
-  CLOSED,              ///< The resource domain or endpoint no longer admits the operation.
-  IDENTITY_EXHAUSTED,  ///< A monotonic identity cannot advance without reuse.
-  UNSUPPORTED,         ///< The selected paint host has no compatible raster extension.
-  PREPARATION_FAILED,  ///< A raster extension threw a non-allocation exception.
-  GEOMETRY_UNAVAILABLE ///< The sink lacks valid explicit or negotiated graphics metrics.
+  INVALID_ARGUMENT,     ///< An option, byte span or empty handle is invalid.
+  INVALID_GEOMETRY,     ///< Dimensions, stride, source bounds or coordinate arithmetic are invalid.
+  RESOURCE_LIMIT,       ///< A configured pixel, retained-byte or metadata cap would be exceeded.
+  WORK_LIMIT,           ///< Initialization or copying would exceed its operation work cap.
+  ALLOCATION_FAILURE,   ///< An allocation failed after validation; reservations are rolled back.
+  CLOSED,               ///< The resource domain or endpoint no longer admits the operation.
+  IDENTITY_EXHAUSTED,   ///< A monotonic identity cannot advance without reuse.
+  UNSUPPORTED,          ///< The selected paint host has no compatible raster extension.
+  PREPARATION_FAILED,   ///< A raster extension threw a non-allocation exception.
+  GEOMETRY_UNAVAILABLE, ///< The sink lacks valid explicit or negotiated graphics metrics.
+  ALREADY_CLOSED,       ///< A source-close cause was already recorded.
+  ALREADY_ATTACHED,     ///< The single consumer attachment was already used.
+  CANCELLED             ///< The endpoint or its host requested cancellation.
 };
 
 /** @brief Processing boundary that rejected a raster operation. */
@@ -98,6 +101,7 @@ struct RasterStorage;
 } // namespace detail
 
 class WritableRaster;
+struct FrameStream;
 
 /** @brief Copyable immutable RGB24 owner, independent of context and UI lifetime.
  * Concurrent reads and copies of distinct handles are safe. Mutating the same handle requires
@@ -240,6 +244,12 @@ public:
    * consumed or retained. One work unit is charged per copied RGB byte; padding is excluded.
    */
   [[nodiscard]] std::expected<RasterImage, RasterError> copyRgb(Rgb24View view) const;
+
+  /** @brief Create one move-only producer and one single-attachment consumer.
+   * @return Domain-accounted bounded stream or a typed admission/allocation failure.
+   * Include frame_stream.hpp when using the returned endpoints.
+   */
+  [[nodiscard]] std::expected<FrameStream, RasterError> makeFrameStream() const;
 
   /** @brief Idempotently reject future admission and seal; retain all outstanding storage. */
   void close() noexcept;

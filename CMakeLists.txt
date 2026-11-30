@@ -1341,7 +1341,7 @@ if(PORTALS_BUILD_TESTS)
   add_test(NAME portals.docs-scene-frame COMMAND portals_docs_scene_frame)
   set_tests_properties(portals.docs-scene-frame PROPERTIES TIMEOUT 15)
 
-  foreach(raster_test IN ITEMS raster raster_paint scene_frame scene_writer application_raster)
+  foreach(raster_test IN ITEMS raster raster_paint scene_frame scene_writer application_raster frame_stream)
     add_executable(portals_${raster_test} tests/${raster_test}.cpp)
     target_link_libraries(portals_${raster_test} PRIVATE portals::core)
     target_include_directories(portals_${raster_test} SYSTEM PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/vendor/doctest")

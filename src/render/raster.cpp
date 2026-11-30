@@ -1,5 +1,6 @@
 // Copyright (c) 2026 ttldtor.
 // SPDX-License-Identifier: BSL-1.0
+#include <portals/frame_stream.hpp>
 #include <portals/raster.hpp>
 
 #include <atomic>
@@ -49,6 +50,49 @@ struct RasterStorage {
   RasterResourceId id;
   std::unique_ptr<std::uint8_t[]> pixels;
 };
+
+// A copied registration keeps its metadata charge until an in-flight notification returns.
+struct FrameWakeRegistration {
+  FrameWakeRegistration(std::shared_ptr<RasterDomain> owner, std::shared_ptr<FrameStreamWake> signal,
+                        std::size_t charge) noexcept
+      : domain(std::move(owner)), wake(std::move(signal)), bytes(charge) {
+  }
+
+  ~FrameWakeRegistration() {
+    wake.reset();
+
+    std::lock_guard lock(domain->mutex);
+
+    domain->usage.metadata_bytes -= bytes;
+  }
+
+  std::shared_ptr<RasterDomain> domain;
+  std::shared_ptr<FrameStreamWake> wake;
+  std::size_t bytes;
+};
+
+struct FrameStreamState {
+  explicit FrameStreamState(std::shared_ptr<RasterDomain> owner) noexcept : domain(std::move(owner)) {
+    observation.consumer_alive = true;
+  }
+
+  ~FrameStreamState() {
+    // Storage and registration release take the domain mutex themselves.
+    latest.reset();
+    wake.reset();
+
+    std::lock_guard lock(domain->mutex);
+
+    domain->usage.metadata_bytes -= sizeof(FrameStreamState);
+  }
+
+  std::shared_ptr<RasterDomain> domain;
+  mutable std::mutex mutex;
+  FrameStreamSnapshot observation;
+  std::optional<FramePublication> latest;
+  std::uint64_t last_taken_sequence{};
+  std::shared_ptr<FrameWakeRegistration> wake;
+};
 } // namespace detail
 
 namespace {
@@ -63,6 +107,54 @@ struct RasterLayout {
 
 RasterError failure(RasterErrorKind kind, RasterErrorPhase phase, RasterResourceId id = {}) noexcept {
   return {kind, phase, id};
+}
+
+bool sourceFailed(FrameSourceCause cause) noexcept {
+  return cause == FrameSourceCause::SOURCE_FAILED || cause == FrameSourceCause::SOURCE_ABANDONED;
+}
+
+void storeOutcome(detail::FrameStreamState &state, FramePresentationStatus status,
+                  std::optional<RasterError> error = {}) noexcept {
+  auto &observation = state.observation;
+
+  observation.outcome = FramePresentationOutcome{status, observation.source, observation.source_error, error};
+}
+
+std::expected<void, RasterError> closeSource(const std::shared_ptr<detail::FrameStreamState> &state,
+                                             FrameSourceCause cause, std::optional<RasterError> error = {}) noexcept {
+  if (!state) {
+    return std::unexpected(failure(RasterErrorKind::CLOSED, RasterErrorPhase::SOURCE));
+  }
+
+  std::shared_ptr<detail::FrameWakeRegistration> wake;
+
+  {
+    std::lock_guard lock(state->mutex);
+    auto &observation = state->observation;
+
+    if (observation.source != FrameSourceCause::OPEN) {
+      return std::unexpected(
+        failure(RasterErrorKind::ALREADY_CLOSED, RasterErrorPhase::SOURCE, {state->domain->id, 0}));
+    }
+
+    observation.source = cause;
+    observation.source_error = error;
+    wake = state->wake;
+
+    if (!observation.attached && !observation.outcome) {
+      const auto status = cause == FrameSourceCause::EOF_REACHED ? FramePresentationStatus::SKIPPED_NOT_ATTACHED
+                          : sourceFailed(cause)                  ? FramePresentationStatus::FAILED
+                                                                 : FramePresentationStatus::CANCELLED;
+
+      storeOutcome(*state, status);
+    }
+  }
+
+  if (wake) {
+    wake->wake->notify();
+  }
+
+  return {};
 }
 
 bool multiply(std::size_t left, std::size_t right, std::size_t &result) noexcept {
@@ -375,5 +467,331 @@ RasterUsage RasterContext::usage() const noexcept {
 
 std::uint64_t RasterContext::domainId() const noexcept {
   return domain_ ? domain_->id : 0;
+}
+
+std::expected<FrameStream, RasterError> RasterContext::makeFrameStream() const {
+  if (!domain_) {
+    return std::unexpected(failure(RasterErrorKind::CLOSED, RasterErrorPhase::ADMIT));
+  }
+
+  const RasterResourceId id{domain_->id, 0};
+
+  {
+    std::lock_guard lock(domain_->mutex);
+
+    if (domain_->closed) {
+      return std::unexpected(failure(RasterErrorKind::CLOSED, RasterErrorPhase::ADMIT, id));
+    }
+
+    if (sizeof(detail::FrameStreamState) > domain_->options.max_metadata_bytes - domain_->usage.metadata_bytes) {
+      return std::unexpected(failure(RasterErrorKind::RESOURCE_LIMIT, RasterErrorPhase::ADMIT, id));
+    }
+
+    domain_->usage.metadata_bytes += sizeof(detail::FrameStreamState);
+  }
+
+  try {
+    auto state = std::make_shared<detail::FrameStreamState>(domain_);
+
+    return FrameStream{FrameProducer(state), FrameConsumer(std::move(state))};
+  } catch (const std::bad_alloc &) {
+    std::lock_guard lock(domain_->mutex);
+
+    domain_->usage.metadata_bytes -= sizeof(detail::FrameStreamState);
+
+    return std::unexpected(failure(RasterErrorKind::ALLOCATION_FAILURE, RasterErrorPhase::ADMIT, id));
+  }
+}
+
+FrameProducer::FrameProducer(std::shared_ptr<detail::FrameStreamState> state) noexcept : state_(std::move(state)) {
+}
+
+FrameProducer::FrameProducer(FrameProducer &&other) noexcept : state_(std::move(other.state_)) {
+}
+
+FrameProducer &FrameProducer::operator=(FrameProducer &&other) noexcept {
+  if (this != &other) {
+    (void)closeSource(state_, FrameSourceCause::SOURCE_ABANDONED);
+    state_ = std::move(other.state_);
+  }
+
+  return *this;
+}
+
+FrameProducer::~FrameProducer() {
+  (void)closeSource(state_, FrameSourceCause::SOURCE_ABANDONED);
+}
+
+std::expected<FramePublishResult, RasterError> FrameProducer::publish(const RasterImage &image) {
+  if (!state_) {
+    return std::unexpected(failure(RasterErrorKind::CLOSED, RasterErrorPhase::ADMIT));
+  }
+
+  std::shared_ptr<detail::FrameWakeRegistration> wake;
+  FramePublishResult result;
+
+  {
+    std::lock_guard lock(state_->mutex);
+    auto &observation = state_->observation;
+    const RasterResourceId id{state_->domain->id, 0};
+
+    if (observation.source != FrameSourceCause::OPEN || !observation.consumer_alive) {
+      return std::unexpected(failure(RasterErrorKind::CLOSED, RasterErrorPhase::ADMIT, id));
+    }
+
+    if (!image.valid() || image.id().domain != id.domain) {
+      return std::unexpected(failure(RasterErrorKind::INVALID_ARGUMENT, RasterErrorPhase::VALIDATE, image.id()));
+    }
+
+    {
+      std::lock_guard domain_lock(state_->domain->mutex);
+
+      if (state_->domain->closed) {
+        return std::unexpected(failure(RasterErrorKind::CLOSED, RasterErrorPhase::ADMIT, id));
+      }
+    }
+
+    if (observation.last_sequence == std::numeric_limits<std::uint64_t>::max()) {
+      return std::unexpected(failure(RasterErrorKind::IDENTITY_EXHAUSTED, RasterErrorPhase::ADMIT, id));
+    }
+
+    wake = state_->wake;
+
+    if (wake && !wake->wake->reservePublication()) {
+      return std::unexpected(failure(RasterErrorKind::RESOURCE_LIMIT, RasterErrorPhase::ADMIT, id));
+    }
+
+    result = state_->latest ? FramePublishResult::REPLACED_LATEST : FramePublishResult::ACCEPTED;
+    ++observation.last_sequence;
+    state_->latest = FramePublication{image, observation.last_sequence};
+  }
+
+  if (wake) {
+    wake->wake->notify();
+  }
+
+  return result;
+}
+
+std::expected<void, RasterError> FrameProducer::finish() noexcept {
+  return closeSource(state_, FrameSourceCause::EOF_REACHED);
+}
+
+std::expected<void, RasterError> FrameProducer::fail(RasterError error) noexcept {
+  return closeSource(state_, FrameSourceCause::SOURCE_FAILED, error);
+}
+
+std::expected<void, RasterError> FrameProducer::cancel() noexcept {
+  return closeSource(state_, FrameSourceCause::CANCELLED);
+}
+
+FrameConsumer::FrameConsumer(std::shared_ptr<detail::FrameStreamState> state) noexcept : state_(std::move(state)) {
+}
+
+FrameConsumer::FrameConsumer(FrameConsumer &&other) noexcept : state_(std::move(other.state_)) {
+}
+
+FrameConsumer &FrameConsumer::operator=(FrameConsumer &&other) noexcept {
+  if (this != &other) {
+    detail::FrameStreamAccess::detach(*this);
+    state_ = std::move(other.state_);
+  }
+
+  return *this;
+}
+
+FrameConsumer::~FrameConsumer() {
+  detail::FrameStreamAccess::detach(*this);
+}
+
+FrameStreamSnapshot FrameConsumer::snapshot() const noexcept {
+  if (!state_) {
+    return {};
+  }
+
+  std::lock_guard lock(state_->mutex);
+
+  return state_->observation;
+}
+
+std::expected<void, RasterError> detail::FrameStreamAccess::attach(FrameConsumer &consumer, std::uint64_t domain_id,
+                                                                   std::shared_ptr<FrameStreamWake> wake) {
+  if (!consumer.state_) {
+    return std::unexpected(failure(RasterErrorKind::CLOSED, RasterErrorPhase::ADMIT));
+  }
+
+  auto &state = *consumer.state_;
+  std::unique_lock lock(state.mutex);
+  const RasterResourceId id{state.domain->id, 0};
+
+  if (!state.observation.consumer_alive) {
+    return std::unexpected(failure(RasterErrorKind::CLOSED, RasterErrorPhase::ADMIT, id));
+  }
+
+  if (state.observation.attached) {
+    return std::unexpected(failure(RasterErrorKind::ALREADY_ATTACHED, RasterErrorPhase::ADMIT, id));
+  }
+
+  if (domain_id != id.domain || !wake) {
+    return std::unexpected(failure(RasterErrorKind::INVALID_ARGUMENT, RasterErrorPhase::VALIDATE, id));
+  }
+
+  const auto wake_bytes = wake->metadataBytes();
+
+  if (wake_bytes > std::numeric_limits<std::size_t>::max() - sizeof(FrameWakeRegistration)) {
+    return std::unexpected(failure(RasterErrorKind::RESOURCE_LIMIT, RasterErrorPhase::ADMIT, id));
+  }
+
+  const auto bytes = sizeof(FrameWakeRegistration) + wake_bytes;
+
+  {
+    std::lock_guard domain_lock(state.domain->mutex);
+
+    if (state.domain->closed) {
+      return std::unexpected(failure(RasterErrorKind::CLOSED, RasterErrorPhase::ADMIT, id));
+    }
+
+    if (bytes > state.domain->options.max_metadata_bytes - state.domain->usage.metadata_bytes) {
+      return std::unexpected(failure(RasterErrorKind::RESOURCE_LIMIT, RasterErrorPhase::ADMIT, id));
+    }
+
+    state.domain->usage.metadata_bytes += bytes;
+  }
+
+  std::shared_ptr<FrameWakeRegistration> registration;
+
+  try {
+    registration = std::make_shared<FrameWakeRegistration>(state.domain, std::move(wake), bytes);
+  } catch (const std::bad_alloc &) {
+    std::lock_guard domain_lock(state.domain->mutex);
+
+    state.domain->usage.metadata_bytes -= bytes;
+
+    return std::unexpected(failure(RasterErrorKind::ALLOCATION_FAILURE, RasterErrorPhase::ADMIT, id));
+  }
+
+  if (state.latest && !registration->wake->reservePublication()) {
+    // A rejected capability may release host registration state in its destructor.
+    lock.unlock();
+
+    return std::unexpected(failure(RasterErrorKind::RESOURCE_LIMIT, RasterErrorPhase::ADMIT, id));
+  }
+
+  state.wake = registration;
+  state.observation.attached = true;
+
+  lock.unlock();
+  registration->wake->notify();
+
+  return {};
+}
+
+std::optional<FramePublication> detail::FrameStreamAccess::takeLatest(const FrameConsumer &consumer) noexcept {
+  if (!consumer.state_) {
+    return {};
+  }
+
+  auto &state = *consumer.state_;
+  std::lock_guard lock(state.mutex);
+
+  if (!state.observation.attached || !state.observation.consumer_alive || !state.latest) {
+    return {};
+  }
+
+  auto publication = std::move(state.latest);
+
+  state.latest.reset();
+  state.last_taken_sequence = publication->sequence;
+
+  return publication;
+}
+
+bool detail::FrameStreamAccess::markCommitted(const FrameConsumer &consumer, std::uint64_t sequence) noexcept {
+  if (!consumer.state_) {
+    return false;
+  }
+
+  auto &state = *consumer.state_;
+  std::lock_guard lock(state.mutex);
+  auto &observation = state.observation;
+
+  if (!observation.attached || !observation.consumer_alive || sequence > state.last_taken_sequence ||
+      sequence < observation.committed_sequence) {
+    return false;
+  }
+
+  observation.committed_sequence = sequence;
+
+  return true;
+}
+
+bool detail::FrameStreamAccess::completePresentation(const FrameConsumer &consumer, FramePresentationStatus status,
+                                                     std::optional<RasterError> error) noexcept {
+  if (!consumer.state_) {
+    return false;
+  }
+
+  auto &state = *consumer.state_;
+  std::lock_guard lock(state.mutex);
+  const auto &observation = state.observation;
+
+  if (!observation.attached || !observation.consumer_alive || observation.outcome) {
+    return false;
+  }
+
+  if (status == FramePresentationStatus::DRAINED &&
+      (observation.source != FrameSourceCause::EOF_REACHED || state.latest ||
+       observation.committed_sequence != observation.last_sequence)) {
+    return false;
+  }
+
+  if (status == FramePresentationStatus::SKIPPED_NOT_ATTACHED ||
+      (status == FramePresentationStatus::SKIPPED_NOT_VISIBLE && observation.source != FrameSourceCause::EOF_REACHED)) {
+    return false;
+  }
+
+  if (sourceFailed(observation.source)) {
+    status = FramePresentationStatus::FAILED;
+  }
+
+  storeOutcome(state, status, error);
+
+  return true;
+}
+
+void detail::FrameStreamAccess::detach(FrameConsumer &consumer) noexcept {
+  if (!consumer.state_) {
+    return;
+  }
+
+  auto &state = *consumer.state_;
+  std::shared_ptr<FrameWakeRegistration> wake;
+
+  {
+    std::lock_guard lock(state.mutex);
+    auto &observation = state.observation;
+
+    if (!observation.consumer_alive) {
+      return;
+    }
+
+    observation.consumer_alive = false;
+
+    if (observation.source == FrameSourceCause::OPEN) {
+      observation.source = FrameSourceCause::CANCELLED;
+    }
+
+    if (!observation.outcome) {
+      storeOutcome(state, sourceFailed(observation.source) ? FramePresentationStatus::FAILED
+                                                           : FramePresentationStatus::CANCELLED);
+    }
+
+    state.latest.reset();
+    wake = std::move(state.wake);
+  }
+
+  if (wake) {
+    wake->wake->notify();
+  }
 }
 } // namespace portals
