@@ -30,6 +30,19 @@ _GLYPH_PARTS = {"track", "thumb", "start", "end", "backward", "forward",
 _GLYPH_PROPERTIES = {f"scrollbar-{axis}-{part}-glyph"
                      for axis in ("horizontal", "vertical") for part in _GLYPH_PARTS}
 _GLYPH_PROPERTIES.add("scrollbar-corner-glyph")
+_SHADOW_PROPERTIES = {"shadow", "shadow-offset-x", "shadow-offset-y", "shadow-color", "shadow-opacity"}
+
+
+def _integer_in_range(value, lower, upper):
+    """Recognize bounded decimal values without converting arbitrarily long zero prefixes."""
+    digits = value.removeprefix("-")
+    significant = digits.lstrip("0") or "0"
+    if not re.fullmatch(r"[0-9]+", digits) or len(significant) > 10:
+        return False
+    number = int(significant)
+    if value.startswith("-"):
+        number = -number
+    return lower <= number <= upper
 
 
 def _tokens(source):
@@ -63,7 +76,9 @@ def _tokens(source):
             if not declaration:
                 return None
             name, value = declaration["property"], declaration["value"]
-            if name in {"foreground", "background"}:
+            if name in _SHADOW_PROPERTIES and states:
+                return None
+            if name in {"foreground", "background", "shadow-color"}:
                 valid = re.fullmatch(r"#[0-9A-Fa-f]{6}", value)
                 kind = "stringliteral"
             elif name in _GLYPH_PROPERTIES:
@@ -71,6 +86,15 @@ def _tokens(source):
                 # performs grapheme/cell admission when applying the stylesheet.
                 valid = (len(value) >= 2 and value[0] in "\"'" and value[-1] == value[0]
                          and len(value[1:-1].encode("utf-8")) <= 64)
+                kind = "stringliteral"
+            elif name == "shadow":
+                valid = value in {"none", "overlay", "solid", "true", "false"}
+                kind = "keyword"
+            elif name in {"shadow-offset-x", "shadow-offset-y"}:
+                valid = _integer_in_range(value, -2147483648, 2147483647)
+                kind = "stringliteral"
+            elif name == "shadow-opacity":
+                valid = _integer_in_range(value, 0, 100)
                 kind = "stringliteral"
             elif name == "min-width":
                 digits = value.removeprefix("-")

@@ -326,6 +326,10 @@ constexpr const char *categoryName(RenderErrorKind value) noexcept {
     return "BUFFER_ERROR";
   case RenderErrorKind::ALLOCATION_FAILURE:
     return "ALLOCATION_FAILURE";
+  case RenderErrorKind::INVALID_TEXT_RANGE:
+    return "INVALID_TEXT_RANGE";
+  case RenderErrorKind::INVALID_SHADOW:
+    return "INVALID_SHADOW";
   }
 
   return "UNKNOWN";

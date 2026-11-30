@@ -8,6 +8,7 @@
 #include <portals/cell_buffer.hpp>
 #include <portals/glyph_profile.hpp>
 #include <portals/scrollbar_skin.hpp>
+#include <portals/shadow.hpp>
 #include <string>
 #include <type_traits>
 
@@ -191,6 +192,7 @@ struct ComputedStyle {
   detail::ScrollbarGlyphStorage scrollbarGlyphs{};
   /// @endcond
   std::optional<StyleSizing> sizing{}; ///< Inline scratch constraints; resolution and copying never allocate.
+  std::optional<ShadowStyle> shadow{}; ///< Optional owning decoration; independent of frames.
   /** @param other Owning value to compare.
    * @return True when every paint value and metric agrees.
    */
@@ -203,6 +205,7 @@ struct StyleGlyphBlock {
   std::array<GlyphAppearance, 6> values{};
   std::shared_ptr<const ScrollbarGlyphStates> literals;
   std::shared_ptr<const StyleSizing> sizing;
+  std::optional<ShadowStyle> shadow;
   std::shared_ptr<const std::array<SliderAppearance, 6>> sliderParts;
 
   bool operator==(const StyleGlyphBlock &other) const noexcept;
@@ -270,6 +273,8 @@ public:
   /// @endcond
   /** @return Immutable additional sizing, or null; borrow ends with this snapshot's lifetime. */
   const StyleSizing *sizing() const noexcept;
+  /** @return Borrowed shadow owned by this immutable snapshot, or null; expires with the snapshot. */
+  const ShadowStyle *shadow() const noexcept;
   /** @return Whether this value owns a frame extension. */
   bool hasFrame() const noexcept;
   /** @return Whether this value owns a scrollbar extension. */
@@ -312,6 +317,7 @@ struct ComputedStyleView {
   const std::array<GlyphAppearance, 6> &glyphs;
   const ScrollbarGlyphStates *scrollbarGlyphs;
   const StyleSizing *sizing;
+  const ShadowStyle *shadow;
 
   ComputedStyleView(const ComputedStyle &value) noexcept
       : normal(value.normal), focused(value.focused), disabled(value.disabled), selected(value.selected),
@@ -320,7 +326,7 @@ struct ComputedStyleView {
         scrollbarThumbSegments(value.scrollbarThumbSegments ? &*value.scrollbarThumbSegments : nullptr),
         sliderParts(value.sliderParts ? &*value.sliderParts : nullptr), glyphs(value.glyphs),
         scrollbarGlyphs(value.scrollbarGlyphs ? &*value.scrollbarGlyphs : nullptr),
-        sizing(value.sizing ? &*value.sizing : nullptr) {
+        sizing(value.sizing ? &*value.sizing : nullptr), shadow(value.shadow ? &*value.shadow : nullptr) {
   }
 
   ComputedStyleView(const StyleSnapshot &value) noexcept
@@ -328,7 +334,7 @@ struct ComputedStyleView {
         header(value.header), caret(value.caret), minWidth(value.minWidth), frame(value.frame()),
         scrollbar(value.scrollbar()), scrollbarThumbSegments(value.scrollbarThumbSegments()),
         sliderParts(value.sliderParts()), glyphs(value.glyphs()), scrollbarGlyphs(value.scrollbarGlyphs()),
-        sizing(value.sizing()) {
+        sizing(value.sizing()), shadow(value.shadow()) {
   }
 };
 

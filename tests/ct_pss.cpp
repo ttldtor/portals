@@ -156,7 +156,9 @@ static_assert(static_cast<std::size_t>(PssProperty::SCROLLBAR_CORNER_GLYPH) == 1
 static_assert(static_cast<std::size_t>(PssProperty::WIDTH) == 107);
 static_assert(static_cast<std::size_t>(PssProperty::MAX_HEIGHT) + 1 ==
               static_cast<std::size_t>(PssProperty::ROLE_FOREGROUND));
-static_assert(static_cast<std::size_t>(PssProperty::ROLE_UNDERLINE) + 1 == PSS_PROPERTY_COUNT);
+static_assert(static_cast<std::size_t>(PssProperty::ROLE_UNDERLINE) + 1 ==
+              static_cast<std::size_t>(PssProperty::SHADOW));
+static_assert(static_cast<std::size_t>(PssProperty::SHADOW_OPACITY) + 1 == PSS_PROPERTY_COUNT);
 constexpr auto SCROLLBAR_PATTERNS =
   sc::pss("ScrollBar{scrollbar-track-pattern:minimal;scrollbar-thumb-pattern:block;scrollbar-arrow-pattern:ascii;}");
 static_assert(SCROLLBAR_PATTERNS.declarations().size() == 3);
@@ -710,4 +712,21 @@ TEST_CASE("Slider paint leaves agree across runtime, literal, compact, typed and
   CHECK((*parsed.sliderParts)[0].fill.underline);
   CHECK_FALSE(parsePss("Slider{slider-thumb-bold:#010203;}"));
   CHECK_FALSE(parsePss("Slider{slider-fill-background:false;}"));
+}
+
+TEST_CASE("runtime shadow properties retain owning metadata without entering the compact scalar prefix") {
+  const auto document = parsePssDocument("Label { shadow: overlay; shadow-offset-x: -2; shadow-offset-y: 1; "
+                                         "shadow-color: #102030; shadow-opacity: 65; }",
+                                         "shadow.pss");
+
+  REQUIRE(document);
+  REQUIRE(document->sheet.rules.size() == 1);
+  REQUIRE(document->declarations.size() == 5);
+  CHECK(document->sheet.rules[0].declarations.shadow.mode == ShadowMode::OVERLAY);
+  CHECK(document->sheet.rules[0].declarations.shadow.offsetX == -2);
+  CHECK(document->sheet.rules[0].declarations.shadow.color == RgbColor{16, 32, 48});
+  CHECK(document->declarations.front().property == PssProperty::SHADOW);
+  CHECK(document->declarations.back().property == PssProperty::SHADOW_OPACITY);
+  CHECK(document->declarations.back().value.width == 65);
+  CHECK(static_cast<std::size_t>(PssProperty::SHADOW) >= PSS_SCALAR_PROPERTY_COUNT);
 }

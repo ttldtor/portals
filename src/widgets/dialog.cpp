@@ -37,11 +37,16 @@ public:
 
   std::expected<void, TreeError> submit(std::span<const RenderCommand> commands) override {
     if (!filled_ && !commands.empty()) {
-      const auto style = std::visit(
-        [](const auto &command) {
-          return command.style;
-        },
-        commands.front());
+      const auto ordinary = std::ranges::find_if(commands, [](const auto &command) {
+        return !std::holds_alternative<ShadowCommand>(command);
+      });
+
+      if (ordinary == commands.end()) {
+        return sink_.submit(commands);
+      }
+
+      const auto *text = std::get_if<TextCommand>(&*ordinary);
+      const auto style = text ? text->style : std::get<FillCommand>(*ordinary).style;
       const RenderCommand fill = FillCommand{bounds_, bounds_, style};
       const auto result = sink_.submit(std::span(&fill, 1));
 

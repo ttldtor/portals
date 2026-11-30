@@ -206,21 +206,29 @@ private:
 class Surface final : public PaintContext {
 public:
   NodeGeometry geometry;
+  CellRect decorationClip;
   std::vector<RenderCommand> commands;
 
   std::expected<void, TreeError> submit(std::span<const RenderCommand> local) override {
     for (const auto &command : local) {
       std::visit(
         [&](const auto &value) {
-          const auto clip = take(value.clip.translated(geometry.surface.origin())).intersection(geometry.clip);
+          auto result = value;
+
+          result.clip = take(value.clip.translated(geometry.surface.origin())).intersection(geometry.clip);
 
           if constexpr (std::same_as<std::remove_cvref_t<decltype(value)>, TextCommand>) {
-            commands.emplace_back(TextCommand{take(translated(value.origin, geometry.surface.origin())), value.text,
-                                              clip, value.style, value.z});
+            result.origin = take(translated(value.origin, geometry.surface.origin()));
           } else {
-            commands.emplace_back(
-              FillCommand{take(value.area.translated(geometry.surface.origin())), clip, value.style, value.z});
+            result.area = take(value.area.translated(geometry.surface.origin()));
+
+            if constexpr (std::same_as<std::remove_cvref_t<decltype(value)>, ShadowCommand>) {
+              result.occluder = take(value.occluder.translated(geometry.surface.origin()));
+              result.clip = take(value.clip.translated(geometry.surface.origin())).intersection(decorationClip);
+            }
           }
+
+          commands.emplace_back(result);
         },
         command);
     }
@@ -346,7 +354,11 @@ struct Workload {
         const auto local = take(CellRect::from({0, y}, {80, 1}));
 
         take(app->tree().arrange(controls[i], local, viewport));
-        surface.geometry = take(app->tree().inspect(controls[i])).geometry;
+
+        const auto snapshot = take(app->tree().inspect(controls[i]));
+
+        surface.geometry = snapshot.geometry;
+        surface.decorationClip = snapshot.decorationClip.value_or(snapshot.geometry.clip);
         take(app->tree().paint(controls[i], surface));
       }
 

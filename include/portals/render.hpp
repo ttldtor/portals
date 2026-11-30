@@ -4,6 +4,7 @@
 #pragma once
 
 #include <portals/cell_buffer.hpp>
+#include <portals/shadow.hpp>
 
 #include <cstddef>
 #include <cstdint>
@@ -50,8 +51,22 @@ struct FillCommand {
   std::int32_t z{};
 };
 
-/** @brief One text or fill command, with TextCommand's synchronous borrow lifetime. */
-using RenderCommand = std::variant<TextCommand, FillCommand>;
+/** @brief Owning rectangle effect outside a caster; never retains text or callbacks.
+ * The renderer preserves whole graphemes and skips those crossing clip or occluder.
+ * OVERLAY cannot infer terminal-default RGB colors and leaves absent colors unchanged.
+ */
+struct ShadowCommand {
+  CellRect area;                        ///< Shifted caster, intersected with clip and surface.
+  CellRect clip;                        ///< Ancestor content clip, independent of the caster body.
+  CellRect occluder;                    ///< Original caster; its complete area is excluded.
+  RgbColor color{};                     ///< Overlay tint or solid background.
+  std::uint8_t opacity{50};             ///< Inclusive 0..100; validated even offscreen.
+  ShadowMode mode{ShadowMode::OVERLAY}; ///< NONE is a no-op.
+  std::int32_t z{};                     ///< Ascending stable paint order, shared with ordinary commands.
+};
+
+/** @brief Owning shadow geometry, or a synchronous text/fill command. */
+using RenderCommand = std::variant<TextCommand, FillCommand, ShadowCommand>;
 
 /** @brief Owning full-frame resource caps; over-limit scenes fail without truncation. */
 struct RenderLimits {
@@ -61,7 +76,8 @@ struct RenderLimits {
   std::size_t max_commands{65536};
   /** @brief Maximum summed original text bytes; repeated text runs count separately. */
   std::size_t max_text_bytes{4 * 1024 * 1024};
-  /** @brief Maximum visited text graphemes plus clipped fill cells, not CPU instructions. */
+  /** @brief Maximum visited text graphemes plus clipped fill cells and shadow footprint budget.
+   * Shadows charge twice their clipped non-occluded cells to include whole-grapheme edges. */
   std::size_t max_work{4 * 1024 * 1024};
 };
 
@@ -80,7 +96,9 @@ enum class RenderErrorKind {
   /** @brief Temporary renderer storage could not be allocated or represented. */
   ALLOCATION_FAILURE,
   /** @brief A selected text range exceeds its borrowed grapheme sequence. */
-  INVALID_TEXT_RANGE
+  INVALID_TEXT_RANGE,
+  /** @brief An unrecognized shadow mode or opacity outside 0..100. */
+  INVALID_SHADOW
 };
 
 /** @brief Owning renderer error, independent of the scene lifetime. */

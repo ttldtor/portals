@@ -410,3 +410,81 @@ that every preceding failure leaves revision, styles and invalidation intact.
 ## Per-control references
 
 The [gallery styling index](widget-gallery.md#control-styling-index) links to each control's paint roles, defaults, configuration-only settings and PSS examples. The shared grammar above does not imply that every control paints every state or implements every part.
+
+## Shadows independent of frames {#styles-shadows}
+
+A shadow is an optional effect around a control's allocated rectangle. It can
+belong to a label, button or panel without adding a frame. It does not enlarge
+the control, participate in hit testing or change keyboard navigation.
+
+Use an existing reference for a compact default:
+
+```cpp
+return ui::scene(ui::label(note, "A note").width(28).height(4))
+  | ui::theme(nordTheme())
+  | ui::shadow(note)
+  | ui::onKey(key::F10, ui::quit)
+  | ui::runApp();
+```
+
+The fragment assumes `ui::Ref<Label> note` and `using namespace portals`.
+`ui::shadow(note)` enables overlay mode and inherits lower-priority color,
+offset and opacity declarations. Override only the parts you need:
+
+```cpp
+| ui::shadow(note, {.offsetX = 1, .color = RgbColor{24, 30, 40}, .opacity = 35})
+```
+
+For managed dialogs, style the visible `.dialog-panel` with PSS; the dialog
+reference identifies the structural root, whose bounds are not a visible panel.
+The [complete document-desk program](examples/guide_shadows.cpp) includes the
+references, shared popup actions, two themes and terminal cleanup:
+
+\include guide_shadows.cpp
+
+![Shadows in Nord](images/shadows-dark.gif)
+
+![Shadows in Latte](images/shadows-light.gif)
+
+The same settings work through a PSS layer applied to controls created by code
+or loaded from a scene. Native `StyleDeclarations::shadow` provides the typed
+sparse declaration form.
+
+| PSS property | Values | Default after enabling |
+| --- | --- | --- |
+| `shadow` | `none`, `overlay`, `solid`; `false`/`true` alias none/overlay | Disabled unless requested |
+| `shadow-offset-x` | Signed 32-bit columns | `2` |
+| `shadow-offset-y` | Signed 32-bit rows | `1` |
+| `shadow-color` | `#RRGGBB` | `#000000` |
+| `shadow-opacity` | Integer percentage, 0–100 | `50` |
+
+```css
+#note {
+  shadow: overlay;
+  shadow-offset-x: 2;
+  shadow-offset-y: 1;
+  shadow-color: #000000;
+  shadow-opacity: 50;
+}
+```
+
+`overlay` blends known foreground and background colors while retaining text
+and attributes. Terminal-default RGB values are unavailable to the application;
+absent colors stay absent. A theme supplies explicit colors for a predictable
+preview. `solid` replaces covered whole graphemes with spaces on
+`shadow-color`; it does not use opacity.
+
+Offsets and appearance are state-independent. Part declarations do not enable
+a shadow: request `shadow: overlay` or `shadow: solid` explicitly.
+The runtime PSS parser and scoped `ui::shadow` stage support these properties;
+the constant-evaluated PSS/typed expression DSL does not yet expose them.
+
+Shadows use the ancestor content clip and terminal bounds. Layout retains its
+ordinary spacing; a shadow can be covered by a later-painted sibling. A whole
+wide grapheme crossing the clip or caster edge remains unchanged. Popup panels
+paint their shadows individually in cascade order.
+
+Native frame owners must handle the additional owning `ShadowCommand` and use
+`NodeSnapshot::decorationClip` for that command, retaining the ordinary clip for
+text and fills. `Widget::paintShadow` lets a custom multi-part control choose
+its actual casters. Rebuild native consumers after this interface change.

@@ -98,9 +98,24 @@ public:
               return std::unexpected(TreeError::INVALID_GEOMETRY);
             }
 
-            const RenderCommand translated = FillCommand{*area, *clip, value.style, value.z};
+            auto translated = value;
 
-            return sink_.submit(std::span(&translated, 1));
+            translated.area = *area;
+            translated.clip = *clip;
+
+            if constexpr (std::same_as<std::decay_t<decltype(value)>, ShadowCommand>) {
+              const auto occluder = value.occluder.translated(offset_);
+
+              if (!occluder) {
+                return std::unexpected(TreeError::INVALID_GEOMETRY);
+              }
+
+              translated.occluder = *occluder;
+            }
+
+            const RenderCommand command = translated;
+
+            return sink_.submit(std::span(&command, 1));
           }
         },
         command);
@@ -607,6 +622,10 @@ std::expected<void, TreeError> PopupMenu::arrange(CellRect local) {
   return {};
 }
 
+std::expected<void, TreeError> PopupMenu::paintShadow(PaintContext &, CellRect, const ShadowStyle &) {
+  return {};
+}
+
 std::expected<void, TreeError> PopupMenu::paint(PaintContext &context) {
   if (!state_->prepared) {
     return {};
@@ -628,6 +647,15 @@ std::expected<void, TreeError> PopupMenu::paint(PaintContext &context) {
 
   for (const auto &panel : state_->prepared->panels) {
     const auto rectangle = panel.bounds;
+
+    if (style.shadow) {
+      const auto effect = portals::paintShadow(context, rectangle, *style.shadow);
+
+      if (!effect) {
+        return effect;
+      }
+    }
+
     const RenderCommand fill = FillCommand{rectangle, rectangle, normal};
     auto result = context.submit(std::span(&fill, 1));
 

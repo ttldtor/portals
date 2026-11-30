@@ -1330,12 +1330,17 @@ std::expected<void, TreeError> Grid::paint(PaintContext &context) {
     for (const auto &command : batch.commands) {
       const auto work = std::visit(
         [](const auto &value) -> std::uint64_t {
-          if constexpr (std::same_as<std::remove_cvref_t<decltype(value)>, FillCommand>) {
-            const auto clipped = value.area.intersection(value.clip).size();
-
-            return static_cast<std::uint64_t>(clipped.width) * static_cast<std::uint64_t>(clipped.height);
-          } else {
+          if constexpr (std::same_as<std::remove_cvref_t<decltype(value)>, TextCommand>) {
             return value.text.graphemes().size();
+          } else {
+            const auto clipped = value.area.intersection(value.clip).size();
+            const auto cells = static_cast<std::uint64_t>(clipped.width) * static_cast<std::uint64_t>(clipped.height);
+
+            if constexpr (std::same_as<std::remove_cvref_t<decltype(value)>, ShadowCommand>) {
+              return 2 * cells;
+            }
+
+            return cells;
           }
         },
         command);

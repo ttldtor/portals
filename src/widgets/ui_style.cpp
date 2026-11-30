@@ -356,3 +356,42 @@ std::expected<StyleLayerHandle, ManagedError> StyleStage::apply(ManagedScene &sc
   }
 }
 } // namespace portals::ui
+
+namespace portals::ui::detail {
+std::string shadowRules(const ShadowDeclarations &appearance) {
+  constexpr std::array<std::string_view, 3> MODES{"none", "overlay", "solid"};
+  const auto mode = static_cast<std::size_t>(appearance.mode.value_or(ShadowMode::OVERLAY));
+  std::string rules = "* { shadow: " + std::string(mode < MODES.size() ? MODES[mode] : "invalid") + ";";
+
+  if (appearance.offsetX) {
+    rules += " shadow-offset-x: " + std::to_string(*appearance.offsetX) + ";";
+  }
+
+  if (appearance.offsetY) {
+    rules += " shadow-offset-y: " + std::to_string(*appearance.offsetY) + ";";
+  }
+
+  if (appearance.color) {
+    constexpr std::string_view HEX = "0123456789abcdef";
+    const std::array<std::uint8_t, 3> components{appearance.color->red, appearance.color->green,
+                                                 appearance.color->blue};
+    std::string color(7, '#');
+
+    for (std::size_t i = 0; i < components.size(); ++i) {
+      color[1 + 2 * i] = HEX[components[i] >> 4];
+      color[2 + 2 * i] = HEX[components[i] & 15];
+    }
+
+    rules += " shadow-color: " + color + ";";
+  }
+
+  if (appearance.opacity) {
+    rules += " shadow-opacity: " + std::to_string(*appearance.opacity) + ";";
+  }
+
+  rules += " }";
+
+  return rules;
+}
+
+} // namespace portals::ui::detail

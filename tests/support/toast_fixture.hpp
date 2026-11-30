@@ -52,14 +52,21 @@ public:
     for (const auto &command : commands) {
       std::visit(
         [&](const auto &value) {
-          const auto clip = take(value.clip.translated(geometry_.surface.origin())).intersection(geometry_.clip);
+          auto result = value;
+
+          result.clip = take(value.clip.translated(geometry_.surface.origin())).intersection(geometry_.clip);
+
           if constexpr (std::same_as<std::remove_cvref_t<decltype(value)>, TextCommand>) {
-            commands_.emplace_back(TextCommand{take(translated(value.origin, geometry_.surface.origin())), value.text,
-                                               clip, value.style, value.z});
+            result.origin = take(translated(value.origin, geometry_.surface.origin()));
           } else {
-            commands_.emplace_back(
-              FillCommand{take(value.area.translated(geometry_.surface.origin())), clip, value.style, value.z});
+            result.area = take(value.area.translated(geometry_.surface.origin()));
+
+            if constexpr (std::same_as<std::remove_cvref_t<decltype(value)>, ShadowCommand>) {
+              result.occluder = take(value.occluder.translated(geometry_.surface.origin()));
+            }
           }
+
+          commands_.emplace_back(result);
         },
         command);
     }

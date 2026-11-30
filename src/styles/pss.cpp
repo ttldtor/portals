@@ -142,7 +142,7 @@ public:
     if (detail::pssRoleProperty(property)) {
       return {};
     }
-    if (property >= PssProperty::WIDTH) {
+    if (property >= PssProperty::WIDTH && property <= PssProperty::MAX_HEIGHT) {
       if (!sizing_) {
         auto admitted = charge(sizeof(StyleSizing), location);
 

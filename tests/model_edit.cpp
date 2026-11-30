@@ -113,15 +113,21 @@ struct CellPaint final : PaintContext {
     for (const auto &command : input) {
       std::visit(
         [&](const auto &value) {
-          const auto clip = take(value.clip.translated(geometry.surface.origin())).intersection(geometry.clip);
-          if constexpr (std::same_as<std::decay_t<decltype(value)>, TextCommand>) {
-            const auto origin = take(translated(value.origin, geometry.surface.origin()));
-            commands.emplace_back(
-              TextCommand{origin, value.text, clip, value.style, value.z, value.firstGrapheme, value.graphemeCount});
+          auto result = value;
+
+          result.clip = take(value.clip.translated(geometry.surface.origin())).intersection(geometry.clip);
+
+          if constexpr (std::same_as<std::remove_cvref_t<decltype(value)>, TextCommand>) {
+            result.origin = take(translated(value.origin, geometry.surface.origin()));
           } else {
-            const auto area = take(value.area.translated(geometry.surface.origin()));
-            commands.emplace_back(FillCommand{area, clip, value.style, value.z});
+            result.area = take(value.area.translated(geometry.surface.origin()));
+
+            if constexpr (std::same_as<std::remove_cvref_t<decltype(value)>, ShadowCommand>) {
+              result.occluder = take(value.occluder.translated(geometry.surface.origin()));
+            }
           }
+
+          commands.emplace_back(result);
         },
         command);
     }

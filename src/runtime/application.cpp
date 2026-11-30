@@ -55,8 +55,8 @@ TerminalDeadline deadlineAt(SchedulerTime time) {
 
 class SurfacePaint final : public PaintContext {
 public:
-  SurfacePaint(NodeGeometry geometry, std::vector<RenderCommand> &commands, std::size_t limit)
-      : geometry_(geometry), commands_(commands), limit_(limit) {
+  SurfacePaint(NodeGeometry geometry, CellRect decorationClip, std::vector<RenderCommand> &commands, std::size_t limit)
+      : geometry_(geometry), decorationClip_(decorationClip), commands_(commands), limit_(limit) {
   }
 
   std::expected<void, TreeError> submit(std::span<const RenderCommand> commands) override {
@@ -92,7 +92,22 @@ public:
               return std::unexpected(TreeError::INVALID_GEOMETRY);
             }
 
-            commands_.emplace_back(FillCommand{*area, clip->intersection(geometry_.clip), value.style, value.z});
+            if constexpr (std::same_as<std::decay_t<decltype(value)>, FillCommand>) {
+              commands_.emplace_back(FillCommand{*area, clip->intersection(geometry_.clip), value.style, value.z});
+            } else {
+              const auto occluder = value.occluder.translated(geometry_.surface.origin());
+
+              if (!occluder) {
+                return std::unexpected(TreeError::INVALID_GEOMETRY);
+              }
+
+              auto shadow = value;
+
+              shadow.area = *area;
+              shadow.clip = clip->intersection(decorationClip_);
+              shadow.occluder = *occluder;
+              commands_.emplace_back(shadow);
+            }
           }
 
           return {};
@@ -109,6 +124,7 @@ public:
 
 private:
   NodeGeometry geometry_;
+  CellRect decorationClip_;
   std::vector<RenderCommand> &commands_;
   std::size_t limit_;
 };
@@ -120,7 +136,7 @@ void paintTree(WidgetTree &tree, Node<Widget> node, std::vector<RenderCommand> &
     return;
   }
 
-  SurfacePaint sink(snapshot.geometry, commands, limit);
+  SurfacePaint sink(snapshot.geometry, snapshot.decorationClip.value_or(snapshot.geometry.clip), commands, limit);
 
   require(tree.paint(node, sink));
 
