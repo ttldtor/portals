@@ -3,6 +3,7 @@
 #include "../examples/canvas_gallery/scene.hpp"
 #include "../examples/canvas_gallery/session.hpp"
 #include "../examples/frame_stream/support.hpp"
+#include "support/vt_oracle.hpp"
 
 #ifdef PORTALS_CANVAS_GALLERY_SIXEL
 #  include <portals/sixel.hpp>
@@ -42,6 +43,7 @@ void check(bool value, const char *message) {
 class Terminal final : public ApplicationReadyTerminal {
 public:
   std::vector<InputEvent> input;
+  std::string rawInput;
   std::vector<std::string> batches;
   std::string pending;
   std::uint64_t time{};
@@ -51,8 +53,9 @@ public:
     time += 40;
     TerminalRead result;
 
-    result.status = input.empty() ? TerminalStatus::DEADLINE : TerminalStatus::PROGRESS;
+    result.status = input.empty() && rawInput.empty() ? TerminalStatus::DEADLINE : TerminalStatus::PROGRESS;
     result.events = std::exchange(input, {});
+    result.bytes = std::exchange(rawInput, {});
     return result;
   }
 
@@ -197,6 +200,52 @@ struct Fixture {
   }
 };
 
+CellStyle renderedStyle(Fixture &fixture, Node<Widget> node) {
+  test_support::VtOracle screen(80, 32);
+
+  for (const auto &batch : fixture.terminal.batches) {
+    screen.feed(batch);
+  }
+
+  const auto geometry = take(fixture.app->tree().inspect(node)).geometry;
+  const auto point = geometry.surface.origin();
+  const auto snapshot = screen.snapshot();
+
+  return snapshot.cells.at(static_cast<std::size_t>(point.y * snapshot.size.width + point.x)).style;
+}
+
+void checkVisibleFocus() {
+  Fixture fixture(false);
+
+  fixture.until([&] {
+    return !fixture.terminal.batches.empty() && fixture.terminal.pending.empty();
+  });
+  const auto first = take(fixture.app->router().focused());
+  const auto firstStyle = renderedStyle(fixture, first);
+  auto before = fixture.terminal.batches.size();
+
+  // Feed real VT bytes through InputDecoder, not an already-decoded KeyEvent.
+  fixture.terminal.rawInput = "\t";
+  fixture.until([&] {
+    return fixture.terminal.batches.size() > before && fixture.terminal.pending.empty();
+  });
+  const auto second = take(fixture.app->router().focused());
+  const auto firstUnfocused = renderedStyle(fixture, first);
+  const auto secondFocused = renderedStyle(fixture, second);
+
+  check(first != second, "VT Tab did not advance logical focus");
+  check(firstStyle.background && firstUnfocused.background && firstStyle.background != firstUnfocused.background &&
+          firstStyle.background == secondFocused.background && firstStyle.foreground != firstStyle.background,
+        "Logical focus changed but terminal output has no contrasting focus background");
+  before = fixture.terminal.batches.size();
+  fixture.terminal.rawInput = "\x1b[Z";
+  fixture.until([&] {
+    return fixture.terminal.batches.size() > before && fixture.terminal.pending.empty();
+  });
+  check(take(fixture.app->router().focused()) == first && renderedStyle(fixture, first) == firstStyle,
+        "VT Shift+Tab did not restore the visible focus style");
+}
+
 void checkControls(bool graphics) {
   Fixture fixture(graphics);
 
@@ -300,6 +349,7 @@ void checkControls(bool graphics) {
 
 int main() {
   try {
+    checkVisibleFocus();
     ApplicationError resize{
       ApplicationPhase::INPUT,
       TerminalError{TerminalErrorKind::INPUT_PROTOCOL, 0, 0, TerminalProtocolIssue::RASTER_GEOMETRY_CHANGED},

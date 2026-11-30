@@ -94,6 +94,8 @@ public:
     controls_->app = &app;
     controls_->graphics = graphics;
 
+    require(scene_.theme(modernTheme()), "install gallery theme");
+
     if (graphics) {
       auto still = require(resources_.makeFrameStream(), "create still image stream");
       auto moving = require(resources_.makeFrameStream(), "create animation stream");

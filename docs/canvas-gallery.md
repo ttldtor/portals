@@ -8,6 +8,9 @@ image and a generated animation in one managed scene. Each image uses its own
 Portals owns delivery, fitting, clipping, background preparation and terminal
 output. The gallery has no media, file or network dependencies.
 
+The gallery installs the standard Modern theme. The focused button has a
+contrasting background, so keyboard focus is visible independently of bold fonts.
+
 ## Build and run
 
 Build with `PORTALS_BUILD_EXAMPLES=ON`. Add `PORTALS_ENABLE_SIXEL=ON` for graphics
