@@ -5,6 +5,7 @@
 [Widget gallery](widget-gallery.md) — previews, examples and control guides.
 
 [Text and SIXEL graphics](sixel.md) — optional renderer, terminal geometry and a complete illustrated page.
+[FrameStream and Canvas-view](frame-stream.md) — bounded frame delivery, background preparation and source/presentation outcomes.
 Follow the [first application](first-application.md) to build a note form in four
 steps. For a particular change, choose a [task guide](guides.md). The sections
 below collect the detailed guides and API contracts.

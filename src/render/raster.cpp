@@ -51,24 +51,35 @@ struct RasterStorage {
   std::unique_ptr<std::uint8_t[]> pixels;
 };
 
-// A copied registration keeps its metadata charge until an in-flight notification returns.
-struct FrameWakeRegistration {
-  FrameWakeRegistration(std::shared_ptr<RasterDomain> owner, std::shared_ptr<FrameStreamWake> signal,
-                        std::size_t charge) noexcept
-      : domain(std::move(owner)), wake(std::move(signal)), bytes(charge) {
+// Host storage and in-flight notifications share one domain charge without retaining UI owners.
+struct FrameMetadataCharge {
+  FrameMetadataCharge(std::shared_ptr<RasterDomain> owner, std::size_t charge) noexcept
+      : domain(std::move(owner)), bytes(charge) {
   }
 
-  ~FrameWakeRegistration() {
-    wake.reset();
-
+  ~FrameMetadataCharge() {
     std::lock_guard lock(domain->mutex);
 
     domain->usage.metadata_bytes -= bytes;
   }
 
   std::shared_ptr<RasterDomain> domain;
-  std::shared_ptr<FrameStreamWake> wake;
   std::size_t bytes;
+};
+
+struct FrameWakeRegistration {
+  FrameWakeRegistration(std::shared_ptr<FrameMetadataCharge> metadata, std::shared_ptr<FrameStreamWake> signal) noexcept
+      : charge(std::move(metadata)), wake(std::move(signal)) {
+  }
+
+  ~FrameWakeRegistration() {
+    // The last quota pin releases only after worker-safe host cleanup has returned.
+    wake.reset();
+    charge.reset();
+  }
+
+  std::shared_ptr<FrameMetadataCharge> charge;
+  std::shared_ptr<FrameStreamWake> wake;
 };
 
 struct FrameStreamState {
@@ -614,14 +625,33 @@ FrameStreamSnapshot FrameConsumer::snapshot() const noexcept {
   return state_->observation;
 }
 
-std::expected<void, RasterError> detail::FrameStreamAccess::attach(FrameConsumer &consumer, std::uint64_t domain_id,
-                                                                   std::shared_ptr<FrameStreamWake> wake) {
+detail::FrameAttachmentReservation::FrameAttachmentReservation(std::shared_ptr<FrameStreamState> state,
+                                                               std::shared_ptr<FrameMetadataCharge> charge,
+                                                               std::size_t host_bytes) noexcept
+    : state_(std::move(state)), charge_(std::move(charge)), host_bytes_(host_bytes) {
+}
+
+detail::FrameAttachmentReservation::~FrameAttachmentReservation() = default;
+detail::FrameAttachmentReservation::FrameAttachmentReservation(FrameAttachmentReservation &&other) noexcept = default;
+detail::FrameAttachmentReservation &
+detail::FrameAttachmentReservation::operator=(FrameAttachmentReservation &&other) noexcept = default;
+
+bool detail::FrameAttachmentReservation::valid() const noexcept {
+  return state_ && charge_;
+}
+
+std::shared_ptr<const void> detail::FrameAttachmentReservation::metadataPin() const noexcept {
+  return charge_;
+}
+
+std::expected<detail::FrameAttachmentReservation, RasterError>
+detail::FrameStreamAccess::reserveAttachment(FrameConsumer &consumer, std::uint64_t domain_id, std::size_t host_bytes) {
   if (!consumer.state_) {
     return std::unexpected(failure(RasterErrorKind::CLOSED, RasterErrorPhase::ADMIT));
   }
 
   auto &state = *consumer.state_;
-  std::unique_lock lock(state.mutex);
+  std::lock_guard lock(state.mutex);
   const RasterResourceId id{state.domain->id, 0};
 
   if (!state.observation.consumer_alive) {
@@ -632,17 +662,17 @@ std::expected<void, RasterError> detail::FrameStreamAccess::attach(FrameConsumer
     return std::unexpected(failure(RasterErrorKind::ALREADY_ATTACHED, RasterErrorPhase::ADMIT, id));
   }
 
-  if (domain_id != id.domain || !wake) {
+  if (domain_id != id.domain) {
     return std::unexpected(failure(RasterErrorKind::INVALID_ARGUMENT, RasterErrorPhase::VALIDATE, id));
   }
 
-  const auto wake_bytes = wake->metadataBytes();
+  constexpr auto REGISTRATION_BYTES = sizeof(FrameMetadataCharge) + sizeof(FrameWakeRegistration);
 
-  if (wake_bytes > std::numeric_limits<std::size_t>::max() - sizeof(FrameWakeRegistration)) {
+  if (host_bytes > std::numeric_limits<std::size_t>::max() - REGISTRATION_BYTES) {
     return std::unexpected(failure(RasterErrorKind::RESOURCE_LIMIT, RasterErrorPhase::ADMIT, id));
   }
 
-  const auto bytes = sizeof(FrameWakeRegistration) + wake_bytes;
+  const auto bytes = REGISTRATION_BYTES + host_bytes;
 
   {
     std::lock_guard domain_lock(state.domain->mutex);
@@ -658,10 +688,10 @@ std::expected<void, RasterError> detail::FrameStreamAccess::attach(FrameConsumer
     state.domain->usage.metadata_bytes += bytes;
   }
 
-  std::shared_ptr<FrameWakeRegistration> registration;
-
   try {
-    registration = std::make_shared<FrameWakeRegistration>(state.domain, std::move(wake), bytes);
+    auto charge = std::make_shared<FrameMetadataCharge>(state.domain, bytes);
+
+    return FrameAttachmentReservation(consumer.state_, std::move(charge), host_bytes);
   } catch (const std::bad_alloc &) {
     std::lock_guard domain_lock(state.domain->mutex);
 
@@ -669,6 +699,42 @@ std::expected<void, RasterError> detail::FrameStreamAccess::attach(FrameConsumer
 
     return std::unexpected(failure(RasterErrorKind::ALLOCATION_FAILURE, RasterErrorPhase::ADMIT, id));
   }
+}
+
+std::expected<void, RasterError> detail::FrameStreamAccess::attach(FrameConsumer &consumer,
+                                                                   FrameAttachmentReservation &&reservation,
+                                                                   std::shared_ptr<FrameStreamWake> wake) {
+  if (!consumer.state_ || !reservation.valid() || consumer.state_ != reservation.state_ || !wake) {
+    return std::unexpected(failure(RasterErrorKind::INVALID_ARGUMENT, RasterErrorPhase::VALIDATE));
+  }
+
+  auto &state = *consumer.state_;
+  std::unique_lock lock(state.mutex);
+  const RasterResourceId id{state.domain->id, 0};
+
+  if (!state.observation.consumer_alive) {
+    return std::unexpected(failure(RasterErrorKind::CLOSED, RasterErrorPhase::ADMIT, id));
+  }
+
+  if (state.observation.attached) {
+    return std::unexpected(failure(RasterErrorKind::ALREADY_ATTACHED, RasterErrorPhase::ADMIT, id));
+  }
+
+  if (wake->metadataBytes() != reservation.host_bytes_) {
+    return std::unexpected(failure(RasterErrorKind::INVALID_ARGUMENT, RasterErrorPhase::VALIDATE, id));
+  }
+
+  std::shared_ptr<FrameWakeRegistration> registration;
+
+  try {
+    registration = std::make_shared<FrameWakeRegistration>(reservation.charge_, std::move(wake));
+  } catch (const std::bad_alloc &) {
+    return std::unexpected(failure(RasterErrorKind::ALLOCATION_FAILURE, RasterErrorPhase::ADMIT, id));
+  }
+
+  reservation.charge_.reset();
+  reservation.state_.reset();
+  reservation.host_bytes_ = 0;
 
   if (state.latest && !registration->wake->reservePublication()) {
     // A rejected capability may release host registration state in its destructor.
@@ -684,6 +750,21 @@ std::expected<void, RasterError> detail::FrameStreamAccess::attach(FrameConsumer
   registration->wake->notify();
 
   return {};
+}
+
+std::expected<void, RasterError> detail::FrameStreamAccess::attach(FrameConsumer &consumer, std::uint64_t domain_id,
+                                                                   std::shared_ptr<FrameStreamWake> wake) {
+  if (!wake) {
+    return std::unexpected(failure(RasterErrorKind::INVALID_ARGUMENT, RasterErrorPhase::VALIDATE));
+  }
+
+  auto reservation = reserveAttachment(consumer, domain_id, wake->metadataBytes());
+
+  if (!reservation) {
+    return std::unexpected(reservation.error());
+  }
+
+  return attach(consumer, std::move(*reservation), std::move(wake));
 }
 
 std::optional<FramePublication> detail::FrameStreamAccess::takeLatest(const FrameConsumer &consumer) noexcept {

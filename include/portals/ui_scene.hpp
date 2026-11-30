@@ -1088,6 +1088,16 @@ private:
 namespace detail {
 /** @brief Internal bridge from consuming recipes to one stable facade owner. */
 struct SceneAccess {
+  /** @brief Register a stream widget through the existing application service.
+   * @param owner UI-affine managed owner receiving registration and rollback ownership.
+   * @param parent Live managed parent admitted before consumer attachment.
+   * @param consumer Consumer moved only after accepted application attachment.
+   * @param options Fitting and optional UI terminal observation.
+   * @return Managed observing node or original owning component failure.
+   */
+  static std::expected<Node<CanvasView>, ManagedError> canvasView(ManagedScene &owner, Node<Widget> parent,
+                                                                  FrameConsumer &&consumer, CanvasViewOptions options);
+
   /** @param owner Live managed owner. @return Weak callback attribution, never owning the facade. */
   static std::weak_ptr<SceneAnchor> callbackContext(ManagedScene &owner) noexcept {
     return owner.facadeContext();

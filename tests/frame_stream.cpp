@@ -418,4 +418,76 @@ TEST_CASE("domain closure preserves admitted latest while rejecting new admissio
   CHECK(Access::markCommitted(stream.consumer, latest->sequence));
   CHECK(Access::completePresentation(stream.consumer, FramePresentationStatus::DRAINED));
 }
+
+TEST_CASE("host attachment reserves metadata before construction and transfers its charge once") {
+  auto context = take(RasterContext::create());
+  auto stream = take(context.makeFrameStream());
+  const auto baseline = context.usage().metadata_bytes;
+
+  {
+    auto abandoned = take(Access::reserveAttachment(stream.consumer, context.domainId(), sizeof(ProbeWake)));
+
+    CHECK(abandoned.valid());
+    CHECK(context.usage().metadata_bytes > baseline);
+  }
+
+  CHECK(context.usage().metadata_bytes == baseline);
+
+  auto reservation = take(Access::reserveAttachment(stream.consumer, context.domainId(), sizeof(ProbeWake)));
+  const auto reserved_bytes = context.usage().metadata_bytes;
+  auto wake = std::make_shared<ProbeWake>();
+
+  REQUIRE(Access::attach(stream.consumer, std::move(reservation), wake));
+  CHECK_FALSE(reservation.valid());
+  CHECK(context.usage().metadata_bytes == reserved_bytes);
+  CHECK(stream.consumer.snapshot().attached);
+  Access::detach(stream.consumer);
+  CHECK(context.usage().metadata_bytes == baseline);
+}
+
+TEST_CASE("rejected prepaid host admission preserves latest and permits retry") {
+  auto context = take(RasterContext::create());
+  auto stream = take(context.makeFrameStream());
+  auto image = imageFor(context);
+
+  REQUIRE(stream.producer.publish(image));
+
+  const auto baseline = context.usage().metadata_bytes;
+  auto too_large =
+    Access::reserveAttachment(stream.consumer, context.domainId(), std::numeric_limits<std::size_t>::max());
+
+  CHECK_FALSE(too_large);
+  CHECK(too_large.error().kind == RasterErrorKind::RESOURCE_LIMIT);
+  CHECK(context.usage().metadata_bytes == baseline);
+  CHECK(stream.consumer.snapshot().last_sequence == 1);
+  CHECK_FALSE(stream.consumer.snapshot().attached);
+
+  auto reservation = take(Access::reserveAttachment(stream.consumer, context.domainId(), sizeof(ProbeWake)));
+
+  REQUIRE(stream.producer.finish());
+  REQUIRE(Access::attach(stream.consumer, std::move(reservation), std::make_shared<ProbeWake>()));
+
+  auto latest = Access::takeLatest(stream.consumer);
+
+  REQUIRE(latest);
+  CHECK(latest->image.id() == image.id());
+  REQUIRE(stream.consumer.snapshot().outcome);
+  CHECK(stream.consumer.snapshot().outcome->status == FramePresentationStatus::SKIPPED_NOT_ATTACHED);
+}
+
+TEST_CASE("host metadata pin outlives detach and does not double charge attachment") {
+  auto context = take(RasterContext::create());
+  auto stream = take(context.makeFrameStream());
+  const auto baseline = context.usage().metadata_bytes;
+  auto reservation = take(Access::reserveAttachment(stream.consumer, context.domainId(), sizeof(ProbeWake)));
+  auto host_storage = reservation.metadataPin();
+  const auto reserved = context.usage().metadata_bytes;
+
+  REQUIRE(Access::attach(stream.consumer, std::move(reservation), std::make_shared<ProbeWake>()));
+  Access::detach(stream.consumer);
+  CHECK(context.usage().metadata_bytes == reserved);
+
+  host_storage.reset();
+  CHECK(context.usage().metadata_bytes == baseline);
+}
 } // namespace

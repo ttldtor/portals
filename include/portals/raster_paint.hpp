@@ -70,13 +70,14 @@ struct RasterPaintGeometry {
  * This command does not contain arbitrary terminal bytes or promise presentation.
  */
 struct RasterCommand {
-  RasterImage image;            ///< Immutable storage lease, copied without pixel duplication.
-  ImagePixelRect source;        ///< Selection in the original image.
-  CanvasPixelRect destination;  ///< Complete local placement before clipping.
-  CanvasPixelRect clip;         ///< Visible local destination intersection.
-  CellRect cell_clip;           ///< Original local Canvas cell clip.
-  RasterPaintGeometry geometry; ///< Owning metric/domain revision used for clipping.
-  std::int32_t z{};             ///< Ascending paint order; equal values retain emission order.
+  RasterImage image;               ///< Immutable storage lease, copied without pixel duplication.
+  ImagePixelRect source;           ///< Selection in the original image.
+  CanvasPixelRect destination;     ///< Complete local placement before clipping.
+  CanvasPixelRect clip;            ///< Visible local destination intersection.
+  CellRect cell_clip;              ///< Original local Canvas cell clip.
+  RasterPaintGeometry geometry;    ///< Owning metric/domain revision used for clipping.
+  std::int32_t z{};                ///< Ascending paint order; equal values retain emission order.
+  std::uint64_t presentation_id{}; ///< Opaque host binding identity; zero for ordinary Canvas operations.
 };
 
 /** @brief Optional synchronous raster extension to PaintContext, with no terminal I/O.

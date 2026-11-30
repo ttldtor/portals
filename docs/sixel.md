@@ -54,8 +54,8 @@ built with the option disabled fails at package discovery.
 
 The [complete application source](../examples/mixed_graphics/main.cpp) shows
 resource ownership, checked startup, `Canvas::image`, text commands, input and
-shutdown. A reusable stream/view adapter is a separate layer; this example does
-not require FFmpeg or an application-owned terminal writer.
+shutdown. For a background source, use the [FrameStream and ready Canvas-view](frame-stream.md)
+layer. Neither example requires FFmpeg or an application-owned terminal writer.
 
 ## Negotiate geometry through the existing owner
 

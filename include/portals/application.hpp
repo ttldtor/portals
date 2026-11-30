@@ -4,6 +4,7 @@
 
 #include <portals/action.hpp>
 #include <portals/background_options.hpp>
+#include <portals/canvas_view.hpp>
 #include <portals/diff.hpp>
 #include <portals/layout.hpp>
 #include <portals/layout_snapshot.hpp>
@@ -75,13 +76,15 @@ enum class NativeScreenMode {
 
 /** @brief Opt-in mixed scene configuration, frozen before opening a session.
  * The host supplies qualified graphics metrics and renderer; the runtime never guesses
- * font dimensions. Preparation runs synchronously on the session executor after paint.
- * Applications needing background preparation can use the owning scene/writer API directly.
+ * font dimensions. Static scenes prepare synchronously; attached stream views enable bounded
+ * background composition and encoding through the session's existing BackgroundExecutor.
  */
 struct ApplicationRasterOptions {
   std::shared_ptr<RasterRenderer> renderer; ///< Owning immutable provider registration, retained through output.
   SceneFrameWriterOptions writer{};         ///< Explicit profile, geometry, byte limits and host output capacity.
   SceneLimits scene{};                      ///< Paint snapshot and opaque composition limits.
+  std::size_t max_stream_views{64};         ///< Maximum simultaneously registered stream views; positive.
+  std::size_t max_stream_metadata_bytes{64 * 1024}; ///< App registry, captures and active-job bookkeeping cap.
 };
 
 /** @brief Finite runner and component policies; one owner services all I/O. */
@@ -433,6 +436,14 @@ public:
    * outlives cleanup; a default executor is available only during a synchronous run.
    */
   BackgroundExecutor *background() noexcept;
+  /** @brief Attach a stream to a ready aspect-preserving widget on UI.
+   * @param parent Live parent receiving the new widget.
+   * @param consumer Single consumer, moved only after successful attachment.
+   * @param options Fitting and optional UI terminal observer.
+   * @return Typed widget or owning rejection preserving consumer ownership.
+   */
+  std::expected<Node<CanvasView>, CanvasViewError> canvasView(Node<Widget> parent, FrameConsumer &&consumer,
+                                                              CanvasViewOptions options = {});
   /** @brief Worker-safe while this owner lives; wakes scheduler and cancels terminal waits. */
   void requestStop() noexcept;
   /** @brief Start the single permitted ready-only session, without waiting or running a frame.
@@ -447,7 +458,8 @@ public:
   /** @brief Service one bounded input/dispatch/render/output cycle without waiting.
    * Uses existing input/scheduler/preparation budgets and at most one frame and one flush.
    * User callbacks and ready transport operations must themselves return in bounded time.
-   * EOF preserves run's cutoff: it drains admitted input/output, without waiting for a frame deadline.
+   * Transport EOF drains admitted input/output. Attached streams additionally retain the session
+   * until source terminal outcomes and their final output complete; each step still never waits.
    * @return Owning cumulative progress and completion, or the retained first failure after cleanup.
    * NOT_STARTED, WRONG_THREAD and REENTRANT_OPERATION reject without stopping a session.
    */
@@ -456,8 +468,10 @@ public:
   ApplicationStats stats() const noexcept;
   /** @brief Open standard input/output and restore them before returning.
    * Requires the default steady clock; an injected clock returns INVALID_OPTIONS before opening.
-   * EOF finishes decoding, delivers admitted CONTROL and flushes submitted output. It does not
-   * wait for future frame deadlines or promise a final repaint of accepted changes.
+   * Transport EOF finishes decoding, delivers admitted CONTROL and flushes submitted output.
+   * Cell-only/static scenes do not wait for future frame deadlines or promise a final repaint.
+   * Attached streams additionally drain source terminal outcomes, preparation and final output;
+   * an open source keeps the session alive independently of transport input EOF.
    * @param scene Borrowed scene which must outlive this call.
    * @param stop Optional caller cancellation signal.
    * @return Owning totals or detailed first failure and separate restoration error.
@@ -466,8 +480,9 @@ public:
    */
   std::expected<ApplicationStats, ApplicationError> run(ApplicationScene &scene, std::stop_token stop = {});
   /** @brief Run against a borrowed custom terminal; always close before returning once accepted.
-   * EOF has the same cutoff as the native overload: no final repaint or frame-cap exception.
-   * Finite replay must leave time before EOF when it needs a final visible frame.
+   * Transport EOF follows the native overload's cutoff and attached-stream drain policy.
+   * A replay clock must keep advancing while an attached stream has pending work. Static scenes
+   * need time before transport EOF when they require a final visible repaint.
    * @param scene Borrowed scene which must outlive this call.
    * @param terminal Exclusive transport borrowed through cleanup; no ownership transfer.
    * @param stop Optional caller cancellation signal.

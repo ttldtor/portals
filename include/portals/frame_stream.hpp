@@ -58,6 +58,7 @@ struct FramePublication {
 
 namespace detail {
 struct FrameStreamState;
+struct FrameMetadataCharge;
 struct FrameStreamAccess;
 } // namespace detail
 
@@ -182,8 +183,58 @@ public:
   [[nodiscard]] virtual std::size_t metadataBytes() const noexcept = 0;
 };
 
+/** @brief Internal prepaid host metadata; admission precedes SDK host construction.
+ * The reservation is move-only. Opaque pins can prolong the same charge without
+ * retaining a UI object or invoking callbacks. Unused reservations roll back.
+ */
+class FrameAttachmentReservation {
+public:
+  FrameAttachmentReservation() noexcept = default; ///< Empty reservation.
+  ~FrameAttachmentReservation();                   ///< Release prepaid metadata not retained by another pin.
+  FrameAttachmentReservation(const FrameAttachmentReservation &) = delete;
+  FrameAttachmentReservation &operator=(const FrameAttachmentReservation &) = delete;
+  /** @param other Reservation to transfer and empty. */
+  FrameAttachmentReservation(FrameAttachmentReservation &&other) noexcept;
+  /** @param other Reservation replacing this one after its charge is released.
+   * @return This reservation; self-move preserves it.
+   */
+  FrameAttachmentReservation &operator=(FrameAttachmentReservation &&other) noexcept;
+  /** @return Whether prepaid admission is available for attachment. */
+  [[nodiscard]] bool valid() const noexcept;
+  /** @brief Retain metadata until host storage and in-flight signals have both retired.
+   * @return Worker-safe opaque accounting owner; empty for an empty reservation.
+   * It owns no UI callback, node, channel or pixel storage. No allocation occurs.
+   */
+  [[nodiscard]] std::shared_ptr<const void> metadataPin() const noexcept;
+
+private:
+  friend struct FrameStreamAccess;
+  FrameAttachmentReservation(std::shared_ptr<FrameStreamState> state, std::shared_ptr<FrameMetadataCharge> charge,
+                             std::size_t host_bytes) noexcept;
+  std::shared_ptr<FrameStreamState> state_;
+  std::shared_ptr<FrameMetadataCharge> charge_;
+  std::size_t host_bytes_{};
+};
+
 /** @brief Internal bridge; the host owns UI affinity, worker admission and output progress. */
 struct FrameStreamAccess {
+  /** @brief Reserve channel/domain metadata before constructing SDK-owned host objects.
+   * @param consumer Single live endpoint which has not attached.
+   * @param domain_id Required host domain identity.
+   * @param host_bytes Fixed logical host ownership bytes, including UI bookkeeping kept by metadataPin().
+   * @return Prepaid reservation or typed rejection before allocation/growth. No attachment is committed.
+   */
+  [[nodiscard]] static std::expected<FrameAttachmentReservation, RasterError>
+  reserveAttachment(FrameConsumer &consumer, std::uint64_t domain_id, std::size_t host_bytes);
+  /** @brief Commit a prepaid attachment without charging the same host storage twice.
+   * @param consumer Endpoint admitted by reservation.
+   * @param reservation Prepaid admission, consumed when registration storage is created.
+   * @param wake Owning host signal; metadataBytes() must equal the admitted host bytes.
+   * @return Success or typed failure. Rejection preserves the unused consumer attachment;
+   * registration/wake failure may consume the reservation and releases its unpinned charge.
+   */
+  [[nodiscard]] static std::expected<void, RasterError>
+  attach(FrameConsumer &consumer, FrameAttachmentReservation &&reservation, std::shared_ptr<FrameStreamWake> wake);
   /** @brief Attach once after reserving a terminal-capable host wake.
    * @param consumer Single endpoint, including an endpoint already closed by source EOF.
    * @param domain_id Expected host resource domain identity.

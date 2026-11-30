@@ -2,11 +2,13 @@
 // SPDX-License-Identifier: BSL-1.0
 #include "../widgets/scroll_controls_state.hpp"
 #include "../widgets/scroll_preparation_state.hpp"
+#include "canvas_view_state.hpp"
 #include "scene_paint.hpp"
 #include <portals/application.hpp>
 #include <portals/background.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <thread>
 #ifdef _WIN32
 #  define NOMINMAX
@@ -440,6 +442,19 @@ std::expected<detail::ScrollSnapshotAdmission, TreeError> LayoutSnapshot::admitS
                                      : detail::ScrollSnapshotAdmission::STALE;
 }
 
+namespace {
+struct StreamCapture {
+  std::weak_ptr<detail::CanvasViewState> view;
+  std::uint64_t identity{}, sequence{};
+};
+
+// An immutable reservation owner may outlive Application on a cancelling worker.
+// It owns no UI state; the admitted byte bound is checked before buffer growth.
+struct StreamHostQuota {
+  std::size_t bytes{};
+};
+} // namespace
+
 struct Application::State {
   struct Run;
   ApplicationOptions options;
@@ -461,6 +476,13 @@ struct Application::State {
   UiScope backgroundScope;
   SchedulerConnection<int> backgroundWake;
   std::unique_ptr<BackgroundPool> ownedBackground;
+  UiScope streamScope;
+  SchedulerConnection<int> streamWake;
+  std::shared_ptr<const StreamHostQuota> streamQuota;
+  std::vector<std::weak_ptr<detail::CanvasViewState>> streams;
+  std::vector<StreamCapture> preparingStreams, pendingStreams;
+  std::uint64_t streamIdentity{};
+  bool streamMode{};
 
   struct Cancel {
     Application *app;
@@ -544,6 +566,89 @@ struct Application::State::Run {
   SchedulerConnection<Control> channel;
   std::optional<FrameWriter> writer;
   std::optional<SceneFrameWriter> sceneWriter;
+
+  using Capture = StreamCapture;
+
+  // This mailbox contains owning worker-safe values only. A cancelled ticket may
+  // suppress publish(), so run exit (or destruction before run) releases admission.
+  struct Preparation {
+    std::optional<PreparedSceneOutput> output;
+    std::optional<ApplicationCause> error;
+    std::atomic<bool> exited{};
+    Publisher<int> wake;
+  };
+
+  struct PrepareJob final : BackgroundJob {
+    SceneFrame frame;
+    std::shared_ptr<RasterRenderer> renderer;
+    RasterPreparationDomain domain;
+    std::shared_ptr<Preparation> result;
+    std::shared_ptr<const StreamHostQuota> quota;
+
+    PrepareJob(SceneFrame input, const ApplicationRasterOptions &options, std::shared_ptr<Preparation> mailbox,
+               std::shared_ptr<const StreamHostQuota> reservation)
+        : frame(std::move(input)), renderer(options.renderer), domain(options.writer.preparation),
+          result(std::move(mailbox)), quota(std::move(reservation)) {
+    }
+
+    ~PrepareJob() override {
+      if (result) {
+        result->exited.store(true, std::memory_order_release);
+        result->wake.wake();
+      }
+    }
+
+    void run(std::stop_token stop) noexcept override {
+      auto mailbox = std::move(result);
+
+      struct Exit {
+        Preparation &result;
+
+        ~Exit() {
+          result.exited.store(true, std::memory_order_release);
+          result.wake.wake();
+        }
+      } exit{*mailbox};
+
+      // A host may retain the completed job. Move all image-bearing input/result
+      // ownership into this run extent so such retention does not pin old batches.
+      auto input = std::move(frame);
+      auto provider = std::move(renderer);
+
+      try {
+        auto composed = prepareSceneFrame(input, stop);
+
+        if (!composed) {
+          mailbox->error = composed.error();
+        } else {
+          auto prepared = prepareSceneOutput(std::move(*composed), provider, domain, stop);
+
+          if (prepared) {
+            mailbox->output.emplace(std::move(*prepared));
+          } else {
+            mailbox->error = prepared.error();
+          }
+        }
+      } catch (const std::bad_alloc &) {
+        mailbox->error = ApplicationFailure::NO_MEMORY;
+      } catch (...) {
+        mailbox->error = ApplicationFailure::CALLBACK_FAILED;
+      }
+
+      // The final guard acknowledges exit independently of publication and executor ownership.
+    }
+
+    std::expected<void, AsyncError> publish() override {
+      return {};
+    }
+  };
+
+  std::shared_ptr<Preparation> preparation;
+  std::unique_ptr<BackgroundJob> unadmitted;
+  BackgroundTicket preparationTicket;
+  std::vector<Capture> &preparingCaptures, &pendingCaptures;
+  std::uint64_t capacityEpoch{};
+  bool preparationStale{}, streamDirty{};
   std::uint64_t rasterRevision{};
   std::optional<TerminalRead> batch;
   std::shared_ptr<const Control> pending;
@@ -552,6 +657,16 @@ struct Application::State::Run {
   SchedulerTime arrival{}, nextFrame{};
   bool ending{}, finished{}, drain{};
   const std::uint32_t frameInterval;
+
+  ~Run() {
+    preparationTicket.cancel();
+
+    for (auto &weak : state.streams) {
+      if (auto view = weak.lock()) {
+        view->retire();
+      }
+    }
+  }
 
   static InputOptions inputOptions(const State &owner) {
     auto options = owner.options.input;
@@ -616,7 +731,8 @@ struct Application::State::Run {
       : app(application), state(owner), scene(*owner.scene), output(owner), stats(owner.stats), phase(owner.phase),
         error(owner.error), viewport(require(owner.ready ? owner.ready->size() : owner.legacy->size())),
         observedViewport(viewport), decoder(require(InputDecoder::create(inputOptions(state)))),
-        scope(require(app.scheduler().makeScope())),
+        scope(require(app.scheduler().makeScope())), preparingCaptures(owner.preparingStreams),
+        pendingCaptures(owner.pendingStreams),
         frameInterval((1000u + state.options.framesPerSecond - 1) / state.options.framesPerSecond) {
     if (state.options.raster) {
       sceneWriter.emplace(output, state.options.raster->writer, state.options.scheduler.diagnostics);
@@ -862,9 +978,90 @@ struct Application::State::Run {
 
       require(scene.afterDispatch(app));
       app.prepareBackground(scene, state.ready != nullptr);
+      serviceStreams();
     }
 
     return !dispatched.stopped && !state.stop.stop_requested();
+  }
+
+  std::optional<bool> viewVisible(const detail::CanvasViewState &view) {
+    auto node = view.node;
+    bool arranged = true;
+
+    while (node != Node<Widget>{}) {
+      const auto snapshot = app.tree().inspect(node);
+
+      if (!snapshot || !snapshot->visible) {
+        return false;
+      }
+
+      if (snapshot->geometry.valid &&
+          (snapshot->geometry.clip.size().width == 0 || snapshot->geometry.clip.size().height == 0)) {
+        return false;
+      }
+
+      arranged = arranged && snapshot->geometry.valid;
+      node = snapshot->parent;
+    }
+
+    // Unknown geometry may admit the first layout, but cannot prove a visible drain.
+    return arranged ? std::optional{true} : std::nullopt;
+  }
+
+  void serviceStreams(bool admitPublications = true) {
+    // The registry has fixed slots. A terminal callback may remove or create views
+    // without invalidating this iteration; the local owner pins only this binding.
+    for (std::size_t index = 0; index < state.streams.size(); ++index) {
+      auto view = state.streams[index].lock();
+
+      if (!view || view->retired) {
+        continue;
+      }
+
+      auto snapshot = view->consumer.snapshot();
+
+      if (!snapshot.outcome) {
+        if (snapshot.source == FrameSourceCause::SOURCE_FAILED ||
+            snapshot.source == FrameSourceCause::SOURCE_ABANDONED) {
+          (void)detail::FrameStreamAccess::completePresentation(view->consumer, FramePresentationStatus::FAILED);
+        } else if (snapshot.source == FrameSourceCause::CANCELLED) {
+          (void)detail::FrameStreamAccess::completePresentation(view->consumer, FramePresentationStatus::CANCELLED);
+        } else if (snapshot.source == FrameSourceCause::EOF_REACHED) {
+          const auto visible = viewVisible(*view);
+
+          if (visible && !*visible) {
+            (void)detail::FrameStreamAccess::completePresentation(view->consumer,
+                                                                  FramePresentationStatus::SKIPPED_NOT_VISIBLE);
+          } else if (visible &&
+                     (snapshot.last_sequence == 0 || snapshot.committed_sequence == snapshot.last_sequence)) {
+            (void)detail::FrameStreamAccess::completePresentation(view->consumer, FramePresentationStatus::DRAINED);
+          }
+        }
+      }
+
+      snapshot = view->consumer.snapshot();
+
+      if (snapshot.outcome && !view->notified) {
+        view->notified = true;
+
+        auto callback = std::move(view->options.onFinished);
+
+        if (callback && !view->retired) {
+          callback(*snapshot.outcome);
+        }
+      }
+
+      // Publication does not mutate the tree while a valid batch is preparing.
+      // This separates source cadence from structural invalidation and avoids starvation.
+      if (admitPublications && !view->retired && !preparation && !view->needs_visibility &&
+          viewVisible(*view).value_or(true) && snapshot.last_sequence > view->sequence) {
+        if (auto latest = detail::FrameStreamAccess::takeLatest(view->consumer)) {
+          view->image = std::move(latest->image);
+          view->sequence = latest->sequence;
+          streamDirty = true;
+        }
+      }
+    }
   }
 
   CellBuffer buildFrame() {
@@ -897,7 +1094,7 @@ struct Application::State::Run {
     return std::move(*frame);
   }
 
-  PreparedSceneOutput buildSceneFrame() {
+  SceneFrame captureSceneFrame() {
     const auto &rasterOptions = *state.options.raster;
 
     if (rasterRevision == std::numeric_limits<std::uint64_t>::max()) {
@@ -929,6 +1126,13 @@ struct Application::State::Run {
     }
 
     require(std::move(framed));
+
+    return frame;
+  }
+
+  PreparedSceneOutput buildSceneFrame() {
+    auto frame = captureSceneFrame();
+    const auto &rasterOptions = *state.options.raster;
 
     // This is the owning boundary: preparation sees no live widget text/context.
     auto prepared = require(prepareSceneFrame(frame, state.stop.get_token()));
@@ -1003,6 +1207,27 @@ struct Application::State::Run {
   }
 
   void renderReady() {
+    if (state.streamMode) {
+      try {
+        renderStreamReady();
+      } catch (const Failure &failure) {
+        failStreams(phase == ApplicationPhase::SUBMIT ? RasterErrorPhase::SUBMIT : RasterErrorPhase::PREPARE,
+                    &failure.cause);
+
+        throw;
+      } catch (const std::bad_alloc &) {
+        const ApplicationCause cause{ApplicationFailure::NO_MEMORY};
+
+        failStreams(phase == ApplicationPhase::SUBMIT ? RasterErrorPhase::SUBMIT : RasterErrorPhase::PREPARE, &cause);
+        throw;
+      } catch (...) {
+        failStreams(phase == ApplicationPhase::SUBMIT ? RasterErrorPhase::SUBMIT : RasterErrorPhase::PREPARE);
+        throw;
+      }
+
+      return;
+    }
+
     if (writerPending() || app.now() < nextFrame) {
       return;
     }
@@ -1071,16 +1296,269 @@ struct Application::State::Run {
     nextFrame = app.now() + frameInterval;
   }
 
+  void failStreams(RasterErrorPhase failurePhase, const ApplicationCause *cause = nullptr) {
+    for (std::size_t index = 0; index < state.streams.size(); ++index) {
+      if (auto view = state.streams[index].lock(); view && !view->retired) {
+        RasterError presentationError{RasterErrorKind::PREPARATION_FAILED, failurePhase, view->image.id()};
+
+        if (cause) {
+          if (const auto *composition = std::get_if<SceneError>(cause)) {
+            presentationError.phase = RasterErrorPhase::COMPOSE;
+
+            switch (composition->kind) {
+            case SceneErrorKind::RASTER_ERROR:
+              presentationError = composition->raster_error;
+
+              break;
+            case SceneErrorKind::COMMAND_LIMIT:
+            case SceneErrorKind::TEXT_BYTE_LIMIT:
+            case SceneErrorKind::METADATA_LIMIT:
+            case SceneErrorKind::TILE_LIMIT:
+              presentationError.kind = RasterErrorKind::RESOURCE_LIMIT;
+
+              break;
+            case SceneErrorKind::WORK_LIMIT:
+              presentationError.kind = RasterErrorKind::WORK_LIMIT;
+
+              break;
+            case SceneErrorKind::ALLOCATION_FAILURE:
+              presentationError.kind = RasterErrorKind::ALLOCATION_FAILURE;
+
+              break;
+            case SceneErrorKind::CANCELLED:
+              presentationError.kind = RasterErrorKind::CANCELLED;
+
+              break;
+            default:
+              break;
+            }
+          } else if (const auto *failure = std::get_if<ApplicationFailure>(cause);
+                     failure && *failure == ApplicationFailure::NO_MEMORY) {
+            presentationError.kind = RasterErrorKind::ALLOCATION_FAILURE;
+          } else if (const auto *encoding = std::get_if<SceneWriterError>(cause)) {
+            presentationError.id = encoding->id;
+
+            switch (encoding->kind) {
+            case SceneWriterErrorKind::RESOURCE_LIMIT:
+            case SceneWriterErrorKind::OUTPUT_LIMIT:
+            case SceneWriterErrorKind::FRAME_LIMIT:
+              presentationError.kind = RasterErrorKind::RESOURCE_LIMIT;
+
+              break;
+            case SceneWriterErrorKind::WORK_LIMIT:
+              presentationError.kind = RasterErrorKind::WORK_LIMIT;
+
+              break;
+            case SceneWriterErrorKind::ALLOCATION_FAILURE:
+              presentationError.kind = RasterErrorKind::ALLOCATION_FAILURE;
+
+              break;
+            case SceneWriterErrorKind::CANCELLED:
+              presentationError.kind = RasterErrorKind::CANCELLED;
+
+              break;
+            default:
+              break;
+            }
+          }
+        }
+
+        (void)detail::FrameStreamAccess::completePresentation(view->consumer, FramePresentationStatus::FAILED,
+                                                              presentationError);
+      }
+    }
+
+    // Persist every affected result before a reentrant observer can retire its
+    // siblings. Secondary observer exceptions cannot replace this primary failure.
+    for (std::size_t index = 0; index < state.streams.size(); ++index) {
+      if (auto view = state.streams[index].lock(); view && !view->retired) {
+        const auto snapshot = view->consumer.snapshot();
+
+        if (snapshot.outcome && !view->notified) {
+          view->notified = true;
+
+          auto callback = std::move(view->options.onFinished);
+
+          if (callback) {
+            try {
+              callback(*snapshot.outcome);
+            } catch (...) {
+              // Continue the remaining error notifications and preserve the original cause.
+            }
+          }
+        }
+      }
+    }
+  }
+
+  void renderStreamReady() {
+    const auto dirty = require(app.tree().consumeFrameRequest());
+
+    if (dirty != Invalidation::NONE) {
+      streamDirty = true;
+
+      for (auto &weak : state.streams) {
+        if (auto view = weak.lock()) {
+          view->needs_visibility = false;
+        }
+      }
+
+      if (preparation) {
+        preparationStale = true;
+        preparationTicket.cancel();
+        unadmitted.reset();
+      }
+    }
+
+    if (preparation && unadmitted && !preparationStale && app.background()->capacityEpoch() != capacityEpoch) {
+      admitPreparation();
+    }
+
+    if (preparation && preparation->exited.load(std::memory_order_acquire)) {
+      if (preparationStale) {
+        preparation.reset();
+        preparingCaptures.clear();
+      } else if (preparation->error) {
+        failStreams(RasterErrorPhase::PREPARE, &*preparation->error);
+
+        throw Failure{*preparation->error};
+      } else if (preparation->output && !writerPending()) {
+        auto &prepared = *preparation->output;
+        const auto rasters = prepared.scene().rasters();
+
+        pendingCaptures.clear();
+
+        for (const auto &capture : preparingCaptures) {
+          const bool visible = std::ranges::any_of(rasters, [&](const auto &raster) {
+            return raster.presentation_id == capture.identity;
+          });
+
+          if (visible) {
+            pendingCaptures.push_back(capture);
+          } else if (auto view = capture.view.lock();
+                     view && !view->retired && view->consumer.snapshot().source == FrameSourceCause::EOF_REACHED) {
+            (void)detail::FrameStreamAccess::completePresentation(view->consumer,
+                                                                  FramePresentationStatus::SKIPPED_NOT_VISIBLE);
+          }
+
+          if (auto view = capture.view.lock()) {
+            view->needs_visibility = !visible;
+          }
+        }
+
+        const auto stamp = prepared.scene().stamp();
+
+        phase = ApplicationPhase::SUBMIT;
+        require(sceneWriter->submit(std::move(prepared), stamp));
+        ++stats.frames;
+        preparation.reset();
+        preparingCaptures.clear();
+        nextFrame = app.now() + frameInterval;
+
+        // Semantically unchanged writer submissions can commit without a transport suffix.
+        if (!writerPending()) {
+          acknowledgeStreams();
+        }
+      }
+    }
+
+    if (preparation || !streamDirty || app.now() < nextFrame) {
+      if (!preparation && dirty == Invalidation::NONE) {
+        for (auto &weak : state.streams) {
+          if (auto view = weak.lock(); view && !view->retired && view->needs_visibility &&
+                                       view->consumer.snapshot().source == FrameSourceCause::EOF_REACHED) {
+            (void)detail::FrameStreamAccess::completePresentation(view->consumer,
+                                                                  FramePresentationStatus::SKIPPED_NOT_VISIBLE);
+          }
+        }
+      }
+
+      return;
+    }
+
+    serviceStreams();
+
+    phase = ApplicationPhase::PREPARE;
+    require(scene.prepare(app, viewport));
+
+    auto context = app.tree().diagnosticFrame();
+
+    consumePreparationRequest(context);
+
+    if (scene.usesPreparedLayout()) {
+      prepareViews(context);
+    }
+
+    auto frame = captureSceneFrame();
+
+    require(app.tree().consumeFrameRequest());
+    require(scene.completedLayout(app));
+    // Resolve EOF against the arranged clip without changing image/sequence pins
+    // after capture. Publications must wait for the next scene snapshot.
+    serviceStreams(false);
+
+    if (state.stop.stop_requested()) {
+      return;
+    }
+
+    preparingCaptures.clear();
+
+    for (auto &weak : state.streams) {
+      if (auto view = weak.lock(); view && !view->retired && view->image.valid()) {
+        preparingCaptures.push_back({view, view->identity, view->sequence});
+      }
+    }
+
+    preparation = std::make_shared<Preparation>();
+    preparation->wake = state.streamWake.publisher;
+    preparationStale = false;
+    streamDirty = false;
+    unadmitted = std::make_unique<PrepareJob>(std::move(frame), *state.options.raster, preparation, state.streamQuota);
+    admitPreparation();
+  }
+
+  void admitPreparation() {
+    capacityEpoch = app.background()->capacityEpoch();
+
+    auto admitted = app.background()->submit(unadmitted);
+
+    if (admitted) {
+      preparationTicket = std::move(*admitted);
+    } else if (admitted.error() != BackgroundError::WOULD_BLOCK) {
+      failStreams(RasterErrorPhase::ADMIT);
+
+      throw Failure{ApplicationFailure::BACKGROUND_FAILED, admitted.error()};
+    }
+  }
+
+  void acknowledgeStreams() {
+    for (const auto &capture : pendingCaptures) {
+      if (auto view = capture.view.lock(); view && !view->retired) {
+        (void)detail::FrameStreamAccess::markCommitted(view->consumer, capture.sequence);
+      }
+    }
+
+    pendingCaptures.clear();
+  }
+
   void flushOutput() {
     if (writerPending()) {
       phase = ApplicationPhase::FLUSH;
       state.measure(phase, [&] {
-        const auto written = flushWriter(deadlineAt(app.now()) + state.options.outputSlice, state.stop.get_token());
+        const auto written = [&] {
+          try {
+            return flushWriter(deadlineAt(app.now()) + state.options.outputSlice, state.stop.get_token());
+          } catch (...) {
+            failStreams(RasterErrorPhase::FLUSH);
+            throw;
+          }
+        }();
 
         ++stats.flushes;
         stats.bytes += written.completed;
 
         if (written.error) {
+          failStreams(RasterErrorPhase::FLUSH);
           throw Failure{*written.error};
         }
 
@@ -1089,10 +1567,12 @@ struct Application::State::Run {
         }
 
         if (written.status == TerminalStatus::FAILED) {
+          failStreams(RasterErrorPhase::FLUSH);
           throw Failure{TerminalError{TerminalErrorKind::SYSTEM}};
         }
 
         if (!writerPending()) {
+          acknowledgeStreams();
           nextFrame = app.now() + frameInterval;
         }
       });
@@ -1116,9 +1596,41 @@ struct Application::State::Run {
   }
 
   bool finishedWork() const {
+    if (state.streamMode && !state.stop.stop_requested()) {
+      if (preparation || streamDirty) {
+        return false;
+      }
+
+      for (const auto &weak : state.streams) {
+        if (auto view = weak.lock();
+            view && !view->retired && (!view->consumer.snapshot().outcome || !view->notified)) {
+          return false;
+        }
+      }
+    }
+
     return state.stop.stop_requested() ||
            (finished && !pending && !batch && app.scheduler().metrics().control.pending == 0 &&
             !scene.hasPendingLayout() && !writerPending());
+  }
+
+  void waitAfterTransportEnd() {
+    if (!state.streamMode || !finished || writerPending() ||
+        (preparation && preparation->exited.load(std::memory_order_acquire))) {
+      return;
+    }
+
+    auto timeout = state.options.inputSlice;
+    const auto now = app.now();
+
+    if (streamDirty && !preparation && nextFrame > now) {
+      timeout =
+        std::min(timeout, std::chrono::milliseconds(static_cast<std::chrono::milliseconds::rep>(nextFrame - now)));
+    }
+
+    // Only the synchronous host waits. Source close and worker exit signal this
+    // existing scheduler condition even with saturated DATA/CONTROL queues.
+    require(app.scheduler().waitFor(timeout));
   }
 };
 
@@ -1205,8 +1717,131 @@ BackgroundExecutor *Application::background() noexcept {
   return state_->options.backgroundExecutor ? state_->options.backgroundExecutor : state_->ownedBackground.get();
 }
 
+std::expected<Node<CanvasView>, CanvasViewError> Application::canvasView(Node<Widget> parent, FrameConsumer &&consumer,
+                                                                         CanvasViewOptions options) {
+  if (state_->owner != std::this_thread::get_id()) {
+    return std::unexpected(TreeError::WRONG_THREAD);
+  }
+
+  if (!state_->options.raster || state_->complete || (state_->ready && !background())) {
+    return std::unexpected(RasterError{RasterErrorKind::UNSUPPORTED, RasterErrorPhase::ADMIT});
+  }
+
+  // This owning signal never retains Application, a widget, a callback or a UI scope.
+  struct Wake final : detail::FrameStreamWake {
+    Publisher<int> publisher;
+
+    explicit Wake(Publisher<int> endpoint) : publisher(std::move(endpoint)) {
+    }
+
+    bool reservePublication() noexcept override {
+      return true;
+    }
+
+    void notify() noexcept override {
+      publisher.wake();
+    }
+
+    std::size_t metadataBytes() const noexcept override {
+      return sizeof(Wake) + sizeof(detail::CanvasViewState) + sizeof(CanvasView);
+    }
+  };
+
+  try {
+    constexpr auto VIEW_BYTES = sizeof(Wake) + sizeof(detail::CanvasViewState) + sizeof(CanvasView);
+    auto reservation = detail::FrameStreamAccess::reserveAttachment(
+      consumer, state_->options.raster->writer.geometry.resource_domain, VIEW_BYTES);
+
+    if (!reservation) {
+      return std::unexpected(reservation.error());
+    }
+
+    if (state_->streams.empty()) {
+      constexpr auto FIXED_BYTES =
+        sizeof(StreamHostQuota) + sizeof(State::Run::Preparation) + sizeof(State::Run::PrepareJob);
+      constexpr auto PER_VIEW_BYTES = sizeof(std::weak_ptr<detail::CanvasViewState>) + 2 * sizeof(StreamCapture);
+      const auto &policy = *state_->options.raster;
+
+      if (policy.max_stream_metadata_bytes < FIXED_BYTES ||
+          policy.max_stream_views > (policy.max_stream_metadata_bytes - FIXED_BYTES) / PER_VIEW_BYTES) {
+        return std::unexpected(RasterError{RasterErrorKind::RESOURCE_LIMIT, RasterErrorPhase::ADMIT});
+      }
+
+      auto quota = std::make_shared<const StreamHostQuota>(
+        StreamHostQuota{FIXED_BYTES + policy.max_stream_views * PER_VIEW_BYTES});
+      std::vector<std::weak_ptr<detail::CanvasViewState>> registry(policy.max_stream_views);
+      std::vector<StreamCapture> preparing, pending;
+
+      preparing.reserve(policy.max_stream_views);
+      pending.reserve(policy.max_stream_views);
+
+      auto scope = require(scheduler().makeScope());
+      auto connection = require(scheduler().connect<int>(scope, [](auto) {
+      }));
+
+      state_->streamQuota = std::move(quota);
+      state_->streams = std::move(registry);
+      state_->preparingStreams = std::move(preparing);
+      state_->pendingStreams = std::move(pending);
+      state_->streamScope = std::move(scope);
+      state_->streamWake = std::move(connection);
+    }
+
+    auto slot = std::ranges::find_if(state_->streams, [](const auto &weak) {
+      auto view = weak.lock();
+
+      return !view || view->retired;
+    });
+
+    if (slot == state_->streams.end()) {
+      return std::unexpected(RasterError{RasterErrorKind::RESOURCE_LIMIT, RasterErrorPhase::ADMIT});
+    }
+
+    if (state_->streamIdentity == UINT64_MAX) {
+      return std::unexpected(RasterError{RasterErrorKind::IDENTITY_EXHAUSTED, RasterErrorPhase::ADMIT});
+    }
+
+    auto view = std::make_shared<detail::CanvasViewState>();
+    auto wake = std::make_shared<Wake>(state_->streamWake.publisher);
+
+    view->metadataPin = reservation->metadataPin();
+    view->options = std::move(options);
+    view->identity = ++state_->streamIdentity;
+
+    auto node = tree().emplace<CanvasView>(parent, view);
+
+    if (!node) {
+      return std::unexpected(node.error());
+    }
+
+    view->node = *node;
+
+    auto attached = detail::FrameStreamAccess::attach(consumer, std::move(*reservation), std::move(wake));
+
+    if (!attached) {
+      (void)tree().remove(*node);
+
+      return std::unexpected(attached.error());
+    }
+
+    view->consumer = std::move(consumer);
+    *slot = view;
+    state_->streamMode = true;
+
+    return *node;
+  } catch (const Failure &failure) {
+    if (const auto *schedulerError = std::get_if<SchedulerError>(&failure.cause)) {
+      return std::unexpected(*schedulerError);
+    }
+
+    return std::unexpected(TreeError::CALLBACK_FAILED);
+  } catch (const std::bad_alloc &) {
+    return std::unexpected(RasterError{RasterErrorKind::ALLOCATION_FAILURE, RasterErrorPhase::ADMIT});
+  }
+}
+
 void Application::prepareBackground(const ApplicationScene &scene, bool hosted) {
-  if (!scene.requiresBackgroundExecutor() || background()) {
+  if ((!scene.requiresBackgroundExecutor() && !state_->streamMode) || background()) {
     return;
   }
 
@@ -1293,7 +1928,8 @@ std::expected<std::unique_ptr<Application>, ApplicationError> Application::creat
 
       require(validateSceneWriterOptions(raster.writer));
 
-      if (!raster.renderer || raster.renderer->profile() != raster.writer.profile ||
+      if (!raster.max_stream_views || !raster.max_stream_metadata_bytes || !raster.renderer ||
+          raster.renderer->profile() != raster.writer.profile ||
           raster.writer.output_capacity_bytes != options.terminal.max_output_bytes) {
         throw Failure{ApplicationFailure::INVALID_OPTIONS};
       }
@@ -1487,6 +2123,12 @@ void Application::finishSession() noexcept {
     state_->ownedBackground->requestStop();
   }
 
+  for (auto &weak : state_->streams) {
+    if (auto view = weak.lock()) {
+      view->retire();
+    }
+  }
+
   // Disconnect callbacks that capture Run before stopping producers or the scene.
   // All progress and errors remain in State after the engine storage is released.
   state_->run.reset();
@@ -1579,6 +2221,8 @@ Application::run(ApplicationScene &scene, ApplicationTerminal &terminal, std::st
         if (state_->run->finishedWork()) {
           break;
         }
+
+        state_->run->waitAfterTransportEnd();
       }
     }
   } catch (...) {
