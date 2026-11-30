@@ -130,6 +130,38 @@ TEST_CASE("invalid foreign and failed wake publication preserve latest and seque
   CHECK(latest->sequence == 1);
 }
 
+TEST_CASE("committed frames count publications rather than sequence gaps or repaints") {
+  auto context = take(RasterContext::create());
+  auto stream = take(context.makeFrameStream());
+  auto wake = std::make_shared<ProbeWake>();
+
+  REQUIRE(Access::attach(stream.consumer, context.domainId(), wake));
+  CHECK(stream.consumer.snapshot().committed_frames == 0);
+  CHECK(Access::markCommitted(stream.consumer, 0));
+  CHECK(stream.consumer.snapshot().committed_frames == 0);
+
+  REQUIRE(stream.producer.publish(imageFor(context)));
+  auto first = Access::takeLatest(stream.consumer);
+
+  REQUIRE(first);
+  REQUIRE(Access::markCommitted(stream.consumer, first->sequence));
+  CHECK(stream.consumer.snapshot().committed_frames == 1);
+  REQUIRE(stream.producer.publish(imageFor(context, 2)));
+  REQUIRE(stream.producer.publish(imageFor(context, 3)));
+  auto latest = Access::takeLatest(stream.consumer);
+
+  REQUIRE(latest);
+  CHECK(latest->sequence == 3);
+  REQUIRE(Access::markCommitted(stream.consumer, latest->sequence));
+  CHECK(stream.consumer.snapshot().committed_sequence == 3);
+  CHECK(stream.consumer.snapshot().committed_frames == 2);
+  CHECK(Access::markCommitted(stream.consumer, latest->sequence));
+  CHECK(stream.consumer.snapshot().committed_frames == 2);
+  CHECK_FALSE(Access::markCommitted(stream.consumer, 2));
+  CHECK_FALSE(Access::markCommitted(stream.consumer, 4));
+  CHECK(stream.consumer.snapshot().committed_frames == 2);
+}
+
 TEST_CASE("first source close wins and terminal wake ignores publication exhaustion") {
   auto context = take(RasterContext::create());
   auto stream = take(context.makeFrameStream());

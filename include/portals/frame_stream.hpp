@@ -48,6 +48,11 @@ struct FrameStreamSnapshot {
   bool attached{};                                 ///< Whether the single allowed attachment was used.
   bool consumer_alive{};                           ///< Whether the consumer still admits host work.
   std::optional<FramePresentationOutcome> outcome; ///< First terminal presentation decision.
+  /** @brief Distinct source publications acknowledged after complete writer output.
+   * Sequence gaps count once; repainting the same sequence does not add a frame.
+   * This is not a display-presentation acknowledgement.
+   */
+  std::uint64_t committed_frames{};
 };
 
 /** @brief Owning image and source sequence transferred to host preparation. */

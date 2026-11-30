@@ -801,6 +801,10 @@ bool detail::FrameStreamAccess::markCommitted(const FrameConsumer &consumer, std
     return false;
   }
 
+  if (sequence > observation.committed_sequence) {
+    ++observation.committed_frames;
+  }
+
   observation.committed_sequence = sequence;
 
   return true;

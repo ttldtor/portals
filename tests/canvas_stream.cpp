@@ -333,6 +333,8 @@ void latestAndDrain() {
   f.complete();
   check(f.outcomes.size() == 1 && f.outcomes[0].status == FramePresentationStatus::DRAINED, "latest EOF did not drain");
   check(f.snapshot(view).committed_sequence == 60, "latest source sequence was not committed");
+  check(f.snapshot(view).committed_frames > 0 && f.snapshot(view).committed_frames < 60,
+        "coalesced sequence gaps were counted as committed frames");
   check(f.terminal.output.find("\x1bPq|\x1b\\") != std::string::npos, "latest frame did not reach output");
 }
 
@@ -358,6 +360,7 @@ void zeroEofAndLateAttach() {
   check(f.outcomes.size() == 1 && f.outcomes[0].status == FramePresentationStatus::DRAINED,
         "zero-frame EOF did not drain");
   check(f.snapshot(view).committed_sequence == 0, "zero-frame EOF invented a commit");
+  check(f.snapshot(view).committed_frames == 0, "zero-frame EOF invented a committed frame");
 
   Fixture late;
   auto closed = take(late.resources.makeFrameStream());
@@ -384,6 +387,7 @@ void partialPending() {
   f.executor.finish();
   f.step();
   check(!f.snapshot(view).outcome && f.snapshot(view).committed_sequence == 0, "EOF drained before partial output");
+  check(f.snapshot(view).committed_frames == 0, "partial output counted a committed frame");
   f.terminal.chunk = SIZE_MAX;
   f.complete();
   check(f.outcomes.size() == 1 && f.outcomes[0].status == FramePresentationStatus::DRAINED, "partial pending lost EOF");

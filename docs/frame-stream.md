@@ -147,6 +147,13 @@ Each binding has one terminal presentation decision. `DRAINED` acknowledges a
 complete writer commit; it does not acknowledge physical display. EOF while the
 last frame is preparing or partially written cannot produce an early drain.
 
+`CanvasView::snapshot().committed_frames` counts distinct source publications
+acknowledged after complete writer output. Coalesced sequence gaps count once;
+repainting the same sequence adds no frame. Zero-frame EOF, pending partial
+output and rejected writes add none. `committed_sequence` remains the last
+acknowledged source identity and is not a frame count. Neither field measures
+physical display presentation.
+
 Normal EOF before attachment retains the final image within domain limits and
 records `SKIPPED_NOT_ATTACHED`. A later single attachment can repaint it without
 creating a second terminal decision. Hidden and offscreen views do not wait for
