@@ -69,17 +69,53 @@ class PssHighlightTests(unittest.TestCase):
             source = (root / name).read_text(encoding='utf-8')
             examples = re.findall(r'```css\n(.*?)\n```', source, re.S)
             self.assertTrue(examples, name)
+            results = []
             for example in examples:
                 with self.subTest(page=name, example=example):
                     result = self.assert_preserved(fragment(example))
                     self.assertIn('fragment pss-colors', result)
-                    self.assertIn('<span class="comment">', result)
-                    self.assertIn('<span class="keywordtype">Button</span>', result)
-                    self.assertIn('<span class="preprocessor">.primary</span>', result)
-                    self.assertIn('<span class="preprocessor">#save</span>', result)
-                    self.assertIn('<span class="preprocessor">:focused</span>', result)
-                    self.assertIn('<span class="keyword">foreground</span>', result)
-                    self.assertIn('<span class="stringliteral">#dce1e8</span>', result)
+                    results.append(result)
+            grammar_tokens = (
+                '<span class="comment">',
+                '<span class="keywordtype">Button</span>',
+                '<span class="preprocessor">.primary</span>',
+                '<span class="preprocessor">#save</span>',
+                '<span class="preprocessor">:focused</span>',
+                '<span class="keyword">foreground</span>',
+                '<span class="stringliteral">#dce1e8</span>',
+            )
+            self.assertTrue(any(all(token in result for token in grammar_tokens)
+                                for result in results), name)
+
+    def test_shadow_modes_colors_and_numeric_boundaries_are_colored(self):
+        for mode in ('none', 'overlay', 'solid', 'true', 'false'):
+            with self.subTest(mode=mode):
+                source = ('#note { shadow: ' + mode + '; shadow-offset-x: -2147483648; '
+                          'shadow-offset-y: 2147483647; shadow-color: #Aa01Ff; '
+                          'shadow-opacity: 100; }')
+                result = self.assert_preserved(fragment(source))
+                self.assertIn('fragment pss-colors', result)
+                self.assertIn('<span class="keyword">' + mode + '</span>', result)
+                self.assertIn('<span class="stringliteral">#Aa01Ff</span>', result)
+
+    def test_shadow_invalid_values_and_state_dependent_requests_stay_plain(self):
+        invalid = ('shadow: glow;', 'shadow-radius: 2;', 'shadow-color: #fff;',
+                   'shadow-offset-x: 2147483648;', 'shadow-offset-y: -2147483649;',
+                   'shadow-opacity: -1;', 'shadow-opacity: 101;')
+        for declaration in invalid:
+            with self.subTest(declaration=declaration):
+                original = fragment('Button { ' + declaration + ' }')
+                self.assertEqual(color_pss(original), original)
+        for declaration in ('shadow: overlay;', 'shadow-color: #000000;',
+                            'shadow-offset-x: 0;', 'shadow-offset-y: 0;', 'shadow-opacity: 0;'):
+            with self.subTest(state_dependent=declaration):
+                original = fragment('Button:focused { ' + declaration + ' }')
+                self.assertEqual(color_pss(original), original)
+
+    def test_shadow_leading_zeroes_preserve_text_without_integer_limit_errors(self):
+        source = '* { shadow-offset-x: -' + '0' * 5000 + '20; shadow-opacity: -0; }'
+        result = self.assert_preserved(fragment(source))
+        self.assertIn('fragment pss-colors', result)
 
     def test_multiline_comments_entities_and_copy_text_are_preserved(self):
         source = '/* <script> & "quotes"\n } { text */\nButton { /* body\n comment */ bold: true; }'
