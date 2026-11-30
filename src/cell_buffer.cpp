@@ -260,6 +260,47 @@ std::expected<void, CellBufferError> CellBuffer::put(CellPoint position, const G
   return {};
 }
 
+std::expected<void, CellBufferError> CellBuffer::restyle(CellPoint position, CellStyle style) noexcept {
+  if (!contains(position)) {
+    return std::unexpected(CellBufferError::OUT_OF_BOUNDS);
+  }
+
+  std::size_t styleIndex{};
+
+  while (styleIndex < style_count_ && styles_[styleIndex] != style) {
+    ++styleIndex;
+  }
+
+  if (styleIndex == style_count_ && style_count_ == limits_.max_styles) {
+    return std::unexpected(CellBufferError::STYLE_LIMIT);
+  }
+
+  if (styleIndex == style_count_) {
+    styles_[styleIndex] = style;
+    ++style_count_;
+  }
+
+  auto lead = index(position);
+
+  if (cells_[lead].kind == CellKind::CONTINUATION) {
+    --lead;
+  }
+
+  const StyleId value{static_cast<std::uint32_t>(styleIndex)};
+
+  cells_[lead].style = value;
+
+  if (cells_[lead].kind == CellKind::BLANK && styleIndex != 0) {
+    cells_[lead].kind = CellKind::LEAD;
+  }
+
+  if (cells_[lead].columns == 2) {
+    cells_[lead + 1].style = value;
+  }
+
+  return {};
+}
+
 void CellBuffer::clear() noexcept {
   for (std::size_t i = 0; i < cell_count_; ++i) {
     cells_[i] = {};

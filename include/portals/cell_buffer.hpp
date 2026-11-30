@@ -263,6 +263,13 @@ public:
    */
   [[nodiscard]] std::expected<void, CellBufferError> put(CellPoint position, const GraphemeText &text,
                                                          std::size_t grapheme_index, CellStyle style = {}) noexcept;
+  /** @brief Atomically replace the appearance of the complete grapheme at a cell.
+   * @param position Lead or continuation coordinate; both select the same whole grapheme.
+   * @param style Owning replacement paint, interned using the existing fixed-capacity pool.
+   * @return Success, OUT_OF_BOUNDS or STYLE_LIMIT; failure changes neither cells nor pools.
+   * @note No allocation or glyph copying. Successful mutation invalidates borrowed cell views.
+   */
+  [[nodiscard]] std::expected<void, CellBufferError> restyle(CellPoint position, CellStyle style) noexcept;
   /** @brief Reset to default blanks and reset intern counts; retain capacity, no errors/allocation. */
   void clear() noexcept;
   /**

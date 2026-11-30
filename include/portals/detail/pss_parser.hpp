@@ -42,6 +42,13 @@ constexpr std::size_t pssGlyphIndex(PssProperty property) noexcept {
   return static_cast<std::size_t>(property) - static_cast<std::size_t>(PssProperty::SCROLLBAR_HORIZONTAL_TRACK_GLYPH);
 }
 
+/** @param property Parsed property identity.
+ * @return Whether it selects one of the state-independent shadow leaves.
+ */
+constexpr bool pssShadowProperty(PssProperty property) noexcept {
+  return property >= PssProperty::SHADOW && property <= PssProperty::SHADOW_OPACITY;
+}
+
 inline constexpr std::string_view PSS_ROLE_PROPERTY_PREFIX = "role-";
 
 constexpr bool pssRoleProperty(PssProperty property) noexcept {
@@ -211,7 +218,12 @@ inline constexpr std::array<std::string_view, PSS_PROPERTY_COUNT> PSS_PROPERTY_N
   "",
   "",
   "",
-  ""};
+  "",
+  "shadow",
+  "shadow-offset-x",
+  "shadow-offset-y",
+  "shadow-color",
+  "shadow-opacity"};
 /** @brief Pseudo-state names in the existing StyleState order after ANY. */
 inline constexpr std::array<std::string_view, 6> PSS_STATE_NAMES{"normal",   "focused", "disabled",
                                                                  "selected", "header",  "caret"};
@@ -709,6 +721,31 @@ private:
     return result;
   }
 
+  static constexpr std::optional<std::int32_t> parseOffset(std::string_view text) {
+    const bool negative = text.starts_with('-');
+
+    if (negative) {
+      text.remove_prefix(1);
+    }
+
+    if (text.empty()) {
+      return {};
+    }
+
+    const auto limit = static_cast<std::uint64_t>(std::numeric_limits<std::int32_t>::max()) + (negative ? 1 : 0);
+    std::uint64_t value{};
+
+    for (const auto digit : text) {
+      if (!pssDigit(digit) || value > (limit - static_cast<unsigned>(digit - '0')) / 10) {
+        return {};
+      }
+
+      value = value * 10 + static_cast<unsigned>(digit - '0');
+    }
+
+    return static_cast<std::int32_t>(negative ? -static_cast<std::int64_t>(value) : static_cast<std::int64_t>(value));
+  }
+
   static constexpr std::optional<StyleAxisSize> parseAxis(std::string_view text) {
     if (text == "auto") {
       return StyleAxisSize{};
@@ -800,6 +837,11 @@ private:
     }
 
     const auto property = static_cast<PssProperty>(index);
+
+    if (pssShadowProperty(property) && (state_ != StyleState::ANY || readOnly_)) {
+      return failAt(PssErrorCode::INVALID_VALUE, valueLocation, "Shadow declarations must be state-independent",
+                    propertyName);
+    }
     PssValue declaration;
     declaration.roleName = roleName;
 
@@ -821,10 +863,10 @@ private:
       declaration.glyph = text;
     } else if (property == PssProperty::ROLE_FOREGROUND || property == PssProperty::ROLE_BACKGROUND ||
                property == PssProperty::FOREGROUND || property == PssProperty::BACKGROUND ||
-               property == PssProperty::FRAME_LINE_FOREGROUND || property == PssProperty::FRAME_LINE_BACKGROUND ||
-               property == PssProperty::FRAME_TITLE_FOREGROUND || property == PssProperty::FRAME_TITLE_BACKGROUND ||
-               property == PssProperty::FRAME_ENDS_FOREGROUND || property == PssProperty::FRAME_ENDS_BACKGROUND ||
-               property == PssProperty::SCROLLBAR_TRACK_FOREGROUND ||
+               property == PssProperty::SHADOW_COLOR || property == PssProperty::FRAME_LINE_FOREGROUND ||
+               property == PssProperty::FRAME_LINE_BACKGROUND || property == PssProperty::FRAME_TITLE_FOREGROUND ||
+               property == PssProperty::FRAME_TITLE_BACKGROUND || property == PssProperty::FRAME_ENDS_FOREGROUND ||
+               property == PssProperty::FRAME_ENDS_BACKGROUND || property == PssProperty::SCROLLBAR_TRACK_FOREGROUND ||
                property == PssProperty::SCROLLBAR_TRACK_BACKGROUND ||
                property == PssProperty::SCROLLBAR_THUMB_START_FOREGROUND ||
                property == PssProperty::SCROLLBAR_THUMB_START_BACKGROUND ||
@@ -880,6 +922,32 @@ private:
       }
 
       declaration.pattern = static_cast<std::int32_t>(selected - names.begin());
+    } else if (property == PssProperty::SHADOW) {
+      if (text == "none" || text == "false") {
+        declaration.pattern = static_cast<std::int32_t>(ShadowMode::NONE);
+      } else if (text == "overlay" || text == "true") {
+        declaration.pattern = static_cast<std::int32_t>(ShadowMode::OVERLAY);
+      } else if (text == "solid") {
+        declaration.pattern = static_cast<std::int32_t>(ShadowMode::SOLID);
+      } else {
+        return failAt(PssErrorCode::INVALID_VALUE, valueLocation, "Expected none, overlay or solid", propertyName);
+      }
+    } else if (property == PssProperty::SHADOW_OFFSET_X || property == PssProperty::SHADOW_OFFSET_Y) {
+      const auto offset = parseOffset(text);
+
+      if (!offset) {
+        return failAt(PssErrorCode::INVALID_VALUE, valueLocation, "Expected signed cell offset", propertyName);
+      }
+
+      declaration.width = *offset;
+    } else if (property == PssProperty::SHADOW_OPACITY) {
+      const auto percent = parseWidth(text);
+
+      if (!percent || *percent > 100) {
+        return failAt(PssErrorCode::INVALID_VALUE, valueLocation, "Expected opacity from 0 to 100", propertyName);
+      }
+
+      declaration.width = *percent;
     } else if (property == PssProperty::WIDTH || property == PssProperty::HEIGHT) {
       const auto axis = parseAxis(text);
 
@@ -1281,6 +1349,21 @@ constexpr void assignPssDeclaration(PssProperty property, PssValue value, StyleD
   case PssProperty::GLYPH_FALLBACK:
     destination.glyphFallback = static_cast<GlyphFallback>(value.pattern);
 
+    break;
+  case PssProperty::SHADOW:
+    destination.shadow.mode = static_cast<ShadowMode>(value.pattern);
+    break;
+  case PssProperty::SHADOW_OFFSET_X:
+    destination.shadow.offsetX = value.width;
+    break;
+  case PssProperty::SHADOW_OFFSET_Y:
+    destination.shadow.offsetY = value.width;
+    break;
+  case PssProperty::SHADOW_COLOR:
+    destination.shadow.color = value.color;
+    break;
+  case PssProperty::SHADOW_OPACITY:
+    destination.shadow.opacity = static_cast<std::uint8_t>(value.width);
     break;
   case PssProperty::MIN_WIDTH:
     destination.minWidth = value.width;

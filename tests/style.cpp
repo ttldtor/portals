@@ -1407,6 +1407,95 @@ void independentBlockSharingAndExplicitMetadata() {
         "live snapshots and independently shared extensions survive equal refresh without replacement");
 }
 
+void shadowStyleValues() {
+  const auto sheet = take(parsePss("Label { shadow: overlay; shadow-offset-x: -2; shadow-offset-y: 1; "
+                                   "shadow-color: #102030; shadow-opacity: 65; }"));
+  const auto value = resolveStyle(sheet, {.type = "Label"});
+  const ShadowStyle expected{ShadowMode::OVERLAY, {-2, 1}, {16, 32, 48}, 65};
+
+  check(value.shadow && *value.shadow == expected, "PSS resolves every shadow leaf into one owning value");
+  const StyleSnapshot snapshot(value);
+
+  check(snapshot.shadow() && *snapshot.shadow() == expected && snapshot.flatten() == value,
+        "sparse shadow survives snapshot publication and flattening");
+  check(snapshot == value && snapshot.contentHash() == StyleSnapshot::contentHash(value),
+        "shadow snapshot equality and hashing describe the same value");
+
+  auto changed = value;
+  changed.shadow->opacity = 66;
+
+  check(!(snapshot == changed) && snapshot.contentHash() != StyleSnapshot::contentHash(changed),
+        "shadow changes participate in semantic snapshot identity");
+  check(!parsePss("Label:focused { shadow: overlay; }"), "shadow geometry cannot depend on paint state");
+  check(!parsePss("Label { shadow-opacity: 101; }"), "PSS rejects an opacity outside its percentage range");
+  check(!parsePss("Label { shadow-offset-x: 2147483648; }"), "PSS rejects an unrepresentable offset");
+
+  const StyleSnapshot ordinary(ComputedStyle{});
+
+  check(!ordinary.shadow() && !ordinary.hasGlyphs(), "ordinary snapshot owns no shadow extension");
+}
+
+void shadowLayoutClipsAndFailure() {
+  Fixture fixture;
+  const auto node = take(fixture.tree->emplace<Label>(fixture.root, take(GraphemeText::from("note"))));
+
+  take(fixture.styles.bind(node, {.type = "Label"}));
+  const auto enabled = take(fixture.styles.replace(take(parsePss("Label { shadow: overlay; }"))));
+
+  check(enabled == Invalidation::LAYOUT, "first shadow admission prepares an ancestor clip through layout");
+  const auto viewport = take(CellRect::from({}, {12, 6}));
+  const auto body = take(CellRect::from({-4, 0}, {3, 2}));
+
+  take(fixture.tree->frame([&] {
+    take(fixture.tree->arrange(fixture.root, viewport, viewport));
+    take(fixture.tree->arrange(node, body, viewport));
+    const auto geometry = take(fixture.tree->inspect(node));
+
+    check(geometry.geometry.clip.empty() && geometry.decorationClip == viewport,
+          "offscreen body retains the exact visible ancestor clip for its shadow");
+    check(!geometry.parentLayoutEdge && geometry.geometry.surface == body,
+          "shadow storage creates no reveal edge and never expands hit-test geometry");
+    Sink sink;
+
+    take(fixture.tree->paint(node, sink));
+    check(sink.commands.size() == 1 && std::holds_alternative<ShadowCommand>(sink.commands.front()),
+          "visible shadow of a fully clipped body is still emitted");
+  }));
+
+  const auto contentClip = take(CellRect::from({0, 1}, {2, 3}));
+  const auto inside = take(CellRect::from({}, {3, 2}));
+
+  take(fixture.tree->frame([&] {
+    take(fixture.tree->arrange(node, inside, viewport, contentClip));
+  }));
+  const auto before = take(fixture.tree->inspect(node));
+
+  check(before.decorationClip == contentClip, "explicit content clip is retained before self intersection");
+  std::expected<void, TreeError> failed;
+
+  take(fixture.tree->frame([&] {
+    allocation_test::remaining = 0;
+    failed = fixture.tree->arrange(node, body, viewport);
+    allocation_test::remaining = -1;
+  }));
+  const auto after = take(fixture.tree->inspect(node));
+
+  check(!failed && failed.error() == TreeError::NO_MEMORY, "new shadow layout reports its cold allocation failure");
+  check(!after.geometry.valid && !after.geometryEpoch && !after.decorationClip && !after.parentLayoutEdge,
+        "failed shadow preparation invalidates geometry, epoch and shadow clip without stale publication");
+  take(fixture.tree->frame([&] {
+    Sink rejected;
+    const auto painted = fixture.tree->paint(node, rejected);
+
+    check(!painted && painted.error() == TreeError::INVALID_GEOMETRY && rejected.commands.empty(),
+          "failed layout never paints a retained body or an old shadow");
+    take(fixture.tree->arrange(node, inside, viewport, contentClip));
+  }));
+  const auto recolored =
+    take(fixture.styles.replace(take(parsePss("Label { shadow: overlay; shadow-color: #102030; }"))));
+
+  check(recolored == Invalidation::PAINT, "a tint change reuses the retained ancestor clip without relayout");
+}
 } // namespace
 
 int main(int argc, char **argv) {
@@ -1415,6 +1504,8 @@ int main(int argc, char **argv) {
   }
 
   parserAndCascade(argv[1]);
+  shadowStyleValues();
+  shadowLayoutClipsAndFailure();
   literalStorageNoAllocation();
   sliderPartParserAdmission();
   thumbResolutionNoAllocation();

@@ -7,6 +7,14 @@ planned work is not included. An **Unreleased** heading has no publication date.
 
 ### Added
 
+- Controls can opt into shadows independently of frames through scoped `ui::shadow`
+  stages, typed declarations or runtime PSS. Overlay shadows preserve underlying
+  text while tinting known colors; solid shadows use a configurable background.
+  Offsets, opacity and colors are configurable. Ancestor content clips, pointer
+  geometry and popup cascade paint order remain explicit. Native frame owners
+  must support the owning `ShadowCommand` alternative and decoration clip; native
+  consumers need rebuilding after the new paint hook.
+
 - SpinBox adds standard, compact and arrow button skins through the fluent API and
   loaded scenes. The existing editor and step-button classes remain independently
   stylable; both buttons also share the `spin-box-button` class. The complete

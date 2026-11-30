@@ -729,3 +729,31 @@ TEST_CASE("PSS flex uses the same zero basis and weights as owning C++ policies"
     }
   }
 }
+
+TEST_CASE("shadow cold storage preserves specialized parent edges and clears only the removed effect") {
+  Fixture fixture;
+  StyleEngine styles(*fixture.tree);
+  take(styles.bind(fixture.body, {.type = "Probe"}));
+  take(styles.replacePss("Probe {shadow:overlay;}"));
+  const auto bounds = rectangle({}, {8, 6});
+
+  take(fixture.layout(bounds, bounds));
+  const auto shadowed = take(fixture.tree->inspect(fixture.body));
+
+  REQUIRE(shadowed.parentLayoutEdge);
+  CHECK(shadowed.decorationClip == shadowed.parentLayoutEdge->surfaceClip);
+  CHECK(shadowed.parentLayoutEdge->child == fixture.body.id());
+  CHECK(shadowed.parentLayoutEdge->geometryEpoch == *shadowed.geometryEpoch);
+  CHECK(shadowed.parentLayoutEdge->revealAxes == RevealAxes::BOTH);
+  CHECK(shadowed.parentLayoutEdge->proposedInput == RegionalInput::OPEN);
+
+  take(styles.replacePss("Probe {shadow:none;}"));
+  take(fixture.layout(bounds, bounds));
+  const auto ordinary = take(fixture.tree->inspect(fixture.body));
+
+  REQUIRE(ordinary.parentLayoutEdge);
+  CHECK_FALSE(ordinary.decorationClip);
+  CHECK(ordinary.parentLayoutEdge->surfaceClip == shadowed.parentLayoutEdge->surfaceClip);
+  CHECK(ordinary.parentLayoutEdge->geometryEpoch == *ordinary.geometryEpoch);
+  CHECK(*ordinary.geometryEpoch > *shadowed.geometryEpoch);
+}

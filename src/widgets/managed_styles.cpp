@@ -184,6 +184,7 @@ std::expected<void, PssError> validateStyleDocument(const PssDocument &document)
       const bool color =
         declaration.property == PssProperty::ROLE_FOREGROUND || declaration.property == PssProperty::ROLE_BACKGROUND ||
         declaration.property == PssProperty::FOREGROUND || declaration.property == PssProperty::BACKGROUND ||
+        declaration.property == PssProperty::SHADOW_COLOR ||
         declaration.property == PssProperty::FRAME_LINE_FOREGROUND ||
         declaration.property == PssProperty::FRAME_LINE_BACKGROUND ||
         declaration.property == PssProperty::FRAME_TITLE_FOREGROUND ||
@@ -208,6 +209,10 @@ std::expected<void, PssError> validateStyleDocument(const PssDocument &document)
         declaration.property == PssProperty::SCROLLBAR_ARROWS_BACKGROUND ||
         declaration.property == PssProperty::SCROLLBAR_CORNER_FOREGROUND ||
         declaration.property == PssProperty::SCROLLBAR_CORNER_BACKGROUND;
+      const bool offset =
+        declaration.property == PssProperty::SHADOW_OFFSET_X || declaration.property == PssProperty::SHADOW_OFFSET_Y;
+      const bool opacity = declaration.property == PssProperty::SHADOW_OPACITY;
+      const bool shadow = detail::pssShadowProperty(declaration.property);
       const bool axis = declaration.property == PssProperty::WIDTH || declaration.property == PssProperty::HEIGHT;
       const bool width =
         declaration.property == PssProperty::MIN_WIDTH || declaration.property == PssProperty::MAX_WIDTH ||
@@ -216,21 +221,30 @@ std::expected<void, PssError> validateStyleDocument(const PssDocument &document)
                            declaration.property == PssProperty::SCROLLBAR_THUMB_PATTERN ||
                            declaration.property == PssProperty::SCROLLBAR_ARROW_PATTERN ||
                            declaration.property == PssProperty::GLYPH_PROFILE ||
-                           declaration.property == PssProperty::GLYPH_FALLBACK;
+                           declaration.property == PssProperty::GLYPH_FALLBACK ||
+                           declaration.property == PssProperty::SHADOW;
 
-      if ((!color && value.color != RgbColor{}) || ((color || width || pattern || glyph || axis) && value.boolean) ||
-          (!width && !axis && value.width != 0) || (!pattern && !axis && value.pattern != 0) ||
+      if ((!color && value.color != RgbColor{}) ||
+          ((color || width || pattern || glyph || axis || offset || opacity) && value.boolean) ||
+          (!width && !axis && !offset && !opacity && value.width != 0) || (!pattern && !axis && value.pattern != 0) ||
           (pattern &&
-           (value.pattern < 0 || value.pattern > (declaration.property == PssProperty::GLYPH_PROFILE
-                                                    ? static_cast<std::int32_t>(GlyphProfile::NF_BACKSLASH)
-                                                  : declaration.property == PssProperty::GLYPH_FALLBACK
-                                                    ? static_cast<std::int32_t>(GlyphFallback::ASCII)
-                                                  : declaration.property == PssProperty::SCROLLBAR_TRACK_PATTERN
-                                                    ? static_cast<std::int32_t>(ScrollbarPattern::FRACTIONAL_BLOCK)
-                                                  : declaration.property == PssProperty::SCROLLBAR_THUMB_PATTERN
-                                                    ? static_cast<std::int32_t>(ScrollbarThumbPattern::FRACTIONAL_BLOCK)
-                                                    : static_cast<std::int32_t>(ScrollbarArrowPattern::ASCII))))) {
+           (value.pattern < 0 ||
+            value.pattern > (declaration.property == PssProperty::SHADOW ? static_cast<std::int32_t>(ShadowMode::SOLID)
+                             : declaration.property == PssProperty::GLYPH_PROFILE
+                               ? static_cast<std::int32_t>(GlyphProfile::NF_BACKSLASH)
+                             : declaration.property == PssProperty::GLYPH_FALLBACK
+                               ? static_cast<std::int32_t>(GlyphFallback::ASCII)
+                             : declaration.property == PssProperty::SCROLLBAR_TRACK_PATTERN
+                               ? static_cast<std::int32_t>(ScrollbarPattern::FRACTIONAL_BLOCK)
+                             : declaration.property == PssProperty::SCROLLBAR_THUMB_PATTERN
+                               ? static_cast<std::int32_t>(ScrollbarThumbPattern::FRACTIONAL_BLOCK)
+                               : static_cast<std::int32_t>(ScrollbarArrowPattern::ASCII))))) {
         return invalid(declaration.location, "Noncanonical PSS scalar fields");
+      }
+
+      if (shadow && ((rule.selector.state != StyleState::ANY || rule.selector.readOnly) ||
+                     (opacity && (value.width < 0 || value.width > 100)))) {
+        return invalid(declaration.location, "Invalid state-independent PSS shadow request");
       }
 
       if (width && (value.width < 0 || (rule.selector.state != StyleState::ANY || rule.selector.readOnly))) {
@@ -271,7 +285,7 @@ std::expected<void, PssError> validateStyleDocument(const PssDocument &document)
           failure.cause = TreeError::NO_MEMORY;
           return std::unexpected(failure);
         }
-      } else if (declaration.property >= PssProperty::WIDTH) {
+      } else if (declaration.property >= PssProperty::WIDTH && declaration.property <= PssProperty::MAX_HEIGHT) {
         if (!sizing) {
           sizing.emplace();
         }

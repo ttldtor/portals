@@ -69,6 +69,11 @@ public:
   std::expected<CellSize, TreeError> measure(CellSize available) override;
   /** @param local Allocated plane rectangle. @return Checked panel placement without tree access. */
   std::expected<void, TreeError> arrange(CellRect local) override;
+  /** @brief Panels emit their own interleaved shadows; the bounded plane has no visual shadow.
+   * @param context Borrowed sink. @param bounds Unused plane. @param style Unused common effect.
+   * @return Success without painting; paint emits each actual panel's effect.
+   */
+  std::expected<void, TreeError> paintShadow(PaintContext &context, CellRect bounds, const ShadowStyle &style) override;
   /** @param context Synchronous frame sink. @return Separately painted opaque panels with transparent gaps. */
   std::expected<void, TreeError> paint(PaintContext &context) override;
   /** @return Private structural layer observer, without ownership or implicit activation. */

@@ -87,6 +87,14 @@ struct StyleHash {
     add(input.weight);
   }
 
+  void add(const ShadowStyle &input) noexcept {
+    add(input.mode);
+    add(input.offset.x);
+    add(input.offset.y);
+    add(input.color);
+    add(input.opacity);
+  }
+
   void add(const StyleSizing &input) noexcept {
     add(input.width);
     add(input.height);
@@ -117,6 +125,10 @@ std::size_t hashStyle(detail::ComputedStyleView input) noexcept {
   hash.add(input.sizing != nullptr);
   if (input.sizing) {
     hash.add(*input.sizing);
+  }
+  hash.add(input.shadow != nullptr);
+  if (input.shadow) {
+    hash.add(*input.shadow);
   }
   hash.add(input.frame);
   hash.add(input.scrollbar);
@@ -151,7 +163,7 @@ bool equalScrollbarGlyphs(const ScrollbarGlyphStates &left, const ScrollbarGlyph
 }
 
 bool StyleGlyphBlock::operator==(const StyleGlyphBlock &other) const noexcept {
-  return values == other.values &&
+  return values == other.values && shadow == other.shadow &&
          (literals == other.literals ||
           (literals && other.literals && equalScrollbarGlyphs(*literals, *other.literals))) &&
          (sizing == other.sizing || (sizing && other.sizing && *sizing == *other.sizing)) &&
@@ -161,6 +173,7 @@ bool StyleGlyphBlock::operator==(const StyleGlyphBlock &other) const noexcept {
 std::size_t styleBlockHash(const StyleGlyphBlock &value) noexcept {
   StyleHash hash;
   hash.add(value.values);
+  hash.add(value.shadow);
   hash.add(static_cast<bool>(value.literals));
   if (value.literals) {
     hash.add(*value.literals);
@@ -214,8 +227,10 @@ StyleSnapshot::StyleSnapshot(const ComputedStyle &value) : StyleSnapshot(Prepare
     blocks_.thumb = std::make_shared<const std::array<ScrollbarThumbAppearance, 6>>(*value.scrollbarThumbSegments);
   }
 
-  if (value.glyphs != EMPTY_GLYPHS || value.scrollbarGlyphs.has_value() || value.sizing || value.sliderParts) {
+  if (value.glyphs != EMPTY_GLYPHS || value.scrollbarGlyphs.has_value() || value.sizing || value.sliderParts ||
+      value.shadow) {
     detail::StyleGlyphBlock glyphs{value.glyphs};
+    glyphs.shadow = value.shadow;
     if (value.scrollbarGlyphs.has_value()) {
       glyphs.literals = std::make_shared<const detail::ScrollbarGlyphStates>(*value.scrollbarGlyphs);
     }
@@ -262,6 +277,10 @@ const StyleSizing *StyleSnapshot::sizing() const noexcept {
   return blocks_.glyphs ? blocks_.glyphs->sizing.get() : nullptr;
 }
 
+const ShadowStyle *StyleSnapshot::shadow() const noexcept {
+  return blocks_.glyphs && blocks_.glyphs->shadow ? &*blocks_.glyphs->shadow : nullptr;
+}
+
 bool StyleSnapshot::hasFrame() const noexcept {
   return static_cast<bool>(blocks_.frame);
 }
@@ -287,6 +306,9 @@ ComputedStyle StyleSnapshot::flatten() const noexcept {
   result.header = header;
   result.caret = caret;
   result.minWidth = minWidth;
+  if (const auto *effect = shadow()) {
+    result.shadow = *effect;
+  }
   result.frame = frame();
   result.scrollbar = scrollbar();
   if (blocks_.thumb) {
@@ -308,6 +330,7 @@ ComputedStyle StyleSnapshot::flatten() const noexcept {
 bool StyleSnapshot::operator==(const ComputedStyle &other) const noexcept {
   return normal == other.normal && focused == other.focused && disabled == other.disabled &&
          selected == other.selected && header == other.header && caret == other.caret && minWidth == other.minWidth &&
+         static_cast<bool>(shadow()) == other.shadow.has_value() && (!shadow() || *shadow() == *other.shadow) &&
          frame() == other.frame && scrollbar() == other.scrollbar &&
          static_cast<bool>(blocks_.thumb) == other.scrollbarThumbSegments.has_value() &&
          (!blocks_.thumb || *blocks_.thumb == *other.scrollbarThumbSegments) && glyphs() == other.glyphs &&
@@ -321,7 +344,8 @@ bool StyleSnapshot::operator==(const ComputedStyle &other) const noexcept {
 bool StyleSnapshot::operator==(const StyleSnapshot &other) const noexcept {
   return normal == other.normal && focused == other.focused && disabled == other.disabled &&
          selected == other.selected && header == other.header && caret == other.caret && minWidth == other.minWidth &&
-         frame() == other.frame() && scrollbar() == other.scrollbar() &&
+         static_cast<bool>(shadow()) == static_cast<bool>(other.shadow()) &&
+         (!shadow() || *shadow() == *other.shadow()) && frame() == other.frame() && scrollbar() == other.scrollbar() &&
          static_cast<bool>(blocks_.thumb) == static_cast<bool>(other.blocks_.thumb) &&
          (!blocks_.thumb || *blocks_.thumb == *other.blocks_.thumb) && glyphs() == other.glyphs() &&
          static_cast<bool>(scrollbarGlyphs()) == static_cast<bool>(other.scrollbarGlyphs()) &&
@@ -339,7 +363,7 @@ bool ComputedStyle::operator==(const ComputedStyle &other) const noexcept {
          scrollbarThumbSegments == other.scrollbarThumbSegments && glyphs == other.glyphs &&
          scrollbarGlyphs.has_value() == other.scrollbarGlyphs.has_value() &&
          (!scrollbarGlyphs || detail::equalScrollbarGlyphs(*scrollbarGlyphs, *other.scrollbarGlyphs)) &&
-         sizing == other.sizing && sliderParts == other.sliderParts;
+         sizing == other.sizing && sliderParts == other.sliderParts && shadow == other.shadow;
 }
 
 std::size_t StyleSnapshot::contentHash() const noexcept {

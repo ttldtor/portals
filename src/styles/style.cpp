@@ -298,6 +298,7 @@ ComputedStyle resolveRules(const Visit &visit, const StyleTarget &target, Comput
   const bool preserveSegments = defaults.scrollbarThumbSegments.has_value();
   std::optional<CascadeRank> rank;
   std::array<std::optional<CascadeRank>, 5> sizingRanks;
+  std::array<std::optional<CascadeRank>, 5> shadowRanks;
   visit([&](const StyleRule &rule, auto &&makeRank) {
     // Test applicability once before inspecting any extension leaves. Using the selector's own
     // state preserves state-specific declarations for their later per-state paint resolution.
@@ -325,7 +326,8 @@ ComputedStyle resolveRules(const Visit &visit, const StyleTarget &target, Comput
                     hasPaintDeclarations(values.scrollbarThumbBody) || hasPaintDeclarations(values.scrollbarThumbEnd) ||
                     hasPaintDeclarations(values.scrollbarThumbSingle);
 
-    if ((!values.minWidth && !rule.sizing) || !matches(rule.selector, target, StyleState::ANY, readOnly)) {
+    if ((!values.minWidth && !rule.sizing && values.shadow.empty()) ||
+        !matches(rule.selector, target, StyleState::ANY, readOnly)) {
       return;
     }
     const CascadeRank candidate = makeRank();
@@ -345,6 +347,37 @@ ComputedStyle resolveRules(const Visit &visit, const StyleTarget &target, Comput
         (*defaults.sizing).*member = value;
       }
     };
+
+    const auto applyShadow = [&](const auto &value, auto member, std::size_t index) {
+      if (value && (!shadowRanks[index] || candidate >= *shadowRanks[index])) {
+        shadowRanks[index] = candidate;
+
+        if (!defaults.shadow) {
+          defaults.shadow = ShadowStyle{.mode = ShadowMode::NONE};
+        }
+
+        (*defaults.shadow).*member = *value;
+      }
+    };
+
+    applyShadow(values.shadow.mode, &ShadowStyle::mode, 0);
+    applyShadow(values.shadow.color, &ShadowStyle::color, 3);
+    applyShadow(values.shadow.opacity, &ShadowStyle::opacity, 4);
+
+    const auto applyOffset = [&](const auto &value, bool horizontal, std::size_t index) {
+      if (value && (!shadowRanks[index] || candidate >= *shadowRanks[index])) {
+        shadowRanks[index] = candidate;
+
+        if (!defaults.shadow) {
+          defaults.shadow = ShadowStyle{.mode = ShadowMode::NONE};
+        }
+
+        (horizontal ? defaults.shadow->offset.x : defaults.shadow->offset.y) = *value;
+      }
+    };
+
+    applyOffset(values.shadow.offsetX, true, 1);
+    applyOffset(values.shadow.offsetY, false, 2);
 
     if (rule.sizing) {
       applySizing(rule.sizing->width, &StyleSizing::width, 0);
@@ -535,7 +568,12 @@ std::expected<void, StyleError> validate(const StyleSheet &sheet) {
       return !value || *value >= 0;
     };
     const auto &sizing = rule.sizing ? *rule.sizing : StyleSizing{};
-    const bool metrics = d.minWidth || rule.sizing;
+    const bool metrics = d.minWidth || rule.sizing || !d.shadow.empty();
+
+    if ((d.shadow.mode && (*d.shadow.mode < ShadowMode::NONE || *d.shadow.mode > ShadowMode::SOLID)) ||
+        (d.shadow.opacity && *d.shadow.opacity > 100)) {
+      return std::unexpected(error(TreeError::INVALID_ARGUMENT, "Invalid shadow mode or opacity"));
+    }
 
     if (rule.selector.state < StyleState::ANY || rule.selector.state > StyleState::CARET ||
         (metrics && (rule.selector.state != StyleState::ANY || rule.selector.readOnly)) || !validBound(d.minWidth) ||
@@ -1239,9 +1277,11 @@ StyleEngine::mutate(Mutation mutation, StyleLayerOptions options, StyleTier tier
         partCount(d.scrollbarThumbEnd) + partCount(d.scrollbarThumbSingle) + partCount(d.sliderTrack) +
         partCount(d.sliderFill) + partCount(d.sliderThumb) + d.foreground.has_value() + d.background.has_value() +
         d.bold.has_value() + d.italic.has_value() + d.underline.has_value() + d.minWidth.has_value() +
-        sizing.width.has_value() + sizing.height.has_value() + sizing.maxWidth.has_value() +
-        sizing.minHeight.has_value() + sizing.maxHeight.has_value() + d.scrollbarTrackPattern.has_value() +
-        d.scrollbarThumbPattern.has_value() + d.scrollbarArrowPattern.has_value() +
+        d.shadow.mode.has_value() + d.shadow.offsetX.has_value() + d.shadow.offsetY.has_value() +
+        d.shadow.color.has_value() + d.shadow.opacity.has_value() + sizing.width.has_value() +
+        sizing.height.has_value() + sizing.maxWidth.has_value() + sizing.minHeight.has_value() +
+        sizing.maxHeight.has_value() + d.scrollbarTrackPattern.has_value() + d.scrollbarThumbPattern.has_value() +
+        d.scrollbarArrowPattern.has_value() +
         (rule.scrollbarGlyphs ? std::ranges::count_if(*rule.scrollbarGlyphs,
                                                       [](const auto &leaf) {
                                                         return bool(leaf);
@@ -2048,6 +2088,12 @@ StyleEngine::install(StyleSheet sheet, std::vector<Binding> &&bindings, LayerSta
             return;
           }
 
+          if (next.shadow && ((next.shadow->mode < ShadowMode::NONE || next.shadow->mode > ShadowMode::SOLID) ||
+                              next.shadow->opacity > 100)) {
+            result = std::unexpected(error(TreeError::INVALID_ARGUMENT, "Invalid widget shadow defaults"));
+            return;
+          }
+
           const auto policy =
             detail::effectiveSizePolicy(**widget, next.minWidth, next.sizing ? &*next.sizing : nullptr);
 
@@ -2063,7 +2109,12 @@ StyleEngine::install(StyleSheet sheet, std::vector<Binding> &&bindings, LayerSta
           const bool sizingChanged =
             bool(previousSizing) != next.sizing.has_value() || (previousSizing && *previousSizing != *next.sizing);
 
-          if ((previous ? previous->minWidth : defaults.minWidth) != next.minWidth || sizingChanged) {
+          const auto *previousShadow = previous ? previous->shadow() : defaults.shadow ? &*defaults.shadow : nullptr;
+          const bool previousHasShadow = previousShadow && previousShadow->mode != ShadowMode::NONE;
+          const bool nextHasShadow = next.shadow && next.shadow->mode != ShadowMode::NONE;
+
+          if ((previous ? previous->minWidth : defaults.minWidth) != next.minWidth || sizingChanged ||
+              previousHasShadow != nextHasShadow) {
             invalidation = Invalidation::LAYOUT;
           } else if (invalidation == Invalidation::NONE && (previous ? *previous != next : defaults != next)) {
             invalidation = Invalidation::PAINT;
@@ -2136,8 +2187,9 @@ StyleEngine::install(StyleSheet sheet, std::vector<Binding> &&bindings, LayerSta
                 blocks.thumb = shareStyleBlock(transaction->thumbs, *next.scrollbarThumbSegments);
               }
               if (next.glyphs != std::array<GlyphAppearance, 6>{} || next.scrollbarGlyphs.has_value() || next.sizing ||
-                  next.sliderParts) {
+                  next.shadow || next.sliderParts) {
                 detail::StyleGlyphBlock block{next.glyphs};
+                block.shadow = next.shadow;
                 if (next.scrollbarGlyphs.has_value()) {
                   block.literals = std::make_shared<const detail::ScrollbarGlyphStates>(*next.scrollbarGlyphs);
                 }

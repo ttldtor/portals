@@ -815,6 +815,16 @@ constexpr bool pssPropertyPresent(PssProperty property, const StyleDeclarations 
     return value.glyphProfile.has_value();
   case PssProperty::GLYPH_FALLBACK:
     return value.glyphFallback.has_value();
+  case PssProperty::SHADOW:
+    return value.shadow.mode.has_value();
+  case PssProperty::SHADOW_OFFSET_X:
+    return value.shadow.offsetX.has_value();
+  case PssProperty::SHADOW_OFFSET_Y:
+    return value.shadow.offsetY.has_value();
+  case PssProperty::SHADOW_COLOR:
+    return value.shadow.color.has_value();
+  case PssProperty::SHADOW_OPACITY:
+    return value.shadow.opacity.has_value();
   case PssProperty::MIN_WIDTH:
     return value.minWidth.has_value();
   case PssProperty::WIDTH:
@@ -1175,6 +1185,21 @@ constexpr PssValue pssScalar(PssProperty property, const StyleDeclarations &valu
   case PssProperty::GLYPH_FALLBACK:
     result.pattern = static_cast<std::int32_t>(*value.glyphFallback);
 
+    break;
+  case PssProperty::SHADOW:
+    result.pattern = static_cast<std::int32_t>(*value.shadow.mode);
+    break;
+  case PssProperty::SHADOW_OFFSET_X:
+    result.width = *value.shadow.offsetX;
+    break;
+  case PssProperty::SHADOW_OFFSET_Y:
+    result.width = *value.shadow.offsetY;
+    break;
+  case PssProperty::SHADOW_COLOR:
+    result.color = *value.shadow.color;
+    break;
+  case PssProperty::SHADOW_OPACITY:
+    result.width = *value.shadow.opacity;
     break;
   case PssProperty::MIN_WIDTH:
     result.width = *value.minWidth;

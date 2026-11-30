@@ -9,6 +9,7 @@
 #include <atomic>
 #include <limits>
 #include <thread>
+#include <variant>
 
 namespace portals {
 namespace {
@@ -45,6 +46,18 @@ struct WidgetTree::State {
     std::uint64_t admittedGeometryEpoch{};
   };
 
+  struct ShadowLayout {
+    std::optional<ParentLayoutEdge> parentEdge;
+    CellRect shadowClip{*CellRect::from({}, {})};
+  };
+
+  using LayoutData = std::variant<std::monostate, std::unique_ptr<ParentLayoutEdge>, std::unique_ptr<ShadowLayout>>;
+
+  // Epoch zero is unarranged; successful nonreused epochs start at one. The saved optional's
+  // tag space pays for the layout variant, keeping ordinary records and ordinary edge allocations unchanged.
+  static_assert(sizeof(std::uint64_t) + sizeof(LayoutData) <=
+                sizeof(std::optional<std::uint64_t>) + sizeof(std::unique_ptr<ParentLayoutEdge>));
+
   struct Record {
     NodeId id;
 
@@ -55,8 +68,25 @@ struct WidgetTree::State {
     UiScope scope;
     NodeGeometry geometry;
     std::uint64_t geometryEpochCounter{};
-    std::optional<std::uint64_t> currentGeometryEpoch;
-    std::unique_ptr<ParentLayoutEdge> parentLayoutEdge;
+    std::uint64_t currentGeometryEpoch{};
+    LayoutData layoutExtras;
+
+    const ParentLayoutEdge *parentLayoutEdge() const noexcept {
+      if (const auto *edge = std::get_if<std::unique_ptr<ParentLayoutEdge>>(&layoutExtras)) {
+        return edge->get();
+      }
+
+      const auto *shadow = std::get_if<std::unique_ptr<ShadowLayout>>(&layoutExtras);
+
+      return shadow && *shadow && (*shadow)->parentEdge ? &*(*shadow)->parentEdge : nullptr;
+    }
+
+    const CellRect *decorationClip() const noexcept {
+      const auto *shadow = std::get_if<std::unique_ptr<ShadowLayout>>(&layoutExtras);
+
+      return shadow && *shadow ? &(*shadow)->shadowClip : nullptr;
+    }
+
     std::unique_ptr<RegionalInputGate> regionalInputGate;
     std::uint64_t visibilityRevision{1};
     std::uint64_t inputRevision{1};
@@ -151,8 +181,8 @@ struct WidgetTree::State {
   static void invalidateGeometry(Record &record, const Record *visibilityRoot = nullptr, std::uint64_t revision = 0,
                                  bool inheritedVisibility = false) noexcept {
     record.geometry.valid = false;
-    record.currentGeometryEpoch.reset();
-    record.parentLayoutEdge.reset();
+    record.currentGeometryEpoch = 0;
+    record.layoutExtras.emplace<std::monostate>();
     const bool visibilityChanged = inheritedVisibility || &record == visibilityRoot;
     if (visibilityChanged) {
       record.visibilityRevision = revision;
@@ -207,8 +237,8 @@ struct WidgetTree::State {
   static void markDead(Record &record) noexcept {
     record.live = false;
     record.geometry.valid = false;
-    record.currentGeometryEpoch.reset();
-    record.parentLayoutEdge.reset();
+    record.currentGeometryEpoch = 0;
+    record.layoutExtras.emplace<std::monostate>();
 
     for (auto &child : record.children) {
       if (child) {
@@ -507,10 +537,15 @@ std::expected<NodeSnapshot, TreeError> WidgetTree::inspect(Node<Widget> node) co
     }
 
     result.geometry = record.geometry;
-    result.geometryEpoch = record.currentGeometryEpoch;
+    if (record.currentGeometryEpoch != 0) {
+      result.geometryEpoch = record.currentGeometryEpoch;
+    }
     result.regionalInputOpen = !record.regionalInputGate || record.regionalInputGate->open;
-    if (record.parentLayoutEdge) {
-      result.parentLayoutEdge = *record.parentLayoutEdge;
+    if (const auto *edge = record.parentLayoutEdge()) {
+      result.parentLayoutEdge = *edge;
+    }
+    if (const auto *clip = record.decorationClip()) {
+      result.decorationClip = *clip;
     }
     result.visible = record.visible;
     result.enabled = record.enabled;
@@ -1054,11 +1089,11 @@ detail::LayoutTraversalAccess::adoptRegionalInput(WidgetTree &tree, const Layout
         }
 
         if ((*child)->parent != *owner || !(*child)->geometry.valid ||
-            (*child)->currentGeometryEpoch != proposal.geometryEpoch || !(*child)->parentLayoutEdge) {
+            (*child)->currentGeometryEpoch != proposal.geometryEpoch || !(*child)->parentLayoutEdge()) {
           return std::unexpected(TreeError::INVALID_GEOMETRY);
         }
 
-        const auto &edge = *(*child)->parentLayoutEdge;
+        const auto &edge = *(*child)->parentLayoutEdge();
         const auto expectedInput = proposal.open ? RegionalInput::OPEN : RegionalInput::CLOSED;
 
         if (edge.parent != batch.owner.id() || edge.child != proposal.child ||
@@ -1094,8 +1129,8 @@ detail::LayoutTraversalAccess::adoptRegionalInput(WidgetTree &tree, const Layout
           return std::unexpected(TreeError::INVALID_GEOMETRY);
         }
 
-        if (!desired && child->geometry.valid && child->parentLayoutEdge &&
-            child->parentLayoutEdge->proposedInput != RegionalInput::UNCHANGED) {
+        if (!desired && child->geometry.valid && child->parentLayoutEdge() &&
+            child->parentLayoutEdge()->proposedInput != RegionalInput::UNCHANGED) {
           return std::unexpected(TreeError::INVALID_GEOMETRY);
         }
 
@@ -1304,7 +1339,7 @@ std::expected<void, TreeError> WidgetTree::arrangeImpl(Node<Widget> node, CellRe
     return std::unexpected(TreeError::IDENTITY_EXHAUSTED);
   }
 
-  std::unique_ptr<ParentLayoutEdge> ownedEdge;
+  State::LayoutData ownedExtras;
   if (parentEdge) {
     if (!value.parent || parentEdge->parent != value.parent->id || parentEdge->child != value.id ||
         (parentEdge->revealAxes != RevealAxes::BOTH && parentEdge->revealAxes != RevealAxes::HORIZONTAL_ONLY) ||
@@ -1312,14 +1347,30 @@ std::expected<void, TreeError> WidgetTree::arrangeImpl(Node<Widget> node, CellRe
          parentEdge->proposedInput != RegionalInput::CLOSED)) {
       return std::unexpected(TreeError::INVALID_ARGUMENT);
     }
+  }
 
-    try {
-      ownedEdge = std::make_unique<ParentLayoutEdge>(*parentEdge);
-    } catch (const std::bad_alloc &) {
-      return std::unexpected(TreeError::NO_MEMORY);
+  const auto &presentation = value.widget->computedStyle();
+  const auto *shadow = presentation ? presentation->shadow() : nullptr;
+  const bool hasShadow = shadow && shadow->mode != ShadowMode::NONE;
+
+  try {
+    if (hasShadow) {
+      auto extras = std::make_unique<State::ShadowLayout>();
+
+      if (parentEdge) {
+        extras->parentEdge = *parentEdge;
+        extras->parentEdge->geometryEpoch = value.geometryEpochCounter + 1;
+      }
+
+      ownedExtras = std::move(extras);
+    } else if (parentEdge) {
+      auto edge = std::make_unique<ParentLayoutEdge>(*parentEdge);
+
+      edge->geometryEpoch = value.geometryEpochCounter + 1;
+      ownedExtras = std::move(edge);
     }
-
-    ownedEdge->geometryEpoch = value.geometryEpochCounter + 1;
+  } catch (const std::bad_alloc &) {
+    return std::unexpected(TreeError::NO_MEMORY);
   }
 
   CellRect surface = local;
@@ -1344,6 +1395,10 @@ std::expected<void, TreeError> WidgetTree::arrangeImpl(Node<Widget> node, CellRe
     clip = clip.intersection(*contentClip);
   }
 
+  if (hasShadow) {
+    std::get<std::unique_ptr<State::ShadowLayout>>(ownedExtras)->shadowClip = clip;
+  }
+
   Borrow guard(*this, true);
 
   state_->extension = true;
@@ -1366,10 +1421,35 @@ std::expected<void, TreeError> WidgetTree::arrangeImpl(Node<Widget> node, CellRe
 
   value.geometry = {local, surface, surface.intersection(clip), true};
   value.currentGeometryEpoch = ++value.geometryEpochCounter;
-  value.parentLayoutEdge = std::move(ownedEdge);
+  value.layoutExtras = std::move(ownedExtras);
   state_->invalidate(Invalidation::PAINT);
 
   return {};
+}
+
+std::expected<void, TreeError> paintShadow(PaintContext &context, CellRect bounds, const ShadowStyle &style) {
+  if ((style.mode != ShadowMode::NONE && style.mode != ShadowMode::OVERLAY && style.mode != ShadowMode::SOLID) ||
+      style.opacity > 100) {
+    return std::unexpected(TreeError::INVALID_ARGUMENT);
+  }
+
+  if (style.mode == ShadowMode::NONE || bounds.empty()) {
+    return {};
+  }
+
+  const auto area = bounds.translated(style.offset);
+
+  if (!area) {
+    return std::unexpected(TreeError::INVALID_GEOMETRY);
+  }
+
+  const RenderCommand command = ShadowCommand{*area, *area, bounds, style.color, style.opacity, style.mode};
+
+  return context.submit(std::span(&command, 1));
+}
+
+std::expected<void, TreeError> Widget::paintShadow(PaintContext &context, CellRect bounds, const ShadowStyle &style) {
+  return portals::paintShadow(context, bounds, style);
 }
 
 std::expected<void, TreeError> WidgetTree::paint(Node<Widget> node, PaintContext &context) {
@@ -1391,7 +1471,12 @@ std::expected<void, TreeError> WidgetTree::paint(Node<Widget> node, PaintContext
     return std::unexpected(TreeError::INVALID_GEOMETRY);
   }
 
-  if ((*record)->geometry.clip.empty()) {
+  const auto &presentation = (*record)->widget->computedStyle();
+  const auto *shadow = presentation ? presentation->shadow() : nullptr;
+  const auto *decorationClip = (*record)->decorationClip();
+  const bool hasShadow = shadow && shadow->mode != ShadowMode::NONE && decorationClip && !decorationClip->empty();
+
+  if ((*record)->geometry.clip.empty() && !hasShadow) {
     return {};
   }
 
@@ -1402,7 +1487,13 @@ std::expected<void, TreeError> WidgetTree::paint(Node<Widget> node, PaintContext
   std::expected<void, TreeError> result;
 
   try {
-    result = (*record)->widget->paint(context);
+    if (hasShadow) {
+      result = (*record)->widget->paintShadow(context, *CellRect::from({}, (*record)->geometry.local.size()), *shadow);
+    }
+
+    if (result && !(*record)->geometry.clip.empty()) {
+      result = (*record)->widget->paint(context);
+    }
   } catch (...) {
     result = std::unexpected(TreeError::CALLBACK_FAILED);
   }

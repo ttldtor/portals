@@ -672,6 +672,34 @@ void boundedProperty() {
 
   std::cout << "Checked 12000 bounded resize/clear/overwrite transitions\n";
 }
+
+void restylePreservesWholeGraphemes() {
+  auto buffer = makeBuffer({4, 1});
+  const auto text = makeText(utf8(u8"界"));
+  const CellStyle shaded{RgbColor{30, 40, 50}, RgbColor{10, 15, 20}, true};
+
+  check(buffer.put({1, 0}, text, 0).has_value(), "wide shadow fixture writes");
+  const auto before = buffer.memory();
+
+  check(buffer.restyle({2, 0}, shaded).has_value(), "restyle accepts a continuation");
+  check(buffer.at({1, 0})->glyph == utf8(u8"界") && buffer.at({2, 0})->glyph == utf8(u8"界"),
+        "restyle keeps the complete original grapheme");
+  check(buffer.at({1, 0})->style == shaded && buffer.at({2, 0})->style == shaded,
+        "restyle publishes the same style on both wide cells");
+  check(buffer.memory().glyph_bytes == before.glyph_bytes && buffer.memory().glyph_count == before.glyph_count,
+        "restyle never copies or interns glyph bytes");
+
+  auto limits = smallLimits();
+  limits.max_styles = 1;
+  auto full = makeBuffer({2, 1}, limits);
+  const auto original = snapshot(full);
+
+  const auto failed = full.restyle({0, 0}, shaded);
+
+  check(!failed && failed.error() == CellBufferError::STYLE_LIMIT, "restyle observes the existing style cap");
+  check(snapshot(full) == original, "rejected restyle preserves every cell");
+  check(!full.restyle({2, 0}, {}), "restyle rejects an outside coordinate");
+}
 } // namespace
 
 int main() {
@@ -682,6 +710,7 @@ int main() {
   poolLimits();
   configurationAndMoves();
   boundedProperty();
+  restylePreservesWholeGraphemes();
   check(live_arrays == 0, "all owned arrays are released at test completion");
 
   if (failures != 0) {

@@ -293,6 +293,25 @@ inline StyleStage style(const DynamicRef &reference, std::string_view bytes, con
   return detail::NamedAccess::scopeStyle(style(bytes, options, origin), detail::NamedAccess::target(reference));
 }
 
+namespace detail {
+/// @cond INTERNAL
+std::string shadowRules(const ShadowDeclarations &appearance);
+/// @endcond
+} // namespace detail
+
+/** @tparam T Ref<T> or DynamicRef supported by exact-node scoped styles.
+ * @param reference Existing observing control reference; no second control or owner is created.
+ * @param appearance Sparse owning overrides; omitted mode enables overlay, other omitted leaves preserve lower layers.
+ * @param origin Registration site for deferred validation errors.
+ * @return Ordinary scoped style stage; errors follow runApp's existing style path.
+ */
+template <class T>
+  requires requires(const T &reference) { detail::NamedAccess::target(reference); }
+StyleStage shadow(const T &reference, ShadowDeclarations appearance = {},
+                  std::source_location origin = std::source_location::current()) {
+  return style(reference, detail::shadowRules(appearance), {}, origin);
+}
+
 /** @tparam T Ref<T> or DynamicRef accepted by the scoped style path.
  * @tparam N Array size including a trailing NUL when present.
  * @param reference Weak exact-node observation, validated during consumption.

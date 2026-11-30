@@ -165,6 +165,23 @@ private:
   std::shared_ptr<const void> participation_;
 };
 
+/** @brief Sparse state-independent decoration request; absent leaves preserve lower-priority values. */
+struct ShadowDeclarations {
+  std::optional<ShadowMode> mode;      ///< NONE explicitly disables a lower-priority effect.
+  std::optional<std::int32_t> offsetX; ///< Signed columns; does not change allocation.
+  std::optional<std::int32_t> offsetY; ///< Signed rows; does not change allocation.
+  std::optional<RgbColor> color;       ///< Tint or solid background.
+  std::optional<std::uint8_t> opacity; ///< Inclusive 0..100 overlay percentage.
+
+  /** @return Whether every leaf is omitted. */
+  constexpr bool empty() const noexcept {
+    return !mode && !offsetX && !offsetY && !color && !opacity;
+  }
+
+  /** @param other Sparse request to compare. @return Equal leaves, including presence. */
+  bool operator==(const ShadowDeclarations &other) const = default;
+};
+
 /** @brief Typed declarations; absent values preserve less-specific rules or widget defaults. */
 struct StyleDeclarations {
   std::optional<RgbColor> foreground;       ///< RGB text color.
@@ -194,6 +211,7 @@ struct StyleDeclarations {
   StylePaintDeclarations sliderThumb{};          ///< Slider position indicator overrides.
   std::optional<GlyphProfile> glyphProfile{};    ///< Named base beneath independent patterns and literal sources.
   std::optional<GlyphFallback> glyphFallback{};  ///< Explicit portable one-cell admission fallback.
+  ShadowDeclarations shadow{};                   ///< Optional decoration, independent of frame paint.
 
   /** @param other Owning value to compare.
    * @return Whether all typed fields are equal.
