@@ -24,6 +24,7 @@
 
 | Категория | Программа и руководство | Что показывает |
 | --- | --- | --- |
+| Графика | [Canvas-галерея](canvas-gallery.md), `portals_canvas_gallery` | Ячеечное рисование, два FrameStream-view, управление анимацией и модальный диалог; необязательный SIXEL и текстовый режим. |
 | Графика | [Иллюстрированная страница](sixel.md), `portals_mixed_graphics` | Два изображения SIXEL, выделяемый терминальный текст, обрезка, перекрытие и очистка графики. Нужна опция `PORTALS_ENABLE_SIXEL`; Windows Terminal и WSL. |
 | Поток кадров | [FrameStream](frame-stream.md), `portals_frame_stream_example` | Источник 60 FPS при ограничении сцены 25 FPS, готовый Canvas-view, терминальная подпись и проверяемое завершение. Нужна опция `PORTALS_ENABLE_SIXEL`. |
 | Основы | [Булев Switch](switch.md), `portals_switch_example` | Модель, readOnly и короткие программные присваивания. |

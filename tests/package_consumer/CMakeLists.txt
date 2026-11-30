@@ -3,6 +3,22 @@ project(PortalsPackageConsumer LANGUAGES CXX)
 
 find_package(Portals 0.2 CONFIG REQUIRED)
 
+# Compile the same gallery scenario against installed headers and libraries.
+add_executable(portals_canvas_gallery_consumer tests/canvas_gallery.cpp)
+target_link_libraries(portals_canvas_gallery_consumer PRIVATE portals::core)
+set_target_properties(portals_canvas_gallery_consumer PROPERTIES CXX_EXTENSIONS OFF)
+if(TARGET portals::sixel)
+  target_link_libraries(portals_canvas_gallery_consumer PRIVATE portals::sixel)
+  target_compile_definitions(portals_canvas_gallery_consumer PRIVATE PORTALS_CANVAS_GALLERY_SIXEL=1)
+endif()
+if(MSVC)
+  target_compile_options(portals_canvas_gallery_consumer PRIVATE /W4 /WX /permissive- /utf-8)
+else()
+  target_compile_options(portals_canvas_gallery_consumer PRIVATE -Wall -Wextra -Wpedantic -Werror)
+endif()
+add_test(NAME consumer.canvas-gallery COMMAND portals_canvas_gallery_consumer)
+set_tests_properties(consumer.canvas-gallery PROPERTIES TIMEOUT 30)
+
 if(TARGET portals::sixel)
   find_package(Portals CONFIG REQUIRED COMPONENTS sixel)
   add_executable(portals_sixel_consumer sixel.cpp)

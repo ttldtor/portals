@@ -84,6 +84,12 @@ inline std::string applicationFailure(const portals::ApplicationError &error) {
     message += std::format(", background={}", static_cast<int>(*error.background));
   }
 
+  if (error.restoration) {
+    message += std::format(", restoration_kind={}, restoration_native={}, restoration_protocol={}",
+                           static_cast<int>(error.restoration->kind), error.restoration->native_code,
+                           static_cast<int>(error.restoration->protocol_issue));
+  }
+
   return message;
 }
 } // namespace frame_stream_example
