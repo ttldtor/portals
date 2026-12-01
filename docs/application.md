@@ -149,6 +149,16 @@ for completion. `PENDING` retains a nonempty suffix; it is neither a timeout nor
 frame acknowledgement. Input reads still use `inputSlice`, so readiness is serviced
 at that cadence rather than through a new event loop or an interruptible read.
 
+On Windows, input service waits on the active writer and the input-service timer
+without querying the busy console host. Console input stays queued until the
+worker completes; it is then translated with current validated geometry. Token
+cancellation still yields at the input deadline, but a queued quit key can be
+delayed until output completion or failure. No hard wall-clock bound is promised
+for stalled native hosts. The input deadline neither cancels output nor marks it
+uncertain. Geometry is validated before accepting a frame and after successful
+write completion, before acknowledgement; a changed viewport fails the frame
+without replaying its bytes. Protocol/control fallback keeps its ordered path.
+
 The first supported progress call fixes the whole batch's `outputSlice` deadline.
 Partial writes and temporary protocol fallback keep that deadline. Unsupported
 adapters return `nullopt` without output I/O and retain ordinary legacy flush

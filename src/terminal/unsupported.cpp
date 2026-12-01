@@ -29,6 +29,10 @@ TerminalRead TerminalSession::read(TerminalDeadline, std::stop_token) {
   return {TerminalStatus::FAILED, {}, {}, {}, unsupported()};
 }
 
+std::optional<TerminalRead> TerminalSession::waitForOutput(TerminalDeadline, std::stop_token) {
+  return std::nullopt;
+}
+
 std::expected<CellSize, TerminalError> TerminalSession::size() const noexcept {
   return std::unexpected(unsupported());
 }

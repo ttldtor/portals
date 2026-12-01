@@ -90,6 +90,8 @@ struct ApplicationRasterOptions {
    * that batch's outputSlice deadline; unsupported terminals retain legacy flush behavior.
    * Native protocol transitions may temporarily fall back to deadline I/O with the same batch deadline.
    * Input reads retain inputSlice; this option does not interrupt a host read or qualify video FPS.
+   * Windows queues console input while the output worker is active, then translates it using
+   * validated geometry. Token cancellation is still serviced at each input deadline.
    */
   bool nonblocking_output{};
 };

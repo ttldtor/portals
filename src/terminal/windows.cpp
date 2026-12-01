@@ -150,9 +150,9 @@ struct TerminalSession::Impl {
     (void)restore();
   }
 
-  DWORD waitInput(TerminalDeadline deadline) noexcept {
+  DWORD waitReady(HANDLE ready, TerminalDeadline deadline) noexcept {
     if (!input_timer) {
-      return WaitForSingleObject(input, waitTime(deadline, options.wait_cadence));
+      return WaitForSingleObject(ready, waitTime(deadline, options.wait_cadence));
     }
 
     const auto now = std::chrono::steady_clock::now();
@@ -173,7 +173,7 @@ struct TerminalSession::Impl {
       return WAIT_FAILED;
     }
 
-    const HANDLE handles[]{input, input_timer};
+    const HANDLE handles[]{ready, input_timer};
     const auto result = WaitForMultipleObjects(2, handles, FALSE, INFINITE);
 
     return result == WAIT_OBJECT_0 + 1 ? WAIT_TIMEOUT : result;
@@ -462,6 +462,64 @@ std::expected<CellSize, TerminalError> TerminalSession::size() const noexcept {
   return impl_->dimensions();
 }
 
+std::optional<TerminalRead> TerminalSession::waitForOutput(TerminalDeadline deadline, std::stop_token stop) {
+  if (!impl_ || !impl_->writer) {
+    return std::nullopt;
+  }
+
+  auto &state = *impl_;
+  TerminalRead result;
+  const auto fail = [&]() -> std::optional<TerminalRead> {
+    result.status = TerminalStatus::FAILED;
+    result.error = systemError();
+
+    return std::move(result);
+  };
+  const auto observed = WaitForSingleObject(state.writer, 0);
+
+  if (observed == WAIT_OBJECT_0) {
+    return std::nullopt;
+  }
+
+  if (observed != WAIT_TIMEOUT) {
+    return fail();
+  }
+
+  if (stop.stop_requested()) {
+    result.status = TerminalStatus::STOPPED;
+
+    return result;
+  }
+
+  if (std::chrono::steady_clock::now() >= deadline) {
+    result.status = TerminalStatus::DEADLINE;
+
+    return result;
+  }
+
+  // Queued input stays untouched: waiting on its signaled handle would make
+  // every retry immediately ready while translating it still needs the busy host.
+  const auto waited = state.waitReady(state.writer, deadline);
+
+  if (stop.stop_requested()) {
+    result.status = TerminalStatus::STOPPED;
+
+    return result;
+  }
+
+  if (waited == WAIT_OBJECT_0) {
+    return std::nullopt;
+  }
+
+  if (waited != WAIT_TIMEOUT) {
+    return fail();
+  }
+
+  result.status = TerminalStatus::DEADLINE;
+
+  return result;
+}
+
 TerminalRead TerminalSession::read(TerminalDeadline deadline, std::stop_token stop) {
   TerminalRead result;
   const auto fail = [&result](TerminalError error) {
@@ -610,7 +668,7 @@ TerminalRead TerminalSession::read(TerminalDeadline deadline, std::stop_token st
 
       sample_dimensions = true;
 
-      const DWORD waited = state.waitInput(deadline);
+      const DWORD waited = state.waitReady(state.input, deadline);
 
       if (waited == WAIT_FAILED) {
         return fail(systemError());

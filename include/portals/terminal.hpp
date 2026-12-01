@@ -263,6 +263,15 @@ public:
 private:
   friend class detail::NativeTerminal;
   TerminalWrite flushImpl(TerminalDeadline deadline, std::stop_token stop, bool readyOnly);
+  /** @brief Yield native-adapter input while a Windows output worker is still active.
+   * No console queries or input records are consumed. A read deadline does not cancel,
+   * acknowledge or make output uncertain; ordinary output progress still owns that state.
+   * POSIX and an absent/completed Windows worker return no deferred read result.
+   * @param deadline Input-service deadline, bounded additionally by the polling cadence.
+   * @param stop Cooperative input cancellation, independent of the output batch deadline.
+   * @return Empty when ordinary input can resume, otherwise a stopped/deadline/error batch.
+   */
+  [[nodiscard]] std::optional<TerminalRead> waitForOutput(TerminalDeadline deadline, std::stop_token stop);
   /** @brief Snapshot Windows cursor visibility for the native application; POSIX saves it through VT.
    * @return Success or original snapshot error; the ordinary raw-session close contract remains unchanged.
    */

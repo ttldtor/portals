@@ -310,6 +310,10 @@ std::size_t TerminalSession::pendingBytes() const noexcept {
   return impl_ ? impl_->pending.size() - impl_->offset : 0;
 }
 
+std::optional<TerminalRead> TerminalSession::waitForOutput(TerminalDeadline, std::stop_token) {
+  return std::nullopt;
+}
+
 std::expected<void, TerminalError> TerminalSession::saveCursorVisibility() noexcept {
   return impl_ ? std::expected<void, TerminalError>{} : std::unexpected(closedError());
 }

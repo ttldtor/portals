@@ -298,6 +298,12 @@ public:
       return {TerminalStatus::FAILED, {}, {}, {}, TerminalError{TerminalErrorKind::CLOSED}};
     }
 
+    if (framePending_ && canProgressFrame()) {
+      if (auto deferred = session_.waitForOutput(deadline, stop)) {
+        return std::move(*deferred);
+      }
+    }
+
     if (const auto valid = checkRasterGeometry(); !valid) {
       return {TerminalStatus::FAILED, {}, {}, {}, valid.error()};
     }
@@ -388,7 +394,7 @@ public:
 
   std::optional<TerminalWrite> progressOutput(TerminalDeadline deadline, std::stop_token stop) override {
     // Control/protocol transitions retain their existing ordered deadline path.
-    if (closing_ || transition_ != Transition::NONE || controlWriting_ || deferredFrame_) {
+    if (!canProgressFrame()) {
       return std::nullopt;
     }
 
@@ -396,13 +402,18 @@ public:
       return TerminalWrite{TerminalStatus::FAILED, 0, 0, TerminalError{TerminalErrorKind::CLOSED}};
     }
 
-    if (const auto valid = checkRasterGeometry(); !valid) {
-      return TerminalWrite{TerminalStatus::FAILED, 0, session_.pendingBytes(), valid.error()};
-    }
-
+    // submit() validated this batch before accepting it. Querying the console
+    // while its worker writes would turn ready-only progress into another wait.
     auto result = session_.progressOutput(deadline, stop);
 
     framePending_ = result.pending != 0;
+
+    if (!result.error && result.status == TerminalStatus::PROGRESS && !framePending_) {
+      if (const auto valid = checkRasterGeometry(); !valid) {
+        result.status = TerminalStatus::FAILED;
+        result.error = valid.error();
+      }
+    }
 
     return result;
   }
@@ -782,6 +793,10 @@ private:
   static std::expected<void, TerminalError> rasterGeometryError() {
     return std::unexpected(
       TerminalError{TerminalErrorKind::INPUT_PROTOCOL, 0, 0, TerminalProtocolIssue::RASTER_GEOMETRY_CHANGED});
+  }
+
+  bool canProgressFrame() const noexcept {
+    return !closing_ && transition_ == Transition::NONE && !controlWriting_ && !deferredFrame_;
   }
 
   std::expected<void, TerminalError> checkRasterGeometry() const {
