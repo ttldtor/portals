@@ -386,6 +386,27 @@ public:
     return accepted;
   }
 
+  std::optional<TerminalWrite> progressOutput(TerminalDeadline deadline, std::stop_token stop) override {
+    // Control/protocol transitions retain their existing ordered deadline path.
+    if (closing_ || transition_ != Transition::NONE || controlWriting_ || deferredFrame_) {
+      return std::nullopt;
+    }
+
+    if (closed_) {
+      return TerminalWrite{TerminalStatus::FAILED, 0, 0, TerminalError{TerminalErrorKind::CLOSED}};
+    }
+
+    if (const auto valid = checkRasterGeometry(); !valid) {
+      return TerminalWrite{TerminalStatus::FAILED, 0, session_.pendingBytes(), valid.error()};
+    }
+
+    auto result = session_.progressOutput(deadline, stop);
+
+    framePending_ = result.pending != 0;
+
+    return result;
+  }
+
   TerminalWrite flush(TerminalDeadline deadline, std::stop_token stop) override {
     if (closed_ && !closing_) {
       return {TerminalStatus::FAILED, 0, 0, TerminalError{TerminalErrorKind::CLOSED}};

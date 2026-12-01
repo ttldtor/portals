@@ -585,7 +585,47 @@ DWORD inputCase(HANDLE resultPipe) {
 
   require(output.status == TerminalStatus::PROGRESS && output.completed == 18 && output.pending == 0,
           "actual output completion");
+  require(session.progressOutput(std::chrono::steady_clock::now(), stopped.get_token()).status ==
+            TerminalStatus::PROGRESS,
+          "ready-only empty output completes immediately");
+  require(session.submit("ready-only output\r\n").has_value(), "ready-only public submit");
+
+  const auto readyStopped = session.progressOutput(std::chrono::steady_clock::now(), stopped.get_token());
+
+  require(readyStopped.status == TerminalStatus::STOPPED && !readyStopped.error && readyStopped.pending == 19,
+          "ready-only unissued stop precedes deadline and remains retryable");
+
+  const auto readyExpired = session.progressOutput(std::chrono::steady_clock::now());
+
+  require(readyExpired.status == TerminalStatus::DEADLINE && readyExpired.error &&
+            readyExpired.error->kind == TerminalErrorKind::OUTPUT_TIMEOUT && readyExpired.pending == 19,
+          "ready-only unissued deadline has typed timeout");
+
+  TerminalWrite ready;
+  std::size_t readyCompleted{};
+  const auto readyDeadline = std::chrono::steady_clock::now() + 1s;
+
+  do {
+    ready = session.progressOutput(readyDeadline);
+    readyCompleted += ready.completed;
+
+    if (ready.status == TerminalStatus::PENDING) {
+      require(!ready.error && ready.pending > 0, "ready-only pending retains nonempty output without error");
+      require(!session.submit("replacement"), "ready-only pending prevents second submission");
+      std::this_thread::yield();
+    }
+  } while (ready.status == TerminalStatus::PENDING);
+
+  require(ready.status == TerminalStatus::PROGRESS && readyCompleted == 19 && ready.pending == 0,
+          "ready-only output confirms exact batch once");
+
+  auto movedSession = std::move(session);
+
+  require(session.progressOutput(readyDeadline).status == TerminalStatus::FAILED,
+          "ready-only moved-from session fails");
+  session = std::move(movedSession);
   require(session.close().has_value() && session.close().has_value(), "explicit close idempotence");
+  require(session.progressOutput(readyDeadline).status == TerminalStatus::FAILED, "ready-only closed session fails");
   native.checkRestored();
 
   auto adapter = openNativeApplicationTerminal(native.handles(), {}, 1s, true, NativeScreenMode::MAIN_SCREEN, true);
@@ -596,8 +636,45 @@ DWORD inputCase(HANDLE resultPipe) {
 
   require(capability.motion && capability.release && capability.motionButtonIdentity,
           "Windows native adapter declares its tested motion/button/release contract");
+
+  const auto adapterDeadline = std::chrono::steady_clock::now() + 1s;
+  auto adapterProgress = (*adapter)->progressOutput(adapterDeadline, {});
+
+  require(adapterProgress && adapterProgress->status == TerminalStatus::PROGRESS && adapterProgress->completed == 0 &&
+            adapterProgress->pending == 0 && !adapterProgress->error,
+          "native adapter opts into empty ready-only progress");
+
+  constexpr std::string_view ADAPTER_OUTPUT = "adapter ready output\r\n";
+
+  require((*adapter)->submit(std::string(ADAPTER_OUTPUT)).has_value(), "native adapter submits one ready-only batch");
+
+  std::size_t adapterCompleted{};
+
+  do {
+    adapterProgress = (*adapter)->progressOutput(adapterDeadline, {});
+    require(adapterProgress.has_value(), "native adapter retains ready-only support throughout ordinary output");
+    adapterCompleted += adapterProgress->completed;
+
+    if (adapterProgress->status == TerminalStatus::PENDING) {
+      require(!adapterProgress->error && adapterProgress->pending > 0,
+              "native adapter ready-only pending retains nonempty suffix");
+      std::this_thread::yield();
+    }
+  } while (adapterProgress->status == TerminalStatus::PENDING && std::chrono::steady_clock::now() < adapterDeadline);
+
+  require(adapterProgress->status == TerminalStatus::PROGRESS && adapterCompleted == ADAPTER_OUTPUT.size() &&
+            adapterProgress->pending == 0 && !adapterProgress->error,
+          "native adapter confirms its single ready-only batch exactly once");
+  adapterProgress = (*adapter)->progressOutput(adapterDeadline, {});
+  require(adapterProgress && adapterProgress->status == TerminalStatus::PROGRESS && adapterProgress->completed == 0 &&
+            adapterProgress->pending == 0 && !adapterProgress->error,
+          "native adapter completed batch has no repeated confirmation");
   require((*adapter)->close().has_value() && !(*adapter)->pointerCaptureCapabilities().motion,
           "Windows native close revokes capability");
+  adapterProgress = (*adapter)->progressOutput(adapterDeadline, {});
+  require(adapterProgress && adapterProgress->status == TerminalStatus::FAILED && adapterProgress->error &&
+            adapterProgress->error->kind == TerminalErrorKind::CLOSED,
+          "closed native adapter ready-only progress reports CLOSED");
   native.checkRestored();
 
   try {
@@ -722,6 +799,66 @@ DWORD pressureCase(HANDLE resultPipe, const wchar_t *kind) {
 
 bool isFrameCase(const wchar_t *kind) {
   return wcscmp(kind, L"frame-resume") == 0 || wcscmp(kind, L"frame-cancel") == 0 || wcscmp(kind, L"frame-stop") == 0;
+}
+
+DWORD outputProgressCase(HANDLE resultPipe, const wchar_t *kind) {
+  NativeConsole native;
+  auto opened = TerminalSession::open(native.handles());
+
+  require(opened.has_value(), "ready-only pressure open");
+  require(opened->submit(std::string(PRESSURE_BYTES, 'x')).has_value(), "ready-only pressure submit");
+  report(resultPipe, PRESSURE_READY);
+
+  const auto deadline = std::chrono::steady_clock::now() + RESUMED_OUTPUT_TIMEOUT;
+  auto written = opened->progressOutput(deadline);
+
+  require(written.status == TerminalStatus::PENDING && !written.error && written.completed == 0 &&
+            written.pending == PRESSURE_BYTES,
+          "ready-only paused worker is pending, not complete or uncertain");
+  require(!opened->submit("replacement"), "ready-only worker owns batch and rejects another submit");
+  written = opened->progressOutput(deadline);
+  require(written.status == TerminalStatus::PENDING && !written.error && written.completed == 0 &&
+            written.pending == PRESSURE_BYTES,
+          "ready-only second observation does not resubmit or read unfinished worker result");
+
+  std::size_t completed{};
+
+  if (wcscmp(kind, L"progress-resume") == 0) {
+    do {
+      written = opened->progressOutput(deadline);
+      completed += written.completed;
+
+      if (written.status == TerminalStatus::PENDING) {
+        require(!written.error && written.pending > 0, "ready-only pressure remains retryable while paused");
+        Sleep(1);
+      }
+    } while (written.status == TerminalStatus::PENDING);
+
+    require(written.status == TerminalStatus::PROGRESS && written.pending == 0 && completed == PRESSURE_BYTES,
+            "ready-only resumed worker confirms exact output once");
+  } else if (wcscmp(kind, L"progress-close") != 0) {
+    std::stop_source stopped;
+
+    if (wcscmp(kind, L"progress-stop") == 0) {
+      stopped.request_stop();
+    }
+
+    written = opened->progressOutput(stopped.stop_requested() ? deadline : std::chrono::steady_clock::now(),
+                                     stopped.get_token());
+    require(written.status == (stopped.stop_requested() ? TerminalStatus::STOPPED : TerminalStatus::DEADLINE) &&
+              written.error && written.error->kind == TerminalErrorKind::OUTPUT_UNCERTAIN &&
+              written.pending == PRESSURE_BYTES,
+            "ready-only actual deadline or stop after issue retains uncertain owned worker");
+    require(!opened->submit("must not replay") && opened->progressOutput(deadline).status == TerminalStatus::FAILED,
+            "ready-only uncertain output cannot be replayed");
+  }
+
+  report(resultPipe, WRITER_COMPLETE, 0, BLOCKED, 0, completed);
+  require(opened->close().has_value(), "ready-only close joins worker before restoring owned storage");
+  native.checkRestored();
+  report(resultPipe, PRESSURE_DONE, 0, BLOCKED | RESTORED, 0, completed);
+
+  return 0;
 }
 
 CellBuffer makeFrame(bool recovery, bool alternate = false) {
@@ -1801,6 +1938,10 @@ int wmain(int argc, wchar_t **argv) {
         return rasterProbeCase(result);
       }
 
+      if (wcsncmp(argv[2], L"progress-", 9) == 0) {
+        return outputProgressCase(result, argv[2]);
+      }
+
       return wcscmp(argv[2], L"input") == 0 ? inputCase(result) : pressureCase(result, argv[2]);
     } catch (const std::exception &error) {
       report(result, CHILD_FAILURE, GetLastError(), 0, 0, 0, error.what());
@@ -1810,6 +1951,15 @@ int wmain(int argc, wchar_t **argv) {
   }
 
   try {
+    if (argc == 2 && wcscmp(argv[1], L"--output-progress") == 0) {
+      const bool resumed = hostCase(L"progress-resume");
+      const bool expired = hostCase(L"progress-deadline");
+      const bool stopped = hostCase(L"progress-stop");
+      const bool joined = hostCase(L"progress-close");
+
+      return resumed && expired && stopped && joined ? 0 : 1;
+    }
+
     if (argc == 2 && wcscmp(argv[1], L"--input-only") == 0) {
       return hostCase(L"input") ? 0 : 1;
     }
@@ -1868,11 +2018,15 @@ int wmain(int argc, wchar_t **argv) {
     const bool frameResume = hostCase(L"frame-resume");
     const bool frameCancel = hostCase(L"frame-cancel");
     const bool frameStop = hostCase(L"frame-stop");
+    const bool outputProgress = hostCase(L"progress-resume") && hostCase(L"progress-deadline") &&
+                                hostCase(L"progress-stop") && hostCase(L"progress-close");
 
     std::printf("summary input=%d cancel=%d resume=%d stopped=%d frame_resume=%d frame_cancel=%d frame_stop=%d\n",
                 input, cancel, resume, stopped, frameResume, frameCancel, frameStop);
 
-    return screen && input && cancel && resume && stopped && frameResume && frameCancel && frameStop ? 0 : 1;
+    return screen && input && cancel && resume && stopped && frameResume && frameCancel && frameStop && outputProgress
+             ? 0
+             : 1;
   } catch (const std::exception &error) {
     std::fprintf(stderr, "host failure: %s\n", error.what());
 

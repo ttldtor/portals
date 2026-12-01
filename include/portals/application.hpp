@@ -85,6 +85,13 @@ struct ApplicationRasterOptions {
   SceneLimits scene{};                      ///< Paint snapshot and opaque composition limits.
   std::size_t max_stream_views{64};         ///< Maximum simultaneously registered stream views; positive.
   std::size_t max_stream_metadata_bytes{64 * 1024}; ///< App registry, captures and active-job bookkeeping cap.
+  /** @brief Opt into nonblocking output progress for attached streams when the terminal supports it.
+   * One output batch and one preparation remain bounded. The first supported progress call fixes
+   * that batch's outputSlice deadline; unsupported terminals retain legacy flush behavior.
+   * Native protocol transitions may temporarily fall back to deadline I/O with the same batch deadline.
+   * Input reads retain inputSlice; this option does not interrupt a host read or qualify video FPS.
+   */
+  bool nonblocking_output{};
 };
 
 /** @brief Finite runner and component policies; one owner services all I/O. */
@@ -127,6 +134,17 @@ struct ApplicationStats {
  */
 class ApplicationTerminal : public FrameOutput {
 public:
+  /** @brief Optionally advance output without waiting for I/O completion, a timer or another callback.
+   * @param deadline Absolute deadline for the whole pending batch, not a polling timeout.
+   * @param stop Cooperative cancellation; issued Windows output can become uncertain on stop/expiry.
+   * @return Exact confirmed bytes and retained suffix; PENDING means not ready, not timeout.
+   * nullopt declares unsupported progress and must perform no output I/O; the runner then uses flush.
+   * The default returns nullopt. A supporting adapter retains immutable in-flight storage until
+   * completion or its close/join boundary. Successful progress does not acknowledge physical display.
+   * The runner can report OUTPUT_TIMEOUT when this budget expires; that error does not imply
+   * that no native operation was issued. The adapter must still close/join its pending operation.
+   */
+  virtual std::optional<TerminalWrite> progressOutput(TerminalDeadline deadline, std::stop_token stop);
   /** @return Host motion/release guarantees for this session; default is no pointer capture.
    * This declaration enables no terminal modes. The host must explicitly cancel lost sequences;
    * an unsignalled OS focus loss cannot be detected by the runner. UI-thread only.

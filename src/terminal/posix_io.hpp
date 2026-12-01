@@ -24,6 +24,7 @@ ssize_t writeWithoutSigpipe(int descriptor, const void *bytes, std::size_t count
 TerminalRead readPosix(int descriptor, std::size_t limit, TerminalDeadline deadline, std::stop_token stop,
                        const PosixIo &io);
 TerminalWrite flushPosix(int descriptor, const std::string &bytes, std::size_t &offset, TerminalDeadline deadline,
-                         std::stop_token stop, std::chrono::milliseconds cadence, const PosixIo &io);
+                         std::stop_token stop, std::chrono::milliseconds cadence, const PosixIo &io,
+                         bool readyOnly = false);
 
 } // namespace portals::detail

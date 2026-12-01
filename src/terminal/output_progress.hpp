@@ -35,6 +35,7 @@ inline TerminalWrite flushOutputBatch(FrameOutput &output, std::string &bytes, s
 
   if (result.completed > remaining || result.pending != remaining - result.completed ||
       result.status == TerminalStatus::END_OF_INPUT ||
+      (result.status == TerminalStatus::PENDING && result.pending == 0) ||
       (result.status == TerminalStatus::PROGRESS && result.pending != 0)) {
     return {TerminalStatus::FAILED, 0, 0, TerminalError{TerminalErrorKind::SYSTEM}};
   }

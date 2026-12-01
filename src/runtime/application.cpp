@@ -540,8 +540,10 @@ struct Application::State::Run {
   // exclusively by the synchronous host, while step installs only ready operations.
   struct Output final : FrameOutput {
     State &state;
+    Application &app;
+    std::optional<TerminalDeadline> progressDeadline;
 
-    explicit Output(State &owner) : state(owner) {
+    Output(State &owner, Application &application) : state(owner), app(application) {
     }
 
     std::expected<void, TerminalError> submit(std::string bytes) override {
@@ -549,7 +551,42 @@ struct Application::State::Run {
     }
 
     TerminalWrite flush(TerminalDeadline deadline, std::stop_token stop) override {
-      return state.ready ? state.ready->flushReady(stop) : state.legacy->flush(deadline, stop);
+      if (state.ready) {
+        return state.ready->flushReady(stop);
+      }
+
+      if (state.streamMode && state.options.raster->nonblocking_output) {
+        const auto batchDeadline = progressDeadline.value_or(deadline);
+
+        if (auto progress = state.legacy->progressOutput(batchDeadline, stop)) {
+          progressDeadline = batchDeadline;
+
+          return observeProgress(*progress, batchDeadline);
+        }
+
+        // A protocol transition may temporarily suspend supported frame progress.
+        // Keep its original deadline, but do not change never-supported legacy hosts.
+        if (progressDeadline) {
+          return observeProgress(state.legacy->flush(batchDeadline, stop), batchDeadline);
+        }
+      }
+
+      return state.legacy->flush(deadline, stop);
+    }
+
+    TerminalWrite observeProgress(TerminalWrite result, TerminalDeadline deadline) {
+      if (!result.error && result.pending != 0 &&
+          (result.status == TerminalStatus::PENDING || result.status == TerminalStatus::DEADLINE) &&
+          deadlineAt(app.now()) >= deadline) {
+        result.status = TerminalStatus::FAILED;
+        result.error = TerminalError{TerminalErrorKind::OUTPUT_TIMEOUT};
+      }
+
+      if (result.pending == 0) {
+        progressDeadline.reset();
+      }
+
+      return result;
     }
   } output;
 
@@ -728,11 +765,11 @@ struct Application::State::Run {
   }
 
   Run(Application &application, State &owner)
-      : app(application), state(owner), scene(*owner.scene), output(owner), stats(owner.stats), phase(owner.phase),
-        error(owner.error), viewport(require(owner.ready ? owner.ready->size() : owner.legacy->size())),
-        observedViewport(viewport), decoder(require(InputDecoder::create(inputOptions(state)))),
-        scope(require(app.scheduler().makeScope())), preparingCaptures(owner.preparingStreams),
-        pendingCaptures(owner.pendingStreams),
+      : app(application), state(owner), scene(*owner.scene), output(owner, application), stats(owner.stats),
+        phase(owner.phase), error(owner.error),
+        viewport(require(owner.ready ? owner.ready->size() : owner.legacy->size())), observedViewport(viewport),
+        decoder(require(InputDecoder::create(inputOptions(state)))), scope(require(app.scheduler().makeScope())),
+        preparingCaptures(owner.preparingStreams), pendingCaptures(owner.pendingStreams),
         frameInterval((1000u + state.options.framesPerSecond - 1) / state.options.framesPerSecond) {
     if (state.options.raster) {
       sceneWriter.emplace(output, state.options.raster->writer, state.options.scheduler.diagnostics);
@@ -1573,7 +1610,12 @@ struct Application::State::Run {
 
         if (!writerPending()) {
           acknowledgeStreams();
-          nextFrame = app.now() + frameInterval;
+
+          // Stream preparation already observes the deadline set at submission.
+          // Completing its output must not charge the same interval a second time.
+          if (!state.streamMode) {
+            nextFrame = app.now() + frameInterval;
+          }
         }
       });
     }
@@ -1615,13 +1657,26 @@ struct Application::State::Run {
   }
 
   void waitAfterTransportEnd() {
-    if (!state.streamMode || !finished || writerPending() ||
-        (preparation && preparation->exited.load(std::memory_order_acquire))) {
+    if (!state.streamMode || !finished) {
+      return;
+    }
+
+    const bool outputPending = writerPending();
+
+    if ((outputPending && !output.progressDeadline) ||
+        (!outputPending && preparation && preparation->exited.load(std::memory_order_acquire))) {
       return;
     }
 
     auto timeout = state.options.inputSlice;
     const auto now = app.now();
+
+    if (outputPending && output.progressDeadline) {
+      const auto remaining =
+        std::chrono::duration_cast<std::chrono::milliseconds>(*output.progressDeadline - deadlineAt(now));
+
+      timeout = std::min(timeout, std::max(remaining, std::chrono::milliseconds::zero()));
+    }
 
     if (streamDirty && !preparation && nextFrame > now) {
       timeout =
@@ -1652,6 +1707,10 @@ bool ApplicationScene::requiresPointerMotion() const noexcept {
 
 std::expected<void, TerminalError> ApplicationTerminal::protocol(const InputProtocolEvent &) {
   return {};
+}
+
+std::optional<TerminalWrite> ApplicationTerminal::progressOutput(TerminalDeadline, std::stop_token) {
+  return std::nullopt;
 }
 
 std::expected<void, TerminalError> ApplicationTerminal::pointerMetrics(bool) {

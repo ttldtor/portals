@@ -71,7 +71,8 @@ enum class TerminalErrorKind {
   INPUT_DECODE,     ///< Windows input decoder failed; close and reopen the session.
   OUTPUT_UNCERTAIN, ///< Windows output was cancelled/failed; close before further submission.
   INPUT_LIMIT,      ///< Retained managed startup input exceeds max_input_bytes.
-  INPUT_PROTOCOL    ///< A correlated wire-coordinate transition failed; close restores owned modes.
+  INPUT_PROTOCOL,   ///< A correlated wire-coordinate transition failed; close restores owned modes.
+  OUTPUT_TIMEOUT ///< Overall output budget expired; keep pending storage until close; no native completion is implied.
 };
 
 /** @brief Concrete protocol context failures, independent of native errno values. */
@@ -95,7 +96,8 @@ enum class TerminalStatus {
   DEADLINE,     ///< Absolute deadline reached; inspect error for Windows output uncertainty.
   STOPPED,      ///< Stop requested; inspect error for Windows output uncertainty.
   END_OF_INPUT, ///< Input ended after previously readable bytes were delivered.
-  FAILED        ///< Inspect the accompanying error; no hidden output retry occurs.
+  FAILED,       ///< Inspect the accompanying error; no hidden output retry occurs.
+  PENDING       ///< Ready-only output progress yielded with a nonempty owned suffix and no error.
 };
 
 /** @brief Bounded owning transport result; earlier results are never invalidated. */
@@ -140,7 +142,7 @@ struct TerminalRasterCapabilities {
   TerminalStatus status{TerminalStatus::PROGRESS}; ///< PROGRESS means all requested observations completed.
 };
 
-/** @brief Owning output progress for this flush call, not a rendered-frame commit. */
+/** @brief Owning output progress for this call, not a rendered-frame commit. */
 struct TerminalWrite {
   TerminalStatus status{TerminalStatus::PROGRESS}; ///< Completion reason.
   std::size_t completed{};                         ///< Bytes successfully written in this call only.
@@ -226,6 +228,22 @@ public:
    * @return Bytes completed in this call, remaining owned bytes, completion status and optional error.
    */
   [[nodiscard]] TerminalWrite flush(TerminalDeadline deadline, std::stop_token stop = {});
+  /** @brief Advance pending output once without waiting for I/O, a timer or callbacks.
+   * POSIX attempts at most one nonblocking write. Windows starts at most one owned
+   * worker and observes at most one completion with a zero-time wait. PENDING has
+   * no error and retains a nonempty suffix; only confirmed bytes count as completed.
+   * An expired overall deadline before issuing I/O returns DEADLINE/OUTPUT_TIMEOUT.
+   * With no outstanding write, stop or timeout preserves retryability with a new deadline.
+   * Windows deadline/stop after issuing I/O
+   * returns OUTPUT_UNCERTAIN and retains the worker and immutable bytes until close.
+   * Stop and deadline are checked before observing worker completion, as in flush().
+   * OS calls and worker creation have no hard wall-clock bound; close may wait to join.
+   * Completion confirms transport only, not terminal interpretation or rendering.
+   * @param overallBatchDeadline Absolute deadline for the entire currently owned batch.
+   * @param stop Cooperative cancellation, checked before the overall deadline.
+   * @return Confirmed prefix, owned suffix, status and optional error; empty output completes immediately.
+   */
+  [[nodiscard]] TerminalWrite progressOutput(TerminalDeadline overallBatchDeadline, std::stop_token stop = {});
   /** @brief Number of pending owned bytes; zero for a closed/moved-from session.
    * @return Bytes whose successful transmission has not been confirmed; uncertain bytes must not be replayed.
    */
@@ -244,6 +262,7 @@ public:
 
 private:
   friend class detail::NativeTerminal;
+  TerminalWrite flushImpl(TerminalDeadline deadline, std::stop_token stop, bool readyOnly);
   /** @brief Snapshot Windows cursor visibility for the native application; POSIX saves it through VT.
    * @return Success or original snapshot error; the ordinary raw-session close contract remains unchanged.
    */

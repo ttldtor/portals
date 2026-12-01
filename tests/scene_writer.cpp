@@ -192,11 +192,13 @@ public:
       return {TerminalStatus::PROGRESS, count + 1, bytes.size(), {}};
     }
 
-    return {bytes.empty() ? TerminalStatus::PROGRESS : TerminalStatus::DEADLINE, count, bytes.size(), {}};
+    return {bytes.empty() ? completed_status : pending_status, count, bytes.size(), {}};
   }
 
   MixedOracle oracle;
   std::size_t limit{std::numeric_limits<std::size_t>::max()};
+  TerminalStatus pending_status{TerminalStatus::DEADLINE};
+  TerminalStatus completed_status{TerminalStatus::PROGRESS};
   int submissions{};
   bool reject{};
   bool uncertain{};
@@ -558,7 +560,7 @@ void allKnownPrefixes() {
 void unknownProgressAndCaps() {
   Fixture fixture;
 
-  for (int failure = 0; failure < 4; ++failure) {
+  for (int failure = 0; failure < 5; ++failure) {
     Output output;
     SceneFrameWriter writer(output, fixture.options());
 
@@ -567,6 +569,10 @@ void unknownProgressAndCaps() {
     output.lie = failure == 1;
     output.reject = failure == 2;
     output.throws = failure == 3;
+
+    if (failure == 4) {
+      output.completed_status = TerminalStatus::PENDING;
+    }
 
     try {
       const auto result = writer.flush(TerminalDeadline::max());

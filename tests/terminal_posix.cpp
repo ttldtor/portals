@@ -1664,6 +1664,73 @@ void interruptedIo() {
         "extreme absolute deadline has no arithmetic overflow");
 }
 
+void readyOutputProgress() {
+  script = {};
+
+  const std::string bytes = "abcdef";
+  detail::PosixIo io{scriptedPoll, scriptedRead, scriptedWrite, scriptedNow};
+  std::size_t offset{};
+  const auto deadline = TerminalDeadline{} + 1s;
+  auto result = detail::flushPosix(-1, bytes, offset, deadline, {}, 20ms, io, true);
+
+  check(result.status == TerminalStatus::PENDING && result.completed == 2 && result.pending == 4 && !result.error &&
+          offset == 2 && script.writes == 1 && script.polls == 0,
+        "ready-only output confirms one prefix without polling or writing its suffix");
+  result = detail::flushPosix(-1, bytes, offset, deadline, {}, 20ms, io, true);
+  check(result.status == TerminalStatus::PENDING && result.completed == 0 && result.pending == 4 && !result.error &&
+          script.writes == 2 && script.polls == 0,
+        "ready-only EINTR yields once without retry or poll");
+  result = detail::flushPosix(-1, bytes, offset, deadline, {}, 20ms, io, true);
+  check(result.status == TerminalStatus::PENDING && result.completed == 0 && result.pending == 4 && !result.error &&
+          script.writes == 3 && script.polls == 0,
+        "ready-only EAGAIN preserves suffix without poll");
+
+  std::stop_source stopped;
+
+  stopped.request_stop();
+  result = detail::flushPosix(-1, bytes, offset, TerminalDeadline{}, stopped.get_token(), 20ms, io, true);
+  check(result.status == TerminalStatus::STOPPED && !result.error && result.pending == 4 && script.writes == 3,
+        "ready-only pre-stop precedes deadline and issues no output");
+  result = detail::flushPosix(-1, bytes, offset, TerminalDeadline{}, {}, 20ms, io, true);
+  check(result.status == TerminalStatus::DEADLINE && result.error &&
+          result.error->kind == TerminalErrorKind::OUTPUT_TIMEOUT && result.pending == 4 && script.writes == 3,
+        "ready-only actual overall deadline is typed and preserves suffix");
+  io.write = successWrite;
+  result = detail::flushPosix(-1, bytes, offset, deadline, {}, 20ms, io, true);
+  check(result.status == TerminalStatus::PROGRESS && result.completed == 4 && result.pending == 0 &&
+          script.written == bytes && script.polls == 0,
+        "ready-only resumed suffix completes exactly once");
+
+  Pty pty;
+  auto opened = TerminalSession::open(pty.handles());
+
+  check(opened.has_value(), "ready-only public session opens");
+
+  if (!opened) {
+    return;
+  }
+
+  auto session = std::move(*opened);
+
+  check(opened->progressOutput(Clock::now() + 1s).status == TerminalStatus::FAILED,
+        "ready-only moved-from session fails");
+  check(session.progressOutput(Clock::now(), stopped.get_token()).status == TerminalStatus::PROGRESS,
+        "ready-only empty batch completes without stop or deadline");
+  check(session.submit(bytes).has_value(), "ready-only public submit");
+  result = session.progressOutput(Clock::now(), stopped.get_token());
+  check(result.status == TerminalStatus::STOPPED && !result.error && result.pending == bytes.size(),
+        "ready-only public pre-stop retains owned batch");
+  check(!session.submit("replacement"), "ready-only pending batch rejects replacement");
+  result = session.progressOutput(Clock::now() + 1s);
+  check(result.status == TerminalStatus::PROGRESS && result.completed == bytes.size() && result.pending == 0 &&
+          drainOutput(pty) == bytes,
+        "ready-only public output completes owned batch");
+  check(session.close().has_value(), "ready-only public close");
+  result = session.progressOutput(Clock::now() + 1s);
+  check(result.status == TerminalStatus::FAILED && result.error && result.error->kind == TerminalErrorKind::CLOSED,
+        "ready-only closed session fails explicitly");
+}
+
 void terminalEof() {
   Pty pty;
   auto session = TerminalSession::open(pty.handles());
@@ -2148,6 +2215,7 @@ int run() {
   managedMouseFailures();
   managedRasterGeometry();
   interruptedIo();
+  readyOutputProgress();
   terminalEof();
   pipes();
   std::cout << "Terminal POSIX failures: " << failures << '\n';

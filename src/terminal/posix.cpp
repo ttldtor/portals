@@ -283,12 +283,20 @@ std::expected<void, TerminalError> TerminalSession::submit(std::string bytes) {
 }
 
 TerminalWrite TerminalSession::flush(TerminalDeadline deadline, std::stop_token stop) {
+  return flushImpl(deadline, stop, false);
+}
+
+TerminalWrite TerminalSession::progressOutput(TerminalDeadline overallBatchDeadline, std::stop_token stop) {
+  return flushImpl(overallBatchDeadline, stop, true);
+}
+
+TerminalWrite TerminalSession::flushImpl(TerminalDeadline deadline, std::stop_token stop, bool readyOnly) {
   if (!impl_) {
     return {TerminalStatus::FAILED, 0, 0, closedError()};
   }
 
   auto result = detail::flushPosix(impl_->output.descriptor, impl_->pending, impl_->offset, deadline, stop,
-                                   impl_->options.wait_cadence, detail::nativePosixIo());
+                                   impl_->options.wait_cadence, detail::nativePosixIo(), readyOnly);
 
   if (result.pending == 0) {
     impl_->pending.clear();

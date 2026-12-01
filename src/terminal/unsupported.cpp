@@ -41,6 +41,10 @@ TerminalWrite TerminalSession::flush(TerminalDeadline, std::stop_token) {
   return {TerminalStatus::FAILED, 0, 0, unsupported()};
 }
 
+TerminalWrite TerminalSession::progressOutput(TerminalDeadline, std::stop_token) {
+  return {TerminalStatus::FAILED, 0, 0, unsupported()};
+}
+
 std::size_t TerminalSession::pendingBytes() const noexcept {
   return 0;
 }

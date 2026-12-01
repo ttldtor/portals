@@ -674,6 +674,14 @@ std::expected<void, TerminalError> TerminalSession::submit(std::string bytes) {
 }
 
 TerminalWrite TerminalSession::flush(TerminalDeadline deadline, std::stop_token stop) {
+  return flushImpl(deadline, stop, false);
+}
+
+TerminalWrite TerminalSession::progressOutput(TerminalDeadline overallBatchDeadline, std::stop_token stop) {
+  return flushImpl(overallBatchDeadline, stop, true);
+}
+
+TerminalWrite TerminalSession::flushImpl(TerminalDeadline deadline, std::stop_token stop, bool readyOnly) {
   TerminalWrite result;
   const auto fail = [&result](TerminalError error) {
     result.status = TerminalStatus::FAILED;
@@ -709,6 +717,10 @@ TerminalWrite TerminalSession::flush(TerminalDeadline deadline, std::stop_token 
 
       result.status = stopped ? TerminalStatus::STOPPED : TerminalStatus::DEADLINE;
 
+      if (readyOnly && !stopped && !state.writer) {
+        result.error = contractError(TerminalErrorKind::OUTPUT_TIMEOUT);
+      }
+
       return result;
     }
 
@@ -721,9 +733,16 @@ TerminalWrite TerminalSession::flush(TerminalDeadline deadline, std::stop_token 
       }
     }
 
-    const DWORD waited = WaitForSingleObject(state.writer, waitTime(deadline, state.options.wait_cadence));
+    const DWORD waited =
+      WaitForSingleObject(state.writer, readyOnly ? 0 : waitTime(deadline, state.options.wait_cadence));
 
     if (waited == WAIT_TIMEOUT) {
+      if (readyOnly) {
+        result.status = TerminalStatus::PENDING;
+
+        return result;
+      }
+
       continue;
     }
 
@@ -747,6 +766,12 @@ TerminalWrite TerminalSession::flush(TerminalDeadline deadline, std::stop_token 
     state.output_offset += state.written;
     result.completed += state.written;
     result.pending = pendingBytes();
+
+    if (readyOnly && result.pending != 0) {
+      result.status = TerminalStatus::PENDING;
+
+      return result;
+    }
   }
 
   state.output_bytes.clear();

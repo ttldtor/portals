@@ -8,6 +8,7 @@
 #include <condition_variable>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <iostream>
 #include <source_location>
 #include <stdexcept>
@@ -155,6 +156,8 @@ public:
   OutputFailure failure{OutputFailure::NONE};
   std::uint64_t time{};
   std::uint64_t tick{40};
+  std::uint64_t flush_tick{};
+  std::vector<std::uint64_t> submissions;
   std::string pending, output;
   std::size_t chunk{SIZE_MAX};
   bool eof{}, closed{};
@@ -195,6 +198,7 @@ public:
       return std::unexpected(TerminalError{TerminalErrorKind::SYSTEM});
     }
     check(pending.empty(), "writer replaced an accepted suffix");
+    submissions.push_back(time);
     pending = std::move(bytes);
 
     return {};
@@ -209,6 +213,8 @@ public:
               failure == OutputFailure::FLUSH_ERROR ? std::optional{TerminalError{TerminalErrorKind::SYSTEM}}
                                                     : std::nullopt};
     }
+    time += flush_tick;
+
     const auto count = std::min(chunk, pending.size());
 
     output.append(pending, 0, count);
@@ -235,7 +241,7 @@ struct Fixture {
   std::vector<FramePresentationOutcome> outcomes;
 
   explicit Fixture(std::size_t views = 4, std::size_t metadataBytes = 64 * 1024, bool providedExecutor = true,
-                   bool realClock = false) {
+                   bool realClock = false, bool nonblockingOutput = false) {
     ApplicationOptions options;
     ApplicationRasterOptions raster;
 
@@ -246,6 +252,7 @@ struct Fixture {
     raster.writer.output_capacity_bytes = options.terminal.max_output_bytes;
     raster.max_stream_views = views;
     raster.max_stream_metadata_bytes = metadataBytes;
+    raster.nonblocking_output = nonblockingOutput;
     options.raster = raster;
     options.framesPerSecond = 25;
     options.backgroundExecutor = providedExecutor ? &executor : nullptr;
@@ -296,6 +303,176 @@ struct Fixture {
     }
   }
 };
+
+class ProgressTerminal final : public ApplicationTerminal {
+public:
+  explicit ProgressTerminal(Fixture &fixture) : fixture_(fixture) {
+  }
+
+  std::function<void()> onRead;
+  std::vector<std::pair<std::size_t, TerminalDeadline>> deadlines;
+  std::vector<TerminalDeadline> fallbackDeadlines;
+  bool supported{true}, fallbackOnce{}, neverComplete{};
+  std::size_t batch{}, calls{}, fallbackCalls{};
+
+  TerminalRead read(TerminalDeadline, std::stop_token stop) override {
+    check(fixture_.terminal.time < 10000, "progress fixture failed to finish its bounded replay");
+
+    if (fixture_.executor.job) {
+      fixture_.executor.finish();
+    }
+
+    if (onRead) {
+      onRead();
+    }
+
+    if (!fixture_.outcomes.empty()) {
+      fixture_.terminal.eof = true;
+    }
+
+    return fixture_.terminal.poll(stop);
+  }
+
+  std::expected<CellSize, TerminalError> size() const override {
+    return fixture_.terminal.size();
+  }
+
+  std::expected<void, TerminalError> submit(std::string bytes) override {
+    ++batch;
+    readyAt_ = fixture_.terminal.time + 7;
+
+    return fixture_.terminal.submit(std::move(bytes));
+  }
+
+  std::optional<TerminalWrite> progressOutput(TerminalDeadline deadline, std::stop_token stop) override {
+    ++calls;
+
+    if (!supported) {
+      return std::nullopt;
+    }
+
+    deadlines.emplace_back(batch, deadline);
+
+    if (fallbackOnce && calls == 2) {
+      return std::nullopt;
+    }
+
+    if (neverComplete || fixture_.terminal.time < readyAt_) {
+      return TerminalWrite{TerminalStatus::PENDING, 0, fixture_.terminal.pending.size(), {}};
+    }
+
+    return fixture_.terminal.flushReady(stop);
+  }
+
+  TerminalWrite flush(TerminalDeadline deadline, std::stop_token stop) override {
+    ++fallbackCalls;
+    fallbackDeadlines.push_back(deadline);
+
+    const auto previousChunk = fixture_.terminal.chunk;
+
+    fixture_.terminal.chunk = 1;
+
+    auto result = fixture_.terminal.flushReady(stop);
+
+    fixture_.terminal.chunk = previousChunk;
+
+    return result;
+  }
+
+  std::expected<void, TerminalError> close() noexcept override {
+    return fixture_.terminal.close();
+  }
+
+private:
+  Fixture &fixture_;
+  std::uint64_t readyAt_{};
+};
+
+void progressiveOutputDeadlineAndFallback() {
+  Fixture f(4, 64 * 1024, true, false, true);
+  auto stream = take(f.resources.makeFrameStream());
+  auto view = f.attach(stream.consumer);
+  ProgressTerminal terminal(f);
+  bool second{};
+
+  terminal.fallbackOnce = true;
+  f.terminal.tick = 1;
+  terminal.onRead = [&] {
+    if (!second && f.snapshot(view).committed_sequence == 1) {
+      second = true;
+      take(stream.producer.publish(f.image(2)));
+      take(stream.producer.finish());
+    }
+  };
+
+  take(stream.producer.publish(f.image(1)));
+  take(f.app->run(f.scene, terminal));
+  check(f.terminal.closed && second && f.outcomes.size() == 1 &&
+          f.outcomes.front().status == FramePresentationStatus::DRAINED,
+        "supported progress failed to drain both owning frames");
+  check(terminal.batch == 2 && terminal.fallbackCalls == 1 && terminal.calls > 3,
+        "progress fallback duplicated output or did not retain pending work");
+
+  const auto first = terminal.deadlines.front().second;
+  std::optional<TerminalDeadline> secondDeadline;
+
+  for (const auto &[batch, deadline] : terminal.deadlines) {
+    if (batch == 1) {
+      check(deadline == first, "partial progress renewed the first batch deadline");
+    } else {
+      if (!secondDeadline) {
+        secondDeadline = deadline;
+      }
+
+      check(deadline == *secondDeadline, "partial progress renewed the second batch deadline");
+    }
+  }
+
+  check(terminal.fallbackDeadlines.front() == first && secondDeadline && *secondDeadline > first,
+        "protocol fallback lost its deadline or the next batch reused it");
+}
+
+void unsupportedOutputKeepsLegacyDeadlines() {
+  Fixture f(4, 64 * 1024, true, false, true);
+  auto stream = take(f.resources.makeFrameStream());
+
+  f.attach(stream.consumer);
+
+  ProgressTerminal terminal(f);
+
+  terminal.supported = false;
+  f.terminal.tick = 1;
+  take(stream.producer.publish(f.image()));
+  take(stream.producer.finish());
+  take(f.app->run(f.scene, terminal));
+  check(terminal.deadlines.empty() && terminal.fallbackCalls == terminal.calls && terminal.calls > 1,
+        "unsupported progress performed output or skipped its single legacy fallback");
+  check(terminal.fallbackDeadlines.back() > terminal.fallbackDeadlines.front(),
+        "never-supported host acquired a fixed progress deadline");
+}
+
+void progressiveOutputCannotRenewExpiredBudget() {
+  Fixture f(4, 64 * 1024, true, false, true);
+  auto stream = take(f.resources.makeFrameStream());
+
+  f.attach(stream.consumer);
+
+  ProgressTerminal terminal(f);
+
+  terminal.neverComplete = true;
+  f.terminal.tick = 100;
+  take(stream.producer.publish(f.image()));
+  take(stream.producer.finish());
+
+  const auto result = f.app->run(f.scene, terminal);
+
+  check(!result && result.error().phase == ApplicationPhase::FLUSH &&
+          std::get<TerminalError>(result.error().cause).kind == TerminalErrorKind::OUTPUT_TIMEOUT,
+        "a pending custom adapter silently renewed the whole-batch output budget");
+  check(f.terminal.closed && f.outcomes.size() == 1 && f.outcomes.front().status == FramePresentationStatus::FAILED &&
+          terminal.calls < 30,
+        "expired progressive output acknowledged a frame or failed to stop bounded replay");
+}
 
 void boundedImageFit() {
   const auto fit = [](CanvasPixelSize source, bool allowUpscale, bool center, CanvasPixelRect expected) {
@@ -563,6 +740,55 @@ void pendingBThenReadyC() {
   check(f.snapshot(view).committed_sequence == 2 && f.outcomes.size() == 1, "C did not commit against completed B");
 }
 
+void streamDeadlineUsesSubmission() {
+  Fixture f;
+  auto stream = take(f.resources.makeFrameStream());
+  auto view = f.attach(stream.consumer);
+
+  f.terminal.tick = 0;
+  f.terminal.flush_tick = 20;
+  f.terminal.time = 100;
+  take(stream.producer.publish(f.image(1)));
+  f.start();
+  f.step();
+  f.executor.finish();
+  f.step();
+  check(f.snapshot(view).committed_sequence == 1 && f.terminal.time == 120,
+        "first frame did not commit after its simulated output delay");
+  take(stream.producer.publish(f.image(2)));
+  f.terminal.time = 139;
+  f.step();
+  check(!f.executor.job, "stream preparation bypassed its submission-based FPS deadline");
+  f.terminal.time = 140;
+  f.step();
+  check(bool(f.executor.job), "completed output added another frame interval before stream preparation");
+  f.executor.finish();
+  f.step();
+  check(f.snapshot(view).committed_sequence == 2, "second frame did not retain its own commit identity");
+
+  f.terminal.time = 500;
+  take(stream.producer.publish(f.image(3)));
+  f.step();
+  f.executor.finish();
+  f.step();
+  take(stream.producer.publish(f.image(4)));
+  f.terminal.time = 539;
+  f.step();
+  check(!f.executor.job, "late stream output caught up against an old deadline");
+  f.terminal.time = 540;
+  f.step();
+  check(bool(f.executor.job), "late stream output added completion time to its next deadline");
+  f.executor.finish();
+  take(stream.producer.finish());
+  f.step();
+  f.step();
+  check(f.terminal.submissions == std::vector<std::uint64_t>{100, 140, 500, 540},
+        "stream submissions lost their FPS cap or acquired an output-completion cooldown");
+  check(f.snapshot(view).committed_sequence == 4 && f.outcomes.size() == 1 &&
+          f.outcomes.front().status == FramePresentationStatus::DRAINED,
+        "submission-based stream deadline broke final EOF drain");
+}
+
 void sharedImageOcclusion() {
   Fixture f;
   auto first = take(f.resources.makeFrameStream());
@@ -818,6 +1044,94 @@ void transportEofWaitsForSourceWithoutSpinning() {
   check(stats.iterations < 200 && f.outcomes.size() == 1 && f.outcomes[0].status == FramePresentationStatus::DRAINED &&
           f.terminal.closed,
         "transport EOF either cut off source drain or busy-spun awaiting source EOF");
+}
+
+void transportEofWaitsForProgressWithoutSpinning() {
+  Fixture f(4, 64 * 1024, false, true, true);
+  auto stream = take(f.resources.makeFrameStream());
+
+  f.attach(stream.consumer);
+
+  struct Gate {
+    std::mutex mutex;
+    std::condition_variable condition;
+    bool submitted{}, released{};
+  } gate;
+
+  class EofProgressTerminal final : public ApplicationTerminal {
+  public:
+    Terminal &target;
+    Gate &gate;
+
+    EofProgressTerminal(Terminal &capture, Gate &progress) : target(capture), gate(progress) {
+    }
+
+    TerminalRead read(TerminalDeadline, std::stop_token) override {
+      TerminalRead result;
+
+      result.status = TerminalStatus::END_OF_INPUT;
+
+      return result;
+    }
+
+    std::expected<CellSize, TerminalError> size() const override {
+      return target.size();
+    }
+
+    std::expected<void, TerminalError> submit(std::string bytes) override {
+      auto result = target.submit(std::move(bytes));
+      std::lock_guard lock(gate.mutex);
+
+      gate.submitted = true;
+      gate.condition.notify_all();
+
+      return result;
+    }
+
+    std::optional<TerminalWrite> progressOutput(TerminalDeadline, std::stop_token stop) override {
+      std::lock_guard lock(gate.mutex);
+
+      if (!gate.released) {
+        return TerminalWrite{TerminalStatus::PENDING, 0, target.pending.size(), {}};
+      }
+
+      return target.flushReady(stop);
+    }
+
+    TerminalWrite flush(TerminalDeadline, std::stop_token) override {
+      check(false, "supported progress unexpectedly called blocking fallback");
+
+      return {};
+    }
+
+    std::expected<void, TerminalError> close() noexcept override {
+      return target.close();
+    }
+  } terminal(f.terminal, gate);
+
+  take(stream.producer.publish(f.image()));
+  take(stream.producer.finish());
+
+  std::jthread drain([&] {
+    std::unique_lock lock(gate.mutex);
+
+    if (!gate.condition.wait_for(lock, std::chrono::seconds(1), [&] {
+          return gate.submitted;
+        })) {
+      return;
+    }
+
+    lock.unlock();
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    lock.lock();
+    gate.released = true;
+  });
+  const auto stats = take(f.app->run(f.scene, terminal));
+
+  drain.join();
+  check(stats.iterations < 200 && f.outcomes.size() == 1 &&
+          f.outcomes.front().status == FramePresentationStatus::DRAINED && f.terminal.closed,
+        "transport EOF busy-spun while an owning output operation was pending");
 }
 
 void resizeDiscardsReadyPreparation() {
@@ -1107,6 +1421,10 @@ int main(int argc, char **argv) {
   sourceFailureAndCancellation();
   completedJobRetainedAndStructuralInvalidation();
   pendingBThenReadyC();
+  streamDeadlineUsesSubmission();
+  progressiveOutputDeadlineAndFallback();
+  unsupportedOutputKeepsLegacyDeadlines();
+  progressiveOutputCannotRenewExpiredBudget();
   sharedImageOcclusion();
   runningCancellationKeepsAdmission();
   preparationFailurePreservesPhase();
@@ -1116,6 +1434,7 @@ int main(int argc, char **argv) {
   hostMetadataAdmission();
   rejectedHostedStartRetiresAdmission();
   transportEofWaitsForSourceWithoutSpinning();
+  transportEofWaitsForProgressWithoutSpinning();
   resizeDiscardsReadyPreparation();
   hiddenEofDoesNotClaimDrain();
   fullyOccludedSourceWaitsForStructuralChange();
