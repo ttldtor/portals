@@ -4,13 +4,71 @@
 
 #include <array>
 #include <cstdlib>
+#include <exception>
 #include <iostream>
 #include <new>
 #include <string>
 #include <type_traits>
 #include <utility>
 
+#ifdef _WIN32
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  include <windows.h>
+#else
+#  include <unistd.h>
+#endif
+
 namespace {
+const char *diagnostic_phase = "startup";
+const char *diagnostic_scenario = "none";
+std::size_t diagnostic_budget{};
+
+void writeDiagnostic(const char *text, std::size_t length) noexcept {
+#ifdef _WIN32
+  DWORD written{};
+  WriteFile(GetStdHandle(STD_ERROR_HANDLE), text, static_cast<DWORD>(length), &written, nullptr);
+#else
+  const auto written = ::write(STDERR_FILENO, text, length);
+  (void)written;
+#endif
+}
+
+void writeDiagnostic(const char *text) noexcept {
+  std::size_t length{};
+
+  while (text[length] != '\0') {
+    ++length;
+  }
+
+  writeDiagnostic(text, length);
+}
+
+[[noreturn]] void terminateDiagnostic() noexcept {
+  writeDiagnostic("Shadow texture: terminate; phase=");
+  writeDiagnostic(diagnostic_phase);
+  writeDiagnostic("; scenario=");
+  writeDiagnostic(diagnostic_scenario);
+  writeDiagnostic("; budget=");
+
+  char digits[3 * sizeof(std::size_t)]{};
+  std::size_t position = sizeof(digits);
+  auto value = diagnostic_budget;
+
+  do {
+    digits[--position] = static_cast<char>('0' + value % 10);
+    value /= 10;
+  } while (value != 0);
+
+  writeDiagnostic(digits + position, sizeof(digits) - position);
+  writeDiagnostic("\n");
+  std::_Exit(EXIT_FAILURE);
+}
+
 bool fail_next_allocation{};
 std::ptrdiff_t allocation_budget{-1};
 bool count_allocations{};
@@ -142,6 +200,8 @@ void allocationFailures() {
 // Every allocation point is failed persistently, including Debug iterator bookkeeping.
 template <class Factory> void sweepAllocationBudget(Factory factory, const char *message) {
   allocation_count = 0;
+  diagnostic_phase = "allocation baseline";
+  diagnostic_scenario = message;
   count_allocations = true;
   auto baseline = factory();
   count_allocations = false;
@@ -149,6 +209,8 @@ template <class Factory> void sweepAllocationBudget(Factory factory, const char 
   const auto count = allocation_count;
 
   for (std::size_t budget = 0; budget < count; ++budget) {
+    diagnostic_phase = "allocation sweep";
+    diagnostic_budget = budget;
     allocation_budget = static_cast<std::ptrdiff_t>(budget);
 
     try {
@@ -240,10 +302,17 @@ void builtinFallbackAndPolicy() {
 } // namespace
 
 int main() {
+  std::set_terminate(terminateDiagnostic);
+  diagnostic_phase = "ownership and mask";
   customOwnershipAndMask();
+  diagnostic_phase = "validation and limits";
   validationAndLimits();
+  diagnostic_phase = "first allocation failure";
   allocationFailures();
+  diagnostic_phase = "all allocation sites";
   allAllocationSites();
+  diagnostic_phase = "builtin fallback and policy";
+  diagnostic_scenario = "none";
   builtinFallbackAndPolicy();
 
   return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;

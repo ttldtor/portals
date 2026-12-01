@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: BSL-1.0
 #include <portals/shadow_texture.hpp>
 
+#include <initializer_list>
 #include <limits>
 #include <new>
 #include <stdexcept>
@@ -225,24 +226,50 @@ std::expected<void, ShadowTextureError> validateFallback(const TileData &logical
   return {};
 }
 
-std::vector<std::string> builtinRows(ShadowTexturePattern pattern, bool ascii) {
+void fillRows(std::vector<std::string> &output, std::initializer_list<std::string_view> rows) {
+  output.reserve(rows.size());
+
+  for (const auto row : rows) {
+    output.emplace_back(row);
+  }
+}
+
+// Fill caller-owned storage: older MSVC may move conditional vector prvalues
+// through a noexcept constructor that allocates Debug iterator bookkeeping.
+void fillBuiltinRows(std::vector<std::string> &output, ShadowTexturePattern pattern, bool ascii) {
+  using Rows = std::initializer_list<std::string_view>;
+
   switch (pattern) {
   case ShadowTexturePattern::LIGHT:
-    return ascii ? std::vector<std::string>{". ", " ."} : std::vector<std::string>{"░ ", " ░"};
+    fillRows(output, ascii ? Rows{". ", " ."} : Rows{"░ ", " ░"});
+
+    return;
   case ShadowTexturePattern::MEDIUM:
-    return ascii ? std::vector<std::string>{"::", ": "} : std::vector<std::string>{"▒▒", "▒ "};
+    fillRows(output, ascii ? Rows{"::", ": "} : Rows{"▒▒", "▒ "});
+
+    return;
   case ShadowTexturePattern::DENSE:
-    return ascii ? std::vector<std::string>{"#"} : std::vector<std::string>{"▓"};
+    fillRows(output, ascii ? Rows{"#"} : Rows{"▓"});
+
+    return;
   case ShadowTexturePattern::DOTS:
-    return ascii ? std::vector<std::string>{". ", "  "} : std::vector<std::string>{"· ", "  "};
+    fillRows(output, ascii ? Rows{". ", "  "} : Rows{"· ", "  "});
+
+    return;
   case ShadowTexturePattern::CHECKERBOARD:
-    return ascii ? std::vector<std::string>{"# ", " #"} : std::vector<std::string>{"▒ ", " ▒"};
+    fillRows(output, ascii ? Rows{"# ", " #"} : Rows{"▒ ", " ▒"});
+
+    return;
   case ShadowTexturePattern::SLASH:
-    return ascii ? std::vector<std::string>{"/"} : std::vector<std::string>{"╱"};
+    fillRows(output, ascii ? Rows{"/"} : Rows{"╱"});
+
+    return;
   case ShadowTexturePattern::BACKSLASH:
-    return ascii ? std::vector<std::string>{"\\"} : std::vector<std::string>{"╲"};
+    fillRows(output, ascii ? Rows{"\\"} : Rows{"╲"});
+
+    return;
   default:
-    return std::vector<std::string>(0);
+    return;
   }
 }
 
@@ -407,14 +434,24 @@ ShadowTexture::prepare(WidthPolicy policy, GlyphSelection selection, TextLimits 
 
   try {
     const bool ascii = selection.profile == GlyphProfile::ASCII;
-    const auto unicodeBuiltins = rows_ ? std::vector<std::string>(0) : builtinRows(pattern_, ascii);
+    std::vector<std::string> unicodeBuiltins(0);
+
+    if (!rows_) {
+      fillBuiltinRows(unicodeBuiltins, pattern_, ascii);
+    }
+
     const auto selected =
       rows_ ? (ascii ? std::span<const std::string>{rows_->ascii} : std::span<const std::string>{rows_->unicode})
             : std::span<const std::string>{unicodeBuiltins};
     auto tile = compileRows(selected, policy, limits, ascii);
 
     if (!tile && !ascii && tile.error() == ShadowTextureError::INVALID_GLYPH) {
-      const auto asciiBuiltins = rows_ ? std::vector<std::string>(0) : builtinRows(pattern_, true);
+      std::vector<std::string> asciiBuiltins(0);
+
+      if (!rows_) {
+        fillBuiltinRows(asciiBuiltins, pattern_, true);
+      }
+
       const auto fallback =
         rows_ ? std::span<const std::string>{rows_->ascii} : std::span<const std::string>{asciiBuiltins};
       tile = compileRows(fallback, policy, limits, true);
