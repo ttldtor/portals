@@ -22,7 +22,7 @@ rasterSetup(portals::CellSize viewport, portals::CanvasPixelSize units) {
   using namespace portals;
   constexpr std::size_t WORK_PER_PIXEL = 256;
   constexpr std::size_t WORK_PER_ROW = 2048;
-  constexpr std::size_t FIXED_RESERVE = RasterPreparationLimits{}.max_work;
+  const std::size_t FIXED_RESERVE = RasterPreparationLimits{}.max_work;
 
   if (viewport.width <= 0 || viewport.height <= 0 || units.width <= 0 || units.height <= 0) {
     return std::unexpected(SceneWriterError{SceneWriterErrorKind::INVALID_ARGUMENT});

@@ -13,6 +13,7 @@
 #include <portals/ui_layout.hpp>
 #include <portals/ui_log_view.hpp>
 #include <portals/ui_menu.hpp>
+#include <portals/ui_mixed_document.hpp>
 #include <portals/ui_model.hpp>
 #include <portals/ui_modifiers.hpp>
 #include <portals/ui_mount.hpp>

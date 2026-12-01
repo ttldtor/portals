@@ -13,6 +13,8 @@
 #include <stop_token>
 
 namespace portals {
+class SourceBudget;
+
 /** @brief Immutable terminal-specific raster qualification, supplied by a trusted renderer. */
 struct RasterWriterProfile {
   std::uint64_t identity{};            ///< Nonzero immutable profile identity, matching SceneStamp::profile.
@@ -69,6 +71,7 @@ struct RasterPreparationLimits {
   std::size_t max_work{64 * 1024 * 1024};          ///< Per-batch byte visits/copies, texel samples and emitted bytes.
   std::size_t max_allocations{128};                ///< Concurrent encoded/scratch records across the domain.
   std::size_t max_metadata_bytes{4 * 1024 * 1024}; ///< Retained domain/batch/envelope/allocation record bytes.
+  std::shared_ptr<SourceBudget> budget{}; ///< Optional root; reserves the complete encoded/scratch/metadata quota.
 };
 
 namespace detail {
@@ -119,6 +122,13 @@ public:
    * @return Owning ledger snapshot, or zeros for an invalid handle.
    */
   [[nodiscard]] RasterPreparationUsage usage() const noexcept;
+
+  /** @brief Observe the optional shared admission root without allocating.
+   * @return Root retaining the complete preparation quota until the last domain or payload alias retires.
+   * This conservative reservation covers preparation storage only; writer/terminal transport buffers have
+   * their own output-capacity limits and are not included in this quota.
+   */
+  [[nodiscard]] std::shared_ptr<SourceBudget> budget() const noexcept;
 
 private:
   friend class RasterPreparation;

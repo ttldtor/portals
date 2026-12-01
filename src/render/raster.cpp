@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: BSL-1.0
 #include <portals/frame_stream.hpp>
 #include <portals/raster.hpp>
+#include <portals/source_budget.hpp>
 
 #include <atomic>
 #include <cstring>
@@ -13,10 +14,12 @@
 namespace portals {
 namespace detail {
 struct RasterDomain {
-  RasterDomain(RasterOptions limits, std::uint64_t identity) noexcept : options(limits), id(identity) {
+  RasterDomain(RasterOptions limits, std::uint64_t identity, SourceCredit credit) noexcept
+      : root_credit(std::move(credit)), options(std::move(limits)), id(identity) {
     usage.metadata_bytes = sizeof(RasterDomain);
   }
 
+  SourceCredit root_credit;
   RasterOptions options;
   std::uint64_t id;
   mutable std::mutex mutex;
@@ -27,22 +30,27 @@ struct RasterDomain {
 
 struct RasterStorage {
   RasterStorage(std::shared_ptr<RasterDomain> owner, RasterExtent dimensions, std::size_t row_bytes,
-                std::size_t byte_count, RasterResourceId identity, std::unique_ptr<std::uint8_t[]> data) noexcept
-      : domain(std::move(owner)), extent(dimensions), stride(row_bytes), size(byte_count), id(identity),
-        pixels(std::move(data)) {
+                std::size_t byte_count, RasterResourceId identity, std::unique_ptr<std::uint8_t[]> data,
+                SourceCredit credit) noexcept
+      : root_credit(std::move(credit)), domain(std::move(owner)), extent(dimensions), stride(row_bytes),
+        size(byte_count), id(identity), pixels(std::move(data)) {
   }
 
   ~RasterStorage() {
     // Free pixels before publishing their capacity as available to another allocation.
     pixels.reset();
 
-    std::lock_guard lock(domain->mutex);
+    {
+      std::lock_guard lock(domain->mutex);
 
-    domain->usage.resident_bytes -= size;
-    domain->usage.metadata_bytes -= sizeof(RasterStorage);
-    --domain->usage.resources;
+      domain->usage.resident_bytes -= size;
+      domain->usage.metadata_bytes -= sizeof(RasterStorage);
+      --domain->usage.resources;
+    }
+    // SourceCredit may wake capacity observers; its member destruction follows unlock.
   }
 
+  SourceCredit root_credit;
   std::shared_ptr<RasterDomain> domain;
   RasterExtent extent;
   std::size_t stride;
@@ -53,8 +61,8 @@ struct RasterStorage {
 
 // Host storage and in-flight notifications share one domain charge without retaining UI owners.
 struct FrameMetadataCharge {
-  FrameMetadataCharge(std::shared_ptr<RasterDomain> owner, std::size_t charge) noexcept
-      : domain(std::move(owner)), bytes(charge) {
+  FrameMetadataCharge(std::shared_ptr<RasterDomain> owner, std::size_t charge, SourceCredit credit) noexcept
+      : root_credit(std::move(credit)), domain(std::move(owner)), bytes(charge) {
   }
 
   ~FrameMetadataCharge() {
@@ -63,6 +71,7 @@ struct FrameMetadataCharge {
     domain->usage.metadata_bytes -= bytes;
   }
 
+  SourceCredit root_credit;
   std::shared_ptr<RasterDomain> domain;
   std::size_t bytes;
 };
@@ -83,7 +92,8 @@ struct FrameWakeRegistration {
 };
 
 struct FrameStreamState {
-  explicit FrameStreamState(std::shared_ptr<RasterDomain> owner) noexcept : domain(std::move(owner)) {
+  FrameStreamState(std::shared_ptr<RasterDomain> owner, SourceCredit credit) noexcept
+      : root_credit(std::move(credit)), domain(std::move(owner)) {
     observation.consumer_alive = true;
   }
 
@@ -97,6 +107,7 @@ struct FrameStreamState {
     domain->usage.metadata_bytes -= sizeof(FrameStreamState);
   }
 
+  SourceCredit root_credit;
   std::shared_ptr<RasterDomain> domain;
   mutable std::mutex mutex;
   FrameStreamSnapshot observation;
@@ -108,6 +119,8 @@ struct FrameStreamState {
 
 namespace {
 constexpr std::size_t RGB_CHANNELS = 3;
+// Conservative allowance per shared allocation, not an allocator/RSS measurement.
+constexpr std::size_t SHARED_OWNER_BYTES = 64;
 std::atomic<std::uint64_t> next_domain{1};
 
 struct RasterLayout {
@@ -118,6 +131,31 @@ struct RasterLayout {
 
 RasterError failure(RasterErrorKind kind, RasterErrorPhase phase, RasterResourceId id = {}) noexcept {
   return {kind, phase, id};
+}
+
+std::expected<SourceCredit, RasterError> reserveRoot(const std::shared_ptr<SourceBudget> &root, std::size_t bytes,
+                                                     std::size_t owners, RasterResourceId id = {}) {
+  if (!root) {
+    return SourceCredit{};
+  }
+
+  if (owners > (std::numeric_limits<std::size_t>::max() - bytes) / SHARED_OWNER_BYTES) {
+    return std::unexpected(failure(RasterErrorKind::RESOURCE_LIMIT, RasterErrorPhase::ADMIT, id));
+  }
+
+  try {
+    auto credit = root->reserve({bytes + owners * SHARED_OWNER_BYTES, 0, 0, 0});
+
+    if (!credit) {
+      return std::unexpected(failure(credit.error() == SourceError::NO_MEMORY ? RasterErrorKind::ALLOCATION_FAILURE
+                                                                              : RasterErrorKind::RESOURCE_LIMIT,
+                                     RasterErrorPhase::ADMIT, id));
+    }
+
+    return std::move(*credit);
+  } catch (const std::bad_alloc &) {
+    return std::unexpected(failure(RasterErrorKind::ALLOCATION_FAILURE, RasterErrorPhase::ADMIT, id));
+  }
 }
 
 bool sourceFailed(FrameSourceCause cause) noexcept {
@@ -275,6 +313,16 @@ std::expected<RasterResourceId, RasterError> reserve(detail::RasterDomain &domai
 std::expected<std::shared_ptr<detail::RasterStorage>, RasterError>
 allocateStorage(const std::shared_ptr<detail::RasterDomain> &domain, RasterExtent extent, const RasterLayout &layout,
                 bool initialize) {
+  if (layout.bytes > std::numeric_limits<std::size_t>::max() - sizeof(detail::RasterStorage)) {
+    return std::unexpected(failure(RasterErrorKind::RESOURCE_LIMIT, RasterErrorPhase::ADMIT, {domain->id, 0}));
+  }
+
+  auto credit = reserveRoot(domain->options.budget, layout.bytes + sizeof(detail::RasterStorage), 1, {domain->id, 0});
+
+  if (!credit) {
+    return std::unexpected(credit.error());
+  }
+
   auto identity = reserve(*domain, layout);
 
   if (!identity) {
@@ -288,7 +336,7 @@ allocateStorage(const std::shared_ptr<detail::RasterDomain> &domain, RasterExten
     auto pixels =
       std::unique_ptr<std::uint8_t[]>(initialize ? new std::uint8_t[layout.bytes]() : new std::uint8_t[layout.bytes]);
     auto storage = std::make_shared<detail::RasterStorage>(domain, extent, layout.row_bytes, layout.bytes, *identity,
-                                                           std::move(pixels));
+                                                           std::move(pixels), std::move(*credit));
 
     reservation.commit();
 
@@ -317,6 +365,10 @@ std::size_t RasterImage::stride() const noexcept {
 
 RasterResourceId RasterImage::id() const noexcept {
   return storage_ ? storage_->id : RasterResourceId{};
+}
+
+std::shared_ptr<SourceBudget> RasterImage::budget() const noexcept {
+  return storage_ ? storage_->domain->options.budget : nullptr;
 }
 
 bool RasterImage::valid() const noexcept {
@@ -385,6 +437,12 @@ std::expected<RasterContext, RasterError> RasterContext::create(RasterOptions op
     return std::unexpected(failure(RasterErrorKind::RESOURCE_LIMIT, RasterErrorPhase::ADMIT));
   }
 
+  auto credit = reserveRoot(options.budget, sizeof(detail::RasterDomain), 1);
+
+  if (!credit) {
+    return std::unexpected(credit.error());
+  }
+
   auto identity = issueDomainId();
 
   if (!identity) {
@@ -392,7 +450,7 @@ std::expected<RasterContext, RasterError> RasterContext::create(RasterOptions op
   }
 
   try {
-    return RasterContext(std::make_shared<detail::RasterDomain>(options, *identity));
+    return RasterContext(std::make_shared<detail::RasterDomain>(std::move(options), *identity, std::move(*credit)));
   } catch (const std::bad_alloc &) {
     return std::unexpected(failure(RasterErrorKind::ALLOCATION_FAILURE, RasterErrorPhase::ADMIT, {*identity, 0}));
   }
@@ -487,6 +545,12 @@ std::expected<FrameStream, RasterError> RasterContext::makeFrameStream() const {
 
   const RasterResourceId id{domain_->id, 0};
 
+  auto credit = reserveRoot(domain_->options.budget, sizeof(detail::FrameStreamState), 1, id);
+
+  if (!credit) {
+    return std::unexpected(credit.error());
+  }
+
   {
     std::lock_guard lock(domain_->mutex);
 
@@ -502,7 +566,7 @@ std::expected<FrameStream, RasterError> RasterContext::makeFrameStream() const {
   }
 
   try {
-    auto state = std::make_shared<detail::FrameStreamState>(domain_);
+    auto state = std::make_shared<detail::FrameStreamState>(domain_, std::move(*credit));
 
     return FrameStream{FrameProducer(state), FrameConsumer(std::move(state))};
   } catch (const std::bad_alloc &) {
@@ -540,6 +604,7 @@ std::expected<FramePublishResult, RasterError> FrameProducer::publish(const Rast
 
   std::shared_ptr<detail::FrameWakeRegistration> wake;
   FramePublishResult result;
+  std::optional<FramePublication> retired;
 
   {
     std::lock_guard lock(state_->mutex);
@@ -574,6 +639,7 @@ std::expected<FramePublishResult, RasterError> FrameProducer::publish(const Rast
 
     result = state_->latest ? FramePublishResult::REPLACED_LATEST : FramePublishResult::ACCEPTED;
     ++observation.last_sequence;
+    retired = std::move(state_->latest);
     state_->latest = FramePublication{image, observation.last_sequence};
   }
 
@@ -651,19 +717,22 @@ detail::FrameStreamAccess::reserveAttachment(FrameConsumer &consumer, std::uint6
   }
 
   auto &state = *consumer.state_;
-  std::lock_guard lock(state.mutex);
   const RasterResourceId id{state.domain->id, 0};
 
-  if (!state.observation.consumer_alive) {
-    return std::unexpected(failure(RasterErrorKind::CLOSED, RasterErrorPhase::ADMIT, id));
-  }
+  {
+    std::lock_guard lock(state.mutex);
 
-  if (state.observation.attached) {
-    return std::unexpected(failure(RasterErrorKind::ALREADY_ATTACHED, RasterErrorPhase::ADMIT, id));
-  }
+    if (!state.observation.consumer_alive) {
+      return std::unexpected(failure(RasterErrorKind::CLOSED, RasterErrorPhase::ADMIT, id));
+    }
 
-  if (domain_id != id.domain) {
-    return std::unexpected(failure(RasterErrorKind::INVALID_ARGUMENT, RasterErrorPhase::VALIDATE, id));
+    if (state.observation.attached) {
+      return std::unexpected(failure(RasterErrorKind::ALREADY_ATTACHED, RasterErrorPhase::ADMIT, id));
+    }
+
+    if (domain_id != id.domain) {
+      return std::unexpected(failure(RasterErrorKind::INVALID_ARGUMENT, RasterErrorPhase::VALIDATE, id));
+    }
   }
 
   constexpr auto REGISTRATION_BYTES = sizeof(FrameMetadataCharge) + sizeof(FrameWakeRegistration);
@@ -673,6 +742,24 @@ detail::FrameStreamAccess::reserveAttachment(FrameConsumer &consumer, std::uint6
   }
 
   const auto bytes = REGISTRATION_BYTES + host_bytes;
+  // Back both channel shared allocations and the retained host wake's owner.
+  auto credit = reserveRoot(state.domain->options.budget, bytes, 3, id);
+
+  if (!credit) {
+    return std::unexpected(credit.error());
+  }
+
+  // Root admission and its rollback must not wake observers under either raster
+  // mutex. Recheck endpoint state after the independent root reservation.
+  std::lock_guard lock(state.mutex);
+
+  if (!state.observation.consumer_alive) {
+    return std::unexpected(failure(RasterErrorKind::CLOSED, RasterErrorPhase::ADMIT, id));
+  }
+
+  if (state.observation.attached) {
+    return std::unexpected(failure(RasterErrorKind::ALREADY_ATTACHED, RasterErrorPhase::ADMIT, id));
+  }
 
   {
     std::lock_guard domain_lock(state.domain->mutex);
@@ -689,7 +776,7 @@ detail::FrameStreamAccess::reserveAttachment(FrameConsumer &consumer, std::uint6
   }
 
   try {
-    auto charge = std::make_shared<FrameMetadataCharge>(state.domain, bytes);
+    auto charge = std::make_shared<FrameMetadataCharge>(state.domain, bytes, std::move(*credit));
 
     return FrameAttachmentReservation(consumer.state_, std::move(charge), host_bytes);
   } catch (const std::bad_alloc &) {
@@ -851,6 +938,7 @@ void detail::FrameStreamAccess::detach(FrameConsumer &consumer) noexcept {
 
   auto &state = *consumer.state_;
   std::shared_ptr<FrameWakeRegistration> wake;
+  std::optional<FramePublication> retired;
 
   {
     std::lock_guard lock(state.mutex);
@@ -871,6 +959,7 @@ void detail::FrameStreamAccess::detach(FrameConsumer &consumer) noexcept {
                                                            : FramePresentationStatus::CANCELLED);
     }
 
+    retired = std::move(state.latest);
     state.latest.reset();
     wake = std::move(state.wake);
   }

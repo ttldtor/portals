@@ -1,0 +1,854 @@
+// Copyright (c) 2026 ttldtor.
+// SPDX-License-Identifier: BSL-1.0
+#include "../src/widgets/mixed_document_projection.hpp"
+
+#include <algorithm>
+#include <atomic>
+#include <cstdlib>
+#include <iostream>
+#include <string>
+#include <thread>
+
+namespace {
+using namespace portals;
+using namespace portals::detail;
+int failures{};
+
+void check(bool condition, const char *message) {
+  if (!condition) {
+    ++failures;
+    std::cerr << message << '\n';
+  }
+}
+
+struct BookBlock {
+  RowId id;
+  std::string text;
+  RasterImage image;
+  CellStyle style;
+  std::optional<std::pair<std::size_t, std::size_t>> styled;
+};
+
+class Book final : public MixedDocumentProvider {
+  // Declared before all backing storage so final credit release follows its destruction.
+  SourceCredit credit_;
+  std::shared_ptr<SourceBudget> root_;
+
+public:
+  explicit Book(std::shared_ptr<SourceBudget> root) : root_(std::move(root)) {
+    auto reserved = root_->reserve({64 * 1024, 0, 0, 0});
+
+    if (!reserved) {
+      throw std::bad_alloc();
+    }
+
+    credit_ = std::move(*reserved);
+    blocks.reserve(8);
+  }
+
+  std::shared_ptr<SourceBudget> budget() const noexcept override {
+    return root_;
+  }
+
+  bool hasGlobalOrigin() const noexcept override {
+    return origin;
+  }
+
+  std::expected<MixedReadResult, SourceError> read(const MixedReadCommand &command, MixedSliceBuilder &out,
+                                                   std::stop_token stop) override {
+    ++reads;
+
+    if (stop.stop_requested()) {
+      return std::unexpected(SourceError::CANCELLED);
+    }
+
+    if (command.revision.dataRevision != 1) {
+      return std::unexpected(SourceError::REVISION_CHANGED);
+    }
+
+    auto index = command.start.kind == SourceAnchorKind::ENTRY ? std::uint64_t{} : command.start.cursor.token[0];
+    auto offset = command.start.kind == SourceAnchorKind::ENTRY ? std::uint64_t{} : command.start.cursor.token[1];
+
+    if (cycle) {
+      const auto selected = index == 1 ? std::uint64_t{1} : std::uint64_t{};
+      const auto appended = out.text({selected + 1, 1}, 0, selected ? "b" : "a", true);
+
+      if (!appended) {
+        return std::unexpected(appended.error());
+      }
+
+      return MixedReadResult{{command.revision.source, {1 - selected, 0}}, SourceEdge::MORE};
+    }
+
+    if (index > blocks.size()) {
+      return std::unexpected(SourceError::INVALID_CURSOR);
+    }
+
+    while (index < blocks.size() && out.remainingFragments()) {
+      const auto &block = blocks[static_cast<std::size_t>(index)];
+
+      if (block.image.valid()) {
+        auto appended = out.image(block.id, block.image);
+
+        if (!appended) {
+          return std::unexpected(appended.error());
+        }
+
+        ++index;
+        offset = 0;
+        continue;
+      }
+
+      if (offset > block.text.size()) {
+        return std::unexpected(SourceError::INVALID_CURSOR);
+      }
+
+      const auto count =
+        std::min({block.text.size() - static_cast<std::size_t>(offset), chunk, out.remainingTextBytes()});
+
+      if (!count && offset != block.text.size()) {
+        break;
+      }
+
+      const auto end = static_cast<std::size_t>(offset) + count;
+      std::array<MixedTextSpan, 1> spans{};
+      std::span<const MixedTextSpan> selected;
+
+      if (block.styled && block.styled->first < end && block.styled->second > offset) {
+        spans[0].begin = std::max(block.styled->first, static_cast<std::size_t>(offset)) - offset;
+        spans[0].end = std::min(block.styled->second, end) - offset;
+        spans[0].style.bold = true;
+        selected = spans;
+      }
+
+      auto appended = out.text(block.id, offset, std::string_view(block.text).substr(offset, count),
+                               end == block.text.size(), selected, block.style);
+
+      if (!appended) {
+        return std::unexpected(appended.error());
+      }
+
+      offset = end;
+
+      if (offset == block.text.size()) {
+        ++index;
+        offset = 0;
+      }
+    }
+
+    return MixedReadResult{{command.revision.source, {index, offset}},
+                           index == blocks.size() ? temporary ? SourceEdge::TEMPORARY_TAIL : SourceEdge::FINAL_END
+                                                  : SourceEdge::MORE};
+  }
+
+  std::expected<MixedAnchorResolution, SourceError> resolve(const MixedAnchor &anchor, std::uint64_t revision,
+                                                            std::stop_token) override {
+    if (revision != 1 || anchor.revision != 1) {
+      return std::unexpected(SourceError::REVISION_CHANGED);
+    }
+
+    const auto id = std::visit(
+      [](const auto &value) {
+        return value.block;
+      },
+      anchor.position);
+
+    for (std::size_t index = 0; index != blocks.size(); ++index) {
+      if (blocks[index].id == id) {
+        return MixedAnchorResolution{anchor, {anchor.resource.identity, {index, 0}}};
+      }
+    }
+
+    return std::unexpected(SourceError::ROW_NOT_FOUND);
+  }
+
+  std::vector<BookBlock> blocks;
+  std::size_t chunk{7};
+  bool origin{true};
+  bool temporary{};
+  bool cycle{};
+  std::atomic<std::size_t> reads{};
+};
+
+class ManyFragments final : public MixedDocumentProvider {
+  SourceCredit credit_;
+  std::shared_ptr<SourceBudget> root_;
+
+public:
+  static constexpr std::uint64_t BLOCKS = 5000;
+
+  explicit ManyFragments(std::shared_ptr<SourceBudget> root) : root_(std::move(root)) {
+    auto credit = root_->reserve({4096, 0, 0, 0});
+
+    if (!credit) {
+      throw std::bad_alloc();
+    }
+
+    credit_ = std::move(*credit);
+  }
+
+  std::shared_ptr<SourceBudget> budget() const noexcept override {
+    return root_;
+  }
+
+  bool hasGlobalOrigin() const noexcept override {
+    return true;
+  }
+
+  std::expected<MixedReadResult, SourceError> read(const MixedReadCommand &command, MixedSliceBuilder &out,
+                                                   std::stop_token stop) override {
+    ++reads;
+    observedFragments = command.maxFragments;
+
+    auto next = command.start.kind == SourceAnchorKind::ENTRY ? std::uint64_t{} : command.start.cursor.token[0];
+
+    while (next != BLOCKS && out.remainingFragments()) {
+      if (stop.stop_requested()) {
+        return std::unexpected(SourceError::CANCELLED);
+      }
+
+      const auto appended = out.text({next + 1, 1}, 0, {}, true);
+
+      if (!appended) {
+        return std::unexpected(appended.error());
+      }
+
+      ++next;
+    }
+
+    return MixedReadResult{{command.revision.source, {next, 0}},
+                           next == BLOCKS ? SourceEdge::FINAL_END : SourceEdge::MORE};
+  }
+
+  std::atomic<std::size_t> reads{};
+  std::atomic<std::size_t> observedFragments{};
+};
+
+struct Fixture {
+  std::shared_ptr<SourceBudget> root;
+  std::shared_ptr<Book> book;
+  std::shared_ptr<MixedDocumentSource> source;
+  std::optional<RasterContext> raster;
+
+  Fixture() {
+    root = *SourceBudget::create({.maxBytes = 32 * 1024 * 1024, .maxPages = 16, .maxWork = 4, .maxConsumers = 8});
+    book = std::make_shared<Book>(root);
+
+    RasterOptions options;
+
+    options.budget = root;
+    raster = std::move(*RasterContext::create(options));
+  }
+
+  void mount() {
+    MixedDocumentOptions options;
+
+    options.pageBytes = 16 * 1024;
+    options.maxFragments = 2;
+    options.maxTextBytes = 14;
+    options.maxSpans = 4;
+    source = *MixedDocumentSource::create(book, root, options);
+  }
+
+  RasterImage image(std::int32_t width, std::int32_t height) {
+    auto buffer = raster->makeBuffer({width, height});
+
+    if (!buffer) {
+      throw std::bad_alloc();
+    }
+
+    std::ranges::fill(buffer->pixels(), std::uint8_t{100});
+
+    return *std::move(*buffer).seal();
+  }
+
+  MixedProjectionIntent intent(CellSize viewport) {
+    MixedProjectionIntent result;
+
+    result.request = *source->begin(1);
+    result.viewport = viewport;
+    result.geometry = {{1, 1}, 1, RasterGeometryProvenance::EXPLICIT_OVERRIDE, raster->domainId()};
+
+    return result;
+  }
+};
+
+struct ProjectionResult {
+  std::expected<std::shared_ptr<const MixedProjectionFrame>, SourceError> frame =
+    std::unexpected(SourceError::NO_PROGRESS);
+  std::size_t more{};
+};
+
+ProjectionResult project(const std::shared_ptr<MixedProjectionWork> &work, std::size_t maxSteps = 20000) {
+  ProjectionResult result;
+  std::thread worker([&] {
+    for (std::size_t index = 0; index != maxSteps; ++index) {
+      auto next = work->advance();
+
+      if (!next) {
+        result.frame = std::unexpected(next.error());
+        return;
+      }
+
+      if (next->state == MixedProjectionState::READY) {
+        result.frame = next->frame;
+        return;
+      }
+
+      ++result.more;
+    }
+  });
+
+  worker.join();
+
+  return result;
+}
+
+ProjectionResult project(Fixture &fixture, MixedProjectionIntent intent, MixedProjectionConfig config = {}) {
+  auto work = MixedProjectionWork::create(fixture.source, intent, config);
+
+  if (!work) {
+    return {std::unexpected(work.error()), 0};
+  }
+
+  return project(*work);
+}
+
+void flowAndRowNavigation() {
+  Fixture fixture;
+
+  fixture.book->blocks.push_back({{1, 1}, "alpha bravo"});
+  fixture.book->blocks.push_back({{2, 1}, {}, fixture.image(4, 3)});
+  fixture.book->blocks.push_back({{3, 1}, "omega"});
+  fixture.book->blocks.push_back({{4, 1}, {}, fixture.image(4, 2)});
+  fixture.mount();
+
+  auto first = project(fixture, fixture.intent({4, 7}));
+
+  check(first.frame && (*first.frame)->rows.size() == 7, "mixed projection failed paragraph/image/paragraph flow");
+
+  if (!first.frame) {
+    return;
+  }
+
+  const auto &rows = (*first.frame)->rows;
+
+  check(std::get<MixedProjectionTextRow>(rows[0]).text.bytes() == "alph" &&
+          std::get<MixedProjectionTextRow>(rows[2]).text.bytes() == "avo" &&
+          std::get<MixedProjectionImageRow>(rows[3]).rowWithinImage == 0 &&
+          std::get<MixedProjectionImageRow>(rows[5]).rowWithinImage == 2 &&
+          std::get<MixedProjectionTextRow>(rows[6]).text.bytes() == "omeg",
+        "hard wrap or image cell rows are inconsistent");
+  check(!std::get<MixedProjectionTextRow>(rows[0]).runs.empty(), "base text was omitted from paint runs");
+
+  auto downIntent = fixture.intent({4, 3});
+
+  downIntent.absoluteTopRow = 4;
+
+  auto down = project(fixture, downIntent);
+
+  check(down.frame && std::get<MixedProjectionImageRow>((*down.frame)->rows.front()).rowWithinImage == 1,
+        "one row movement flipped the whole image");
+
+  if (!down.frame) {
+    return;
+  }
+
+  auto upIntent = fixture.intent({4, 3});
+
+  upIntent.anchor = (*down.frame)->firstAnchor;
+  upIntent.rowDelta = -1;
+
+  auto up = project(fixture, upIntent);
+
+  check(up.frame && std::get<MixedProjectionImageRow>((*up.frame)->rows.front()).rowWithinImage == 0,
+        "image anchor replay failed one-row upward navigation");
+
+  auto tailIntent = fixture.intent({4, 3});
+
+  tailIntent.tail = true;
+
+  auto tail = project(fixture, tailIntent);
+
+  check(tail.frame && (*tail.frame)->finalEnd && (*tail.frame)->rows.size() == 3 &&
+          std::get<MixedProjectionImageRow>((*tail.frame)->rows.back()).block == RowId{4, 1},
+        "tail projection did not retain a bounded final viewport");
+}
+
+void simultaneousImagesSurviveSourceReplacement() {
+  Fixture fixture;
+
+  fixture.book->blocks.push_back({{1, 1}, "alpha bravo"});
+  fixture.book->blocks.push_back({{2, 1}, {}, fixture.image(4, 3)});
+  fixture.book->blocks.push_back({{3, 1}, "omega"});
+  fixture.book->blocks.push_back({{4, 1}, {}, fixture.image(4, 2)});
+  fixture.mount();
+
+  auto illustrated = project(fixture, fixture.intent({4, 10}));
+
+  check(illustrated.frame && (*illustrated.frame)->rows.size() == 10,
+        "one viewport did not include both distinct image blocks");
+
+  if (!illustrated.frame || (*illustrated.frame)->rows.size() != 10) {
+    return;
+  }
+
+  const auto oldResource = (*illustrated.frame)->intent.request.resource;
+  std::weak_ptr<MixedDocumentSource> oldSource = fixture.source;
+  std::weak_ptr<Book> oldProvider = fixture.book;
+
+  fixture.source.reset();
+  fixture.book.reset();
+
+  check(oldSource.expired() && oldProvider.expired(), "a published projection retained its source or provider");
+
+  fixture.book = std::make_shared<Book>(fixture.root);
+  fixture.book->blocks.push_back({{1, 1}, "text only"});
+  fixture.mount();
+
+  auto replacement = project(fixture, fixture.intent({4, 3}));
+
+  check(replacement.frame && (*replacement.frame)->intent.request.resource != oldResource &&
+          std::ranges::none_of((*replacement.frame)->rows,
+                               [](const auto &row) {
+                                 return std::holds_alternative<MixedProjectionImageRow>(row);
+                               }),
+        "text-only replacement inherited old source identity or image rows");
+
+  fixture.raster->close();
+
+  {
+    const auto &rows = (*illustrated.frame)->rows;
+    const auto *first = std::get_if<MixedProjectionImageRow>(&rows[3]);
+    const auto *second = std::get_if<MixedProjectionImageRow>(&rows[8]);
+
+    check(first && second && first->block == RowId{2, 1} && second->block == RowId{4, 1} &&
+            first->image.id() != second->image.id() && first->image.extent() == RasterExtent{4, 3} &&
+            second->image.extent() == RasterExtent{4, 2} && first->image.pixels().size() == 36 &&
+            second->image.pixels().size() == 24 &&
+            std::ranges::all_of(first->image.pixels(),
+                                [](auto value) {
+                                  return value == 100;
+                                }) &&
+            std::ranges::all_of(second->image.pixels(),
+                                [](auto value) {
+                                  return value == 100;
+                                }) &&
+            fixture.raster->usage().resources == 2 && fixture.raster->usage().resident_bytes == 60,
+          "two visible image blocks lost full pixel owners after source destruction and raster closure");
+  }
+
+  illustrated.frame->reset();
+
+  check(fixture.raster->usage().resources == 0 && fixture.raster->usage().resident_bytes == 0 && replacement.frame &&
+          std::get<MixedProjectionTextRow>((*replacement.frame)->rows.front()).text.bytes() == "text",
+        "retiring the illustrated frame retained images or damaged its text-only replacement");
+
+  if (replacement.frame) {
+    replacement.frame->reset();
+  }
+  fixture.source.reset();
+  fixture.book.reset();
+  fixture.raster.reset();
+
+  check(fixture.root->usage().bytes == SourceBudget::ROOT_METADATA_BYTES,
+        "retired projections and sources retained aggregate resource charges");
+}
+
+void splitUtf8AndLongParagraph() {
+  Fixture fixture;
+
+  fixture.book->chunk = 1;
+  fixture.book->blocks.push_back({{1, 1}, "e\xCC\x81x\xF0\x9F\x99\x82z"});
+  fixture.mount();
+
+  auto result = project(fixture, fixture.intent({5, 1}));
+
+  check(result.frame && (*result.frame)->rows.size() == 1 &&
+          std::get<MixedProjectionTextRow>((*result.frame)->rows[0]).text.graphemes().size() == 4 &&
+          std::get<MixedProjectionTextRow>((*result.frame)->rows[0]).text.measure() == 5,
+        "source-page seams split a scalar or extended grapheme");
+
+  Fixture longBook;
+
+  longBook.book->blocks.push_back({{1, 1}, std::string(10000, 'a')});
+  longBook.mount();
+
+  MixedProjectionConfig config;
+
+  config.maxClusterBytes = 16;
+  config.maxFrameBytes = 1024;
+  config.workBytes = 512;
+
+  auto intent = longBook.intent({17, 3});
+  auto work = MixedProjectionWork::create(longBook.source, intent, config);
+
+  check(work.has_value(), "bounded long-paragraph projection admission failed");
+
+  if (!work) {
+    return;
+  }
+
+  const auto wrongThread = (*work)->advance();
+
+  check(!wrongThread && wrongThread.error() == SourceError::WRONG_THREAD, "UI projection executed worker-only layout");
+
+  auto longResult = project(*work);
+
+  if (!longResult.frame || !longResult.more || longBook.book->reads >= 100) {
+    std::cerr << "long paragraph: error=" << (longResult.frame ? -1 : static_cast<int>(longResult.frame.error()))
+              << " more=" << longResult.more << " reads=" << longBook.book->reads.load() << '\n';
+  }
+
+  check(longResult.frame && longResult.more > 0 && (*longResult.frame)->rows.size() == 3 &&
+          std::get<MixedProjectionTextRow>((*longResult.frame)->rows.back()).end == 51 && longBook.book->reads < 100,
+        "long paragraph was fully materialized, truncated or not split into work quanta");
+}
+
+void stylesControlsAndFailures() {
+  Fixture fixture;
+
+  fixture.book->chunk = 1;
+  fixture.book->blocks.push_back({{1, 1},
+                                  "ab\x1B"
+                                  "cd",
+                                  {},
+                                  {},
+                                  {{0, 2}}});
+  fixture.mount();
+
+  auto result = project(fixture, fixture.intent({20, 2}));
+
+  check(result.frame && std::get<MixedProjectionTextRow>((*result.frame)->rows[0]).text.bytes() == "ab\\u001Bcd" &&
+          std::get<MixedProjectionTextRow>((*result.frame)->rows[0]).runs.front().style.bold &&
+          !std::get<MixedProjectionTextRow>((*result.frame)->rows[0]).runs.back().style.bold,
+        "style leaked beyond its span or terminal control was emitted raw");
+
+  Fixture malformed;
+
+  malformed.book->blocks.push_back({{1, 1}, "e\xCC\x81", {}, {}, {{0, 1}}});
+  malformed.mount();
+
+  auto rejected = project(malformed, malformed.intent({4, 2}));
+
+  check(!rejected.frame && rejected.frame.error() == SourceError::INVALID_REPLY,
+        "style endpoint inside an extended grapheme was silently accepted");
+
+  Fixture partial;
+
+  partial.book->blocks.push_back({{1, 1}, "\xF0\x9F"});
+  partial.mount();
+
+  auto invalidUtf8 = project(partial, partial.intent({4, 2}));
+
+  check(!invalidUtf8.frame && invalidUtf8.frame.error() == SourceError::INVALID_REPLY,
+        "truncated UTF-8 published a partial frame");
+}
+
+void anchorsGeometryAndCredits() {
+  Fixture fixture;
+
+  fixture.book->blocks.push_back({{1, 1}, "abcdefghij"});
+  fixture.book->blocks.push_back({{2, 1}, {}, fixture.image(2, 5)});
+  fixture.mount();
+
+  auto intent = fixture.intent({4, 2});
+
+  intent.absoluteTopRow = 1;
+
+  auto first = project(fixture, intent);
+
+  check(first.frame && (*first.frame)->firstAnchor, "source anchor was not retained");
+
+  if (!first.frame || !(*first.frame)->firstAnchor) {
+    return;
+  }
+
+  auto resized = fixture.intent({3, 2});
+
+  resized.anchor = (*first.frame)->firstAnchor;
+
+  auto reflow = project(fixture, resized);
+
+  check(reflow.frame && std::get<MixedProjectionTextRow>((*reflow.frame)->rows.front()).begin == 3,
+        "reflow did not preserve the containing logical text position");
+
+  auto reveal = fixture.intent({4, 2});
+  const MixedAnchor mark{fixture.source->resource(), 1, MixedImagePosition{{2, 1}, 0}};
+
+  reveal.request = *fixture.source->begin(1, {}, mark);
+
+  auto revealed = project(fixture, reveal);
+
+  check(revealed.frame && std::get<MixedProjectionImageRow>((*revealed.frame)->rows.front()).block == RowId{2, 1},
+        "provider-proven image reveal did not finish");
+
+  auto foreign = fixture.intent({4, 2});
+
+  foreign.geometry.resource_domain += 1;
+  foreign.absoluteTopRow = 3;
+
+  auto domainFailure = project(fixture, foreign);
+
+  check(!domainFailure.frame && domainFailure.frame.error() == SourceError::UNSUPPORTED,
+        "foreign raster domain reached visible publication");
+
+  const auto before = fixture.root->usage().bytes;
+  auto blocker = fixture.root->reserve({fixture.root->options().maxBytes - before, 0, 0, 0});
+  auto denied = MixedProjectionWork::create(fixture.source, fixture.intent({4, 2}));
+
+  check(blocker && !denied && denied.error() == SourceError::WOULD_BLOCK &&
+          std::get<MixedProjectionTextRow>((*first.frame)->rows.front()).text.bytes() == "efgh",
+        "failed next projection damaged an independently pinned last-good frame");
+}
+
+void temporaryTailAndUnknownOrigin() {
+  Fixture fixture;
+
+  fixture.book->temporary = true;
+  fixture.book->blocks.push_back({{1, 1}, "short"});
+  fixture.mount();
+
+  auto available = project(fixture, fixture.intent({8, 3}));
+
+  check(available.frame && !(*available.frame)->finalEnd && available.more < 10,
+        "temporary tail busy-looped rather than exposing bounded available content");
+
+  Fixture unknown;
+
+  unknown.book->origin = false;
+  unknown.book->blocks.push_back({{1, 1}, "abc"});
+  unknown.mount();
+
+  auto absolute = unknown.intent({4, 2});
+
+  absolute.absoluteTopRow = 0;
+
+  auto rejected = MixedProjectionWork::create(unknown.source, absolute);
+
+  check(!rejected && rejected.error() == SourceError::UNSUPPORTED, "ENTRY was silently treated as a global origin");
+
+  Fixture cycling;
+
+  cycling.book->cycle = true;
+  cycling.mount();
+
+  auto cyclicIntent = cycling.intent({4, 2});
+
+  cyclicIntent.tail = true;
+
+  auto cyclic = project(cycling, cyclicIntent);
+
+  if (cyclic.frame || cyclic.frame.error() != SourceError::CURSOR_CYCLE) {
+    std::cerr << "cursor cycle: error=" << (cyclic.frame ? -1 : static_cast<int>(cyclic.frame.error()))
+              << " more=" << cyclic.more << " reads=" << cycling.book->reads.load() << '\n';
+  }
+
+  check(!cyclic.frame && cyclic.frame.error() == SourceError::CURSOR_CYCLE && cycling.book->reads < 10,
+        "cyclic source cursors repeated indefinitely during tail navigation");
+}
+
+void impossibleWorkOverlap() {
+  auto root = *SourceBudget::create({.maxBytes = 32 * 1024 * 1024, .maxPages = 2, .maxWork = 1});
+  auto book = std::make_shared<Book>(root);
+
+  book->blocks.push_back({{1, 1}, "text"});
+
+  auto source = *MixedDocumentSource::create(book, root);
+  MixedProjectionIntent intent;
+
+  intent.request = *source->begin(1);
+  intent.viewport = {4, 2};
+
+  const auto before = root->usage();
+  auto rejected = MixedProjectionWork::create(source, intent);
+  const auto after = root->usage();
+
+  check(!rejected && rejected.error() == SourceError::PAGE_TOO_LARGE && before.bytes == after.bytes && !after.work &&
+          !book->reads,
+        "impossible scanner/source work overlap was admitted as permanent backpressure");
+}
+
+void crlfBoundariesAcrossQuanta() {
+  Fixture fixture;
+
+  fixture.book->chunk = 1;
+  fixture.book->blocks.push_back({{1, 1}, "a\r\nb"});
+  fixture.mount();
+
+  MixedProjectionConfig config;
+
+  config.workBytes = 512;
+  config.maxClusterBytes = 16;
+  config.maxFrameBytes = 1024;
+
+  auto normal = project(fixture, fixture.intent({8, 2}), config);
+
+  check(normal.frame && normal.more && (*normal.frame)->rows.size() == 2 &&
+          std::get<MixedProjectionTextRow>((*normal.frame)->rows[0]).text.bytes() == "a" &&
+          std::get<MixedProjectionTextRow>((*normal.frame)->rows[0]).begin == 0 &&
+          std::get<MixedProjectionTextRow>((*normal.frame)->rows[0]).end == 3 &&
+          std::get<MixedProjectionTextRow>((*normal.frame)->rows[1]).begin == 3,
+        "split CRLF did not remain one newline with original source anchors");
+
+  auto locate = [&](std::uint64_t offset) {
+    auto intent = fixture.intent({8, 1});
+
+    intent.anchor = MixedAnchor{fixture.source->resource(), 1, MixedTextPosition{{1, 1}, offset}};
+
+    return project(fixture, intent, config);
+  };
+
+  auto start = locate(1);
+  auto midpoint = locate(2);
+  auto after = locate(3);
+
+  check(start.frame && std::get<MixedProjectionTextRow>((*start.frame)->rows[0]).begin == 0 && !midpoint.frame &&
+          midpoint.frame.error() == SourceError::INVALID_CURSOR && after.frame &&
+          std::get<MixedProjectionTextRow>((*after.frame)->rows[0]).begin == 3,
+        "CRLF midpoint anchor was accepted or valid surrounding anchors were rejected");
+
+  Fixture styled;
+
+  styled.book->chunk = 1;
+  styled.book->blocks.push_back({{1, 1}, "a\r\nb", {}, {}, {{0, 2}}});
+  styled.mount();
+
+  auto rejected = project(styled, styled.intent({8, 1}), config);
+
+  check(!rejected.frame && rejected.frame.error() == SourceError::INVALID_REPLY,
+        "a visible row committed before rejecting a split-page CRLF style boundary");
+
+  Fixture continuous;
+
+  continuous.book->chunk = 1;
+  continuous.book->blocks.push_back({{1, 1}, "a\r\nb", {}, {}, {{1, 3}}});
+  continuous.mount();
+
+  auto valid = project(continuous, continuous.intent({8, 2}), config);
+
+  check(valid.frame && (*valid.frame)->rows.size() == 2,
+        "a style covering the complete CRLF pair was rejected at an arbitrary fragment seam");
+
+  Fixture lone;
+
+  lone.book->chunk = 1;
+  lone.book->blocks.push_back({{1, 1}, "a\rb\r"});
+  lone.mount();
+
+  auto bare = project(lone, lone.intent({8, 3}), config);
+
+  check(bare.frame && (*bare.frame)->finalEnd && (*bare.frame)->rows.size() == 2 &&
+          std::get<MixedProjectionTextRow>((*bare.frame)->rows[0]).end == 2 &&
+          std::get<MixedProjectionTextRow>((*bare.frame)->rows[1]).begin == 2 &&
+          std::get<MixedProjectionTextRow>((*bare.frame)->rows[1]).end == 4,
+        "deferred bare CR lost its following scalar or definitive block-end row");
+}
+
+void quadraticSourceValidationAdmission() {
+  auto root = *SourceBudget::create({.maxBytes = 32 * 1024 * 1024, .maxPages = 4, .maxWork = 4});
+  auto provider = std::make_shared<ManyFragments>(root);
+  MixedDocumentOptions options;
+
+  options.pageBytes = 512 * 1024;
+  options.maxFragments = 4096;
+  options.maxTextBytes = 1024 * 1024;
+  options.maxSpans = 4096;
+
+  auto source = *MixedDocumentSource::create(provider, root, options);
+  MixedProjectionConfig config;
+
+  config.workBytes = 1024 * 1024;
+  config.maxFrameCells = 64;
+  config.maxFrameBytes = 1024;
+  config.maxClusterBytes = 16;
+
+  MixedProjectionIntent intent;
+
+  intent.request = *source->begin(1);
+  intent.viewport = {4, 4};
+  intent.tail = true;
+
+  const auto caps = mixedProjectionReadLimits(config);
+  const auto triangular = caps.maxFragments * (caps.maxFragments - 1) / 2;
+  const auto readWork = 1 + caps.maxTextBytes + caps.maxFragments * sizeof(MixedFragment) +
+                        caps.maxSpans * sizeof(MixedTextSpan) + triangular;
+  auto work = MixedProjectionWork::create(source, intent, config);
+
+  check(work && caps.maxFragments > 64 && triangular <= config.workBytes / 16,
+        "many-fragment read cap did not bound quadratic source continuity validation");
+
+  if (!work) {
+    return;
+  }
+
+  std::expected<MixedProjectionStep, SourceError> first = std::unexpected(SourceError::NO_PROGRESS);
+  std::thread worker([&] {
+    first = (*work)->advance();
+  });
+
+  worker.join();
+
+  check(first && first->state == MixedProjectionState::MORE && provider->reads > 0 &&
+          provider->observedFragments == caps.maxFragments && provider->reads * readWork <= config.workBytes,
+        "a source load ran without prepaying its worst-case continuity scan in the quantum");
+
+  auto complete = project(*work);
+
+  check(complete.frame && (*complete.frame)->finalEnd && (*complete.frame)->rows.size() == 4 &&
+          std::get<MixedProjectionTextRow>((*complete.frame)->rows.back()).block.value == ManyFragments::BLOCKS,
+        "bounded many-fragment validation failed to reach the final independently readable viewport");
+}
+
+void deferredCrAtExactQuantumBoundary() {
+  for (const auto suffix : {std::string_view("\r\n"), std::string_view("\rz")}) {
+    Fixture fixture;
+
+    fixture.book->blocks.push_back({{1, 1}, std::string(255, 'a') + std::string(suffix)});
+    fixture.mount();
+
+    MixedProjectionConfig config;
+
+    config.workBytes = 512;
+    config.maxClusterBytes = 16;
+    config.maxFrameBytes = 1024;
+
+    // The line costs exactly512 units (1 +2*255 bytes +1 run), before CR validation.
+    auto work = MixedProjectionWork::create(fixture.source, fixture.intent({255, 1}), config);
+
+    check(work.has_value(), "exact-quantum CR fixture admission failed");
+
+    if (!work) {
+      continue;
+    }
+
+    auto result = project(*work, 256);
+    const auto end = suffix == "\r\n" ? std::uint64_t{257} : std::uint64_t{256};
+
+    check(result.frame && result.more > 0 && result.more < 256 &&
+            std::get<MixedProjectionTextRow>((*result.frame)->rows.front()).text.bytes().size() == 255 &&
+            std::get<MixedProjectionTextRow>((*result.frame)->rows.front()).end == end,
+          "deferred CR validation retried forever before an exact-quantum row");
+  }
+}
+} // namespace
+
+int main() {
+  try {
+    flowAndRowNavigation();
+    simultaneousImagesSurviveSourceReplacement();
+    splitUtf8AndLongParagraph();
+    stylesControlsAndFailures();
+    anchorsGeometryAndCredits();
+    temporaryTailAndUnknownOrigin();
+    impossibleWorkOverlap();
+    crlfBoundariesAcrossQuanta();
+    quadraticSourceValidationAdmission();
+    deferredCrAtExactQuantumBoundary();
+  } catch (const std::exception &error) {
+    std::cerr << "projection fixture failed: " << error.what() << '\n';
+    return EXIT_FAILURE;
+  }
+
+  return failures ? EXIT_FAILURE : EXIT_SUCCESS;
+}

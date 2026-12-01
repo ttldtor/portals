@@ -22,6 +22,7 @@ The categories describe the learning path; the source directories remain stable.
 | Graphics | [Canvas gallery](canvas-gallery.md), `portals_canvas_gallery` | Cell drawing, two FrameStream views, animation controls and a modal; optional SIXEL and cell-only mode. |
 | Graphics | [Illustrated page](sixel.md), `portals_mixed_graphics` | Two SIXEL images, selectable terminal text, clipping, text overlap and graphics cleanup. Opt-in `PORTALS_ENABLE_SIXEL`; Windows Terminal and WSL. |
 | Streaming | [FrameStream](frame-stream.md), `portals_frame_stream_example` | A generated 60 FPS source with 25 FPS scene cap, ready Canvas-view, terminal caption and checked completion. Opt-in `PORTALS_ENABLE_SIXEL`. |
+| Documents | [Mixed document](mixed-document.md), `portals_mixed_document_example` | On-demand styled text, block images, typed links and one scrollable viewport; optional SIXEL and cell-only mode. |
 | Basics | [Boolean Switch](switch.md), `portals_switch_example` | Model-backed toggles, read-only policy and concise programmatic assignments. |
 | Basics | [Numeric Slider](sliders.md), `portals_slider_example` | Volume and balance, live previews, Reset and gesture completion. |
 | Basics | [Command desk](menus.md), `portals_commands_example` | One Save command in a menu, a button and a shortcut; an editable draft and a saved caption. No CLI. |

@@ -61,6 +61,33 @@ identity. Exhaustion returns an error, never pointer-based identity or wraparoun
 Independent allocation/release/close operations are synchronized; moving or destroying
 the same context wrapper concurrently with its methods requires caller synchronization.
 
+## Share a document resource budget
+
+The optional shared owner makes `RasterOptions` and `RasterPreparationLimits`
+runtime configuration values rather than literal types. Replace existing
+`constexpr` configurations or temporary-default expressions with `const` values.
+
+Set `RasterOptions::budget` to the same `SourceBudget` used by a document source
+to charge complete pixel allocations and raster bookkeeping to that root.
+`RasterImage::budget()` observes the actual root; a null root keeps the independent
+raster-domain mode. Existing pixel, resident, metadata and work limits still apply.
+The shared root uses byte credits only; source pages, jobs and consumers reserve
+their own corresponding dimensions. Changed internal bookkeeping sizes can change
+the minimum metadata capacity required by a configuration.
+
+Admission precedes allocation. A cropped command still retains and charges the
+complete original image. Closing or destroying the context does not return its
+credits while an image, writable buffer, stream or live wake registration still
+owns the corresponding storage. Pixel storage is freed before capacity is returned.
+The accounting describes requested capacities and conservative bookkeeping
+allowances; it does not measure process RSS or application decoder caches.
+
+For encoded preparation, `RasterPreparationLimits::budget` can reserve the complete
+encoded, scratch and metadata quota on the same root. That conservative reservation
+remains until the final domain or payload alias is released. It covers preparation
+storage, including retained ready/pending payloads; writer transaction strings and
+native transport buffers retain their separately configured output-capacity limits.
+
 ## Coordinate spaces and sink lifetime
 
 `ImagePixelRect` selects original source pixels. `CanvasPixelRect` places them in

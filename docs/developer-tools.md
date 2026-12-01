@@ -10,6 +10,7 @@ this source revision; the installed SDK and the release HTML may contain an olde
 | --- | --- | --- |
 | Inspect mixed text and graphics | `portals_mixed_graphics --seconds 10` | [SIXEL example and native host contract](sixel.md) |
 | Inspect latest-frame delivery | `portals_frame_stream_example --seconds 5` | [FrameStream source, Canvas-view and completion](frame-stream.md) |
+| Inspect a scrollable illustrated document | `portals_mixed_document_example --seconds 30` | [Mixed source, anchors and viewport](mixed-document.md) |
 | Build the library and run tests | CMake and CTest | [Build and testing commands](developer-tools-build.md) |
 | Check names | `python tools/check_naming.py` | [Naming](developer-tools-build.md#tool-naming) |
 | Select and validate CI checks | `python tools/ci/checks.py` | [CI selection](developer-tools-build.md#tool-ci) |

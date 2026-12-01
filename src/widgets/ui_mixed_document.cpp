@@ -1,0 +1,800 @@
+// Copyright (c) 2026 ttldtor.
+// SPDX-License-Identifier: BSL-1.0
+#include "mixed_document_view_state.hpp"
+#include <portals/background.hpp>
+#include <portals/ui.hpp>
+#include <portals/ui_mixed_document.hpp>
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+
+namespace portals::detail {
+namespace {
+constexpr std::size_t VIEW_BYTES = 16 * 1024;
+constexpr std::size_t JOB_BYTES = 4096;
+
+ManagedError mixedError(Node<MixedDocumentView> node, SourceError error) {
+  const auto cause = error == SourceError::NO_MEMORY      ? TreeError::NO_MEMORY
+                     : error == SourceError::CLOSED       ? TreeError::CLOSED
+                     : error == SourceError::WRONG_THREAD ? TreeError::WRONG_THREAD
+                     : error == SourceError::WOULD_BLOCK  ? TreeError::WOULD_BLOCK
+                                                          : TreeError::INVALID_ARGUMENT;
+  ManagedError result{ManagedPhase::PREPARE, node.id(), cause, {}, {}};
+
+  result.source = error;
+  result.operation = "Mixed document preparation";
+
+  return result;
+}
+
+bool sameGeometry(const RasterPaintGeometry &left, const RasterPaintGeometry &right) noexcept {
+  return left.units_per_cell.width == right.units_per_cell.width &&
+         left.units_per_cell.height == right.units_per_cell.height && left.revision == right.revision &&
+         left.provenance == right.provenance && left.resource_domain == right.resource_domain;
+}
+
+bool bump(MixedViewState &state) noexcept {
+  if (state.serial == std::numeric_limits<std::uint64_t>::max()) {
+    state.status.error = SourceError::IDENTITY_EXHAUSTED;
+
+    return false;
+  }
+
+  ++state.serial;
+
+  return true;
+}
+
+bool moveRows(MixedViewState &state, std::int64_t rows) noexcept {
+  const auto cap = state.config.maxPendingRows;
+  const auto delta = std::clamp(rows, -cap, cap);
+  const auto next = delta > 0 ? std::min(state.rows, cap - delta) + delta : std::max(state.rows, -cap - delta) + delta;
+
+  if (!bump(state)) {
+    return false;
+  }
+
+  state.rows = next;
+  state.home = false;
+  state.tail = false;
+  state.reveal.reset();
+
+  return true;
+}
+
+std::size_t visibleLinks(const MixedViewState &state) noexcept {
+  std::size_t count{};
+
+  if (state.frame && state.source && state.frame->intent.request.resource == state.source->resource() &&
+      state.frame->intent.request.revision.dataRevision == state.status.revision) {
+    for (const auto &row : state.frame->rows) {
+      if (const auto *text = std::get_if<MixedProjectionTextRow>(&row)) {
+        for (const auto &run : text->runs) {
+          count += run.link.has_value();
+        }
+      }
+    }
+  }
+
+  return count;
+}
+
+std::optional<MixedAnchor> selectedLink(const MixedViewState &state) noexcept {
+  std::size_t index{};
+
+  if (state.frame && state.source && state.frame->intent.request.resource == state.source->resource() &&
+      state.frame->intent.request.revision.dataRevision == state.status.revision) {
+    for (const auto &row : state.frame->rows) {
+      if (const auto *text = std::get_if<MixedProjectionTextRow>(&row)) {
+        for (const auto &run : text->runs) {
+          if (run.link && index++ == state.selectedLink) {
+            return run.link;
+          }
+        }
+      }
+    }
+  }
+
+  return {};
+}
+
+EventReply mixedInput(MixedViewState &state, const RoutedEvent &event) {
+  if (const auto *mouse = std::get_if<MouseInputEvent>(&event)) {
+    if (mouse->action != MouseAction::SCROLL || !std::isfinite(mouse->wheelDelta) || mouse->wheelDelta <= 0 ||
+        (mouse->button != MouseButton::WHEEL_UP && mouse->button != MouseButton::WHEEL_DOWN)) {
+      return EventReply::IGNORED;
+    }
+
+    const auto requested = std::ceil(mouse->wheelDelta);
+    const auto units = requested >= static_cast<double>(state.config.maxPendingRows)
+                         ? state.config.maxPendingRows
+                         : static_cast<std::int64_t>(requested);
+
+    (void)moveRows(state, mouse->button == MouseButton::WHEEL_UP ? -units : units);
+
+    return EventReply::HANDLED;
+  }
+
+  std::optional<KeyEvent> semanticKey;
+
+  if (const auto *action = std::get_if<ActionEvent>(&event)) {
+    InputKey key;
+
+    switch (action->action) {
+    case Action::MOVE_UP:
+      key = InputKey::UP;
+      break;
+    case Action::MOVE_DOWN:
+      key = InputKey::DOWN;
+      break;
+    case Action::MOVE_HOME:
+      key = InputKey::HOME;
+      break;
+    case Action::MOVE_END:
+      key = InputKey::END;
+      break;
+    case Action::ACTIVATE:
+      key = InputKey::ENTER;
+      break;
+    default:
+      return EventReply::IGNORED;
+    }
+
+    semanticKey = KeyEvent{key, 0, action->modifiers, action->keyAction};
+  }
+
+  const auto *key = semanticKey ? &*semanticKey : std::get_if<KeyEvent>(&event);
+
+  if (!key || key->action == KeyAction::RELEASE || key->modifiers.alt || key->modifiers.control ||
+      key->modifiers.super) {
+    return EventReply::IGNORED;
+  }
+
+  const auto page = std::max(1, state.size.height - 1);
+
+  switch (key->key) {
+  case InputKey::UP:
+    (void)moveRows(state, -1);
+    break;
+  case InputKey::DOWN:
+    (void)moveRows(state, 1);
+    break;
+  case InputKey::PAGE_UP:
+    (void)moveRows(state, -page);
+    break;
+  case InputKey::PAGE_DOWN:
+    (void)moveRows(state, page);
+    break;
+  case InputKey::HOME:
+  case InputKey::END:
+    if (bump(state)) {
+      state.home = key->key == InputKey::HOME;
+      state.tail = !state.home;
+      state.rows = 0;
+      state.reveal.reset();
+    }
+    break;
+  case InputKey::F6: {
+    const auto count = visibleLinks(state);
+
+    if (!count) {
+      return EventReply::IGNORED;
+    }
+
+    state.selectedLink =
+      key->modifiers.shift ? (state.selectedLink + count - 1) % count : (state.selectedLink + 1) % count;
+    state.paintPending = true;
+    break;
+  }
+  case InputKey::ENTER:
+    if (const auto target = selectedLink(state); target && bump(state)) {
+      state.reveal = target;
+      state.rows = 0;
+      state.home = false;
+      state.tail = false;
+    } else {
+      return EventReply::IGNORED;
+    }
+    break;
+  default:
+    return EventReply::IGNORED;
+  }
+
+  return EventReply::HANDLED;
+}
+
+struct MixedCompletion {
+  SourceCredit credit;
+  std::uint64_t generation{};
+  std::shared_ptr<MixedProjectionWork> work;
+  MixedProjectionStep step;
+  std::optional<SourceError> error;
+};
+
+class MixedJob final : public BackgroundJob {
+public:
+  MixedJob(std::shared_ptr<MixedProjectionWork> work, std::uint64_t generation, SourceCredit credit,
+           Publisher<UiDeliveryEnvelope> publisher)
+      : result_(std::make_shared<MixedCompletion>()), publisher_(std::move(publisher)) {
+    result_->credit = std::move(credit);
+    result_->work = std::move(work);
+    result_->generation = generation;
+  }
+
+  void run(std::stop_token stop) noexcept override {
+    try {
+      auto step = result_->work->advance(stop);
+
+      if (step) {
+        result_->step = std::move(*step);
+      } else {
+        result_->error = step.error();
+      }
+    } catch (const std::bad_alloc &) {
+      result_->error = SourceError::NO_MEMORY;
+    } catch (...) {
+      result_->error = SourceError::CALLBACK_FAILED;
+    }
+  }
+
+  std::expected<void, AsyncError> publish() override {
+    if (stopToken().stop_requested()) {
+      return std::unexpected(AsyncError::CANCELLED);
+    }
+
+    const auto posted = postUiDelivery(publisher_, result_, false);
+
+    if (!posted) {
+      return std::unexpected(posted.error() == SchedulerError::WOULD_BLOCK ? AsyncError::WOULD_BLOCK
+                             : posted.error() == SchedulerError::NO_MEMORY ? AsyncError::NO_MEMORY
+                                                                           : AsyncError::CLOSED);
+    }
+
+    return {};
+  }
+
+private:
+  std::shared_ptr<MixedCompletion> result_;
+  Publisher<UiDeliveryEnvelope> publisher_;
+};
+
+class MixedActivity final : public ui::detail::SceneActivity, public std::enable_shared_from_this<MixedActivity> {
+public:
+  MixedActivity(ManagedScene &scene, Node<MixedDocumentView> node, std::weak_ptr<MixedViewState> state)
+      : scene_(scene), app_(ui::detail::SceneAccess::application(scene)), node_(node),
+        lifetime_(ui::detail::Access::lifetime(scene)), state_(std::move(state)) {
+  }
+
+  ~MixedActivity() override {
+    cancel();
+  }
+
+  bool active() const noexcept override {
+    return !closed_ && !lifetime_.expired() && !state_.expired();
+  }
+
+  bool requiresPreparedLayout() const noexcept override {
+    return true;
+  }
+
+  std::expected<void, ManagedError> connect() {
+    auto connection = app_.tree().connect<UiDeliveryEnvelope>(
+      node_, [weak = weak_from_this()](MixedDocumentView &, std::shared_ptr<const UiDeliveryEnvelope> envelope) {
+        if (auto owner = weak.lock(); owner && owner->active()) {
+          const auto completion = std::static_pointer_cast<const MixedCompletion>(envelope->payload);
+
+          if (completion && completion->generation == owner->generation_) {
+            owner->completion_ = completion;
+          }
+        }
+
+        envelope->complete({});
+      });
+
+    if (!connection) {
+      return std::unexpected(mixedError(node_, SourceError::CONTEXT_ERROR));
+    }
+
+    auto binding = app_.router().bind(
+      node_,
+      [](MixedDocumentView &view, const RoutedEvent &event) {
+        return mixedInput(MixedViewAccess::state(view), event);
+      },
+      [](MixedDocumentView &view, bool focused) -> std::expected<void, TreeError> {
+        MixedViewAccess::state(view).focused = focused;
+
+        return {};
+      });
+
+    if (!binding) {
+      return std::unexpected(mixedError(node_, SourceError::CONTEXT_ERROR));
+    }
+
+    connection_ = std::move(*connection);
+    binding_ = std::move(*binding);
+
+    return {};
+  }
+
+  void cancel() noexcept override {
+    closed_ = true;
+
+    if (latest_) {
+      latest_->cancel();
+    }
+
+    (void)connection_.subscription.disconnect();
+    (void)binding_.disconnect();
+    completion_.reset();
+    work_.reset();
+  }
+
+  void service() noexcept override {
+    if (!active()) {
+      cancel();
+
+      return;
+    }
+
+    try {
+      auto state = state_.lock();
+
+      if (latest_) {
+        const auto serviced = latest_->service();
+
+        if (!serviced) {
+          fail(*state,
+               serviced.error() == BackgroundError::NO_MEMORY ? SourceError::NO_MEMORY : SourceError::CONTEXT_ERROR);
+
+          return;
+        }
+      }
+
+      if (completion_) {
+        (void)app_.tree().invalidate(node_, Invalidation::LAYOUT);
+      }
+
+      if (observedSerial_ != state->serial) {
+        observedSerial_ = state->serial;
+        (void)app_.tree().invalidate(node_, Invalidation::LAYOUT);
+      }
+
+      if (std::exchange(state->paintPending, false)) {
+        (void)app_.tree().invalidate(node_, Invalidation::PAINT);
+      }
+    } catch (const std::bad_alloc &) {
+      if (auto state = state_.lock()) {
+        fail(*state, SourceError::NO_MEMORY);
+      }
+    } catch (...) {
+      if (auto state = state_.lock()) {
+        fail(*state, SourceError::CALLBACK_FAILED);
+      }
+    }
+  }
+
+  void layoutPrepared(const LayoutSnapshot &snapshot) noexcept override {
+    if (!active()) {
+      cancel();
+
+      return;
+    }
+
+    try {
+      auto state = state_.lock();
+      const auto layout = snapshot.geometry(node_);
+      const bool shown = layout && layout->visible && layout->geometry.valid && !layout->geometry.clip.empty();
+
+      if (!shown) {
+        suspend(*state);
+
+        return;
+      }
+
+      const auto size = layout->geometry.local.size();
+      const CellSize viewport{std::max(0, size.width - 1), size.height};
+      const auto geometry = app_.rasterGeometry().value_or(RasterPaintGeometry{});
+
+      if (viewport.width <= 0 || viewport.height <= 0) {
+        suspend(*state);
+
+        return;
+      }
+
+      if (visible_ && !retry_ && serial_ == state->serial && viewport == viewport_ &&
+          sameGeometry(geometry, geometry_)) {
+        applyCompletion(state);
+
+        return;
+      }
+
+      visible_ = true;
+      retry_ = false;
+      viewport_ = viewport;
+      geometry_ = geometry;
+      serial_ = state->serial;
+
+      if (latest_) {
+        latest_->cancel();
+      }
+      completion_.reset();
+      work_.reset();
+
+      if (generation_ == std::numeric_limits<std::uint64_t>::max()) {
+        fail(*state, SourceError::IDENTITY_EXHAUSTED);
+
+        return;
+      }
+
+      ++generation_;
+
+      const auto quantum = state->config.workBytes;
+      const MixedReadLimits limits{.maxTextBytes = std::max<std::size_t>(1, quantum / 16),
+                                   .maxFragments = std::max<std::size_t>(1, quantum / (16 * sizeof(MixedFragment))),
+                                   .maxSpans = std::max<std::size_t>(1, quantum / (16 * sizeof(MixedTextSpan)))};
+      auto request = state->source->begin(state->status.revision, {}, state->reveal, limits);
+
+      if (!request) {
+        fail(*state, request.error());
+
+        return;
+      }
+
+      MixedProjectionIntent intent{.request = *request,
+                                   .viewport = viewport,
+                                   .width = state->width,
+                                   .geometry = geometry,
+                                   .rowDelta = state->rows,
+                                   .tail = state->tail};
+
+      if (state->reveal) {
+        intent.anchor = state->reveal;
+      } else if (!state->home && !state->tail && state->frame &&
+                 state->frame->intent.request.resource == state->source->resource() &&
+                 state->frame->intent.request.revision.dataRevision == state->status.revision) {
+        intent.anchor = state->frame->firstAnchor;
+
+        if (state->rows && state->frame->globalTopRow && state->frame->intent.viewport == viewport &&
+            sameGeometry(state->frame->intent.geometry, geometry)) {
+          const auto top = *state->frame->globalTopRow;
+          const auto delta = state->rows;
+          const auto magnitude =
+            delta < 0 ? static_cast<std::uint64_t>(-(delta + 1)) + 1 : static_cast<std::uint64_t>(delta);
+
+          if (delta < 0) {
+            intent.absoluteTopRow = top > magnitude ? top - magnitude : 0;
+          } else if (top <= std::numeric_limits<std::uint64_t>::max() - magnitude) {
+            intent.absoluteTopRow = top + magnitude;
+          }
+
+          if (intent.absoluteTopRow) {
+            intent.anchor.reset();
+            intent.rowDelta = 0;
+          }
+        }
+      } else {
+        intent.absoluteTopRow = state->home ? std::optional<std::uint64_t>(0) : std::nullopt;
+        intent.rowDelta = 0;
+      }
+
+      auto prepared = MixedProjectionWork::create(state->source, intent,
+                                                  {state->config.maxFrameCells, state->config.maxFrameBytes,
+                                                   state->config.maxClusterBytes, state->config.workBytes});
+
+      if (!prepared) {
+        fail(*state, prepared.error());
+
+        return;
+      }
+
+      work_ = std::move(*prepared);
+      state->status.preparing = true;
+      state->status.error.reset();
+      dispatch(*state);
+    } catch (const std::bad_alloc &) {
+      if (auto state = state_.lock()) {
+        fail(*state, SourceError::NO_MEMORY);
+      }
+    } catch (...) {
+      if (auto state = state_.lock()) {
+        fail(*state, SourceError::CALLBACK_FAILED);
+      }
+    }
+  }
+
+private:
+  void suspend(MixedViewState &state) noexcept {
+    if (visible_ || work_ || completion_ || state.status.preparing) {
+      if (latest_) {
+        latest_->cancel();
+      }
+
+      work_.reset();
+      completion_.reset();
+      state.status.preparing = false;
+
+      if (generation_ != std::numeric_limits<std::uint64_t>::max()) {
+        ++generation_;
+      }
+    }
+
+    visible_ = false;
+    retry_ = true;
+  }
+
+  void applyCompletion(const std::shared_ptr<MixedViewState> &state) {
+    if (completion_) {
+      auto completed = std::exchange(completion_, {});
+
+      if (completed->generation == generation_ && serial_ == state->serial && visible_) {
+        if (completed->error) {
+          fail(*state, *completed->error);
+        } else if (completed->step.state == MixedProjectionState::MORE) {
+          work_ = completed->work;
+          dispatch(*state);
+        } else if (completed->step.frame) {
+          const auto &frame = *completed->step.frame;
+
+          if (frame.intent.request.resource == state->source->resource() &&
+              frame.intent.request.revision.dataRevision == state->status.revision &&
+              frame.intent.viewport == viewport_ && frame.intent.width == state->width &&
+              sameGeometry(frame.intent.geometry, geometry_)) {
+            state->frame = completed->step.frame;
+            state->status.anchor = frame.firstAnchor;
+            state->status.firstRow = frame.globalTopRow;
+            state->status.finalEnd = frame.finalEnd;
+            state->status.error.reset();
+            state->status.preparing = false;
+            state->rows = 0;
+            state->home = false;
+            state->tail = false;
+            state->reveal.reset();
+            state->selectedLink = 0;
+            work_.reset();
+            (void)app_.tree().invalidate(node_, Invalidation::PAINT);
+          } else {
+            fail(*state, SourceError::REVISION_CHANGED);
+          }
+        } else {
+          fail(*state, SourceError::INVALID_REPLY);
+        }
+      }
+    }
+  }
+
+  void fail(MixedViewState &state, SourceError error) noexcept {
+    state.status.error = error;
+    state.status.preparing = false;
+
+    if (latest_) {
+      latest_->cancel();
+    }
+
+    work_.reset();
+
+    if (generation_ != std::numeric_limits<std::uint64_t>::max()) {
+      ++generation_;
+    }
+
+    (void)app_.tree().invalidate(node_, Invalidation::PAINT);
+
+    if (error != SourceError::CANCELLED && error != SourceError::CLOSED) {
+      // An observer may retire the view; no access follows this report.
+      (void)scene_.reportError(mixedError(node_, error));
+    }
+  }
+
+  void dispatch(MixedViewState &state) {
+    auto *executor = app_.background();
+
+    if (!executor) {
+      fail(state, SourceError::CONTEXT_ERROR);
+
+      return;
+    }
+
+    if (!latest_) {
+      latest_ = std::make_unique<BackgroundLatest>(*executor);
+    }
+
+    auto credit = state.source->budget()->reserve({JOB_BYTES, 0, 0, 0});
+
+    if (!credit) {
+      fail(state, credit.error());
+
+      return;
+    }
+
+    auto job = std::make_unique<MixedJob>(work_, generation_, std::move(*credit), connection_.publisher);
+    const auto admitted = latest_->replace(std::move(job));
+
+    if (!admitted) {
+      fail(state, admitted.error() == BackgroundError::NO_MEMORY ? SourceError::NO_MEMORY : SourceError::CONTEXT_ERROR);
+    }
+  }
+
+  ManagedScene &scene_;
+  Application &app_;
+  Node<MixedDocumentView> node_;
+  std::weak_ptr<const void> lifetime_;
+  std::weak_ptr<MixedViewState> state_;
+  SchedulerConnection<UiDeliveryEnvelope> connection_;
+  ActionBinding binding_;
+  std::unique_ptr<BackgroundLatest> latest_;
+  std::shared_ptr<MixedProjectionWork> work_;
+  std::shared_ptr<const MixedCompletion> completion_;
+  CellSize viewport_;
+  RasterPaintGeometry geometry_;
+  std::uint64_t generation_{};
+  std::uint64_t serial_{};
+  std::uint64_t observedSerial_{};
+  bool visible_{};
+  bool closed_{};
+  bool retry_{};
+};
+} // namespace
+} // namespace portals::detail
+
+namespace portals::ui {
+Description<MixedDocumentView> mixedDocument(std::shared_ptr<MixedDocumentSource> source, std::uint64_t revision,
+                                             MixedDocumentViewConfig config, ControlStyle style) {
+  return detail::Access::cold<MixedDocumentView>(
+    [source = std::move(source), revision, config,
+     style](ManagedScene &scene, Node<Widget> parent,
+            detail::MountContext &) -> std::expected<Node<MixedDocumentView>, ManagedError> {
+      if (!source || !revision) {
+        return std::unexpected(portals::detail::mixedError({}, SourceError::INVALID_ARGUMENT));
+      }
+
+      auto credit = source->budget()->reserve({portals::detail::VIEW_BYTES, 0, 0, 1});
+
+      if (!credit) {
+        return std::unexpected(portals::detail::mixedError({}, credit.error()));
+      }
+
+      auto background = detail::SceneAccess::requireBackground(scene);
+
+      if (!background) {
+        return std::unexpected(background.error());
+      }
+
+      auto node = scene.emplace<MixedDocumentView>(parent, scene.widthPolicy(), config, style);
+
+      if (!node) {
+        return node;
+      }
+
+      auto &tree = detail::SceneAccess::application(scene).tree();
+      std::shared_ptr<portals::detail::MixedViewState> state;
+      const auto captured = tree.edit(*node, [&](MixedDocumentView &view) {
+        state = portals::detail::MixedViewAccess::shared(view);
+        state->credit = std::move(*credit);
+        state->source = source;
+        state->status.revision = revision;
+      });
+
+      if (!captured) {
+        (void)scene.remove(*node);
+
+        return std::unexpected(portals::detail::mixedError(*node, SourceError::CONTEXT_ERROR));
+      }
+
+      try {
+        auto activity = std::make_shared<portals::detail::MixedActivity>(scene, *node, state);
+        auto connected = activity->connect();
+
+        if (connected) {
+          connected = detail::SceneAccess::admitActivity(scene, activity);
+        }
+
+        if (!connected) {
+          activity->cancel();
+          (void)scene.remove(*node);
+
+          return std::unexpected(connected.error());
+        }
+
+        state->activity = std::move(activity);
+
+        return node;
+      } catch (...) {
+        (void)scene.remove(*node);
+
+        throw;
+      }
+    });
+}
+
+Description<MixedDocumentView> mixedDocument(Ref<MixedDocumentView> reference,
+                                             std::shared_ptr<MixedDocumentSource> source, std::uint64_t revision,
+                                             MixedDocumentViewConfig config, ControlStyle style) {
+  return std::move(mixedDocument(std::move(source), revision, config, style)).reference(std::move(reference));
+}
+} // namespace portals::ui
+
+namespace portals {
+std::expected<void, ManagedError> setMixedDocumentModel(ManagedScene &scene, Node<MixedDocumentView> node,
+                                                        std::shared_ptr<MixedDocumentSource> source,
+                                                        std::uint64_t revision) {
+  auto &tree = ui::detail::SceneAccess::application(scene).tree();
+  SourceError error = SourceError::INVALID_ARGUMENT;
+  bool admitted{};
+  const auto edited = tree.edit(node, [&](MixedDocumentView &view) {
+    auto &state = detail::MixedViewAccess::state(view);
+
+    if (!source || !revision || !state.source || source->budget() != state.source->budget()) {
+      return;
+    }
+
+    if (!detail::bump(state)) {
+      error = SourceError::IDENTITY_EXHAUSTED;
+
+      return;
+    }
+
+    state.source = std::move(source);
+    state.status.revision = revision;
+    state.status.error.reset();
+    state.rows = 0;
+    state.home = false;
+    state.tail = false;
+    state.reveal.reset();
+    admitted = true;
+  });
+
+  if (!edited || !admitted) {
+    return std::unexpected(detail::mixedError(node, edited ? error : SourceError::CONTEXT_ERROR));
+  }
+
+  return {};
+}
+
+std::expected<void, ManagedError> scrollMixedDocument(ManagedScene &scene, Node<MixedDocumentView> node,
+                                                      std::int64_t rows) {
+  bool admitted{};
+  auto &tree = ui::detail::SceneAccess::application(scene).tree();
+  const auto edited = tree.edit(node, [&](MixedDocumentView &view) {
+    admitted = detail::moveRows(detail::MixedViewAccess::state(view), rows);
+  });
+
+  if (!edited || !admitted) {
+    return std::unexpected(
+      detail::mixedError(node, edited ? SourceError::IDENTITY_EXHAUSTED : SourceError::CONTEXT_ERROR));
+  }
+
+  return {};
+}
+
+std::expected<void, ManagedError> revealMixedDocument(ManagedScene &scene, Node<MixedDocumentView> node,
+                                                      MixedAnchor anchor) {
+  auto &tree = ui::detail::SceneAccess::application(scene).tree();
+  SourceError error = SourceError::INVALID_ARGUMENT;
+  bool admitted{};
+  const auto edited = tree.edit(node, [&](MixedDocumentView &view) {
+    auto &state = detail::MixedViewAccess::state(view);
+
+    if (!state.source || anchor.resource != state.source->resource()) {
+      error = SourceError::STALE_SOURCE;
+
+      return;
+    }
+
+    if (detail::bump(state)) {
+      state.reveal = anchor;
+      state.rows = 0;
+      state.home = false;
+      state.tail = false;
+      admitted = true;
+    } else {
+      error = SourceError::IDENTITY_EXHAUSTED;
+    }
+  });
+
+  if (!edited || !admitted) {
+    return std::unexpected(detail::mixedError(node, edited ? error : SourceError::CONTEXT_ERROR));
+  }
+
+  return {};
+}
+} // namespace portals

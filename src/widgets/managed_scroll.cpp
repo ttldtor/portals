@@ -167,9 +167,17 @@ void ManagedScene::pruneScroll() noexcept {
 }
 
 bool ManagedScene::usesGeometrySnapshot() const noexcept {
-  return std::ranges::any_of(entries_, [](const auto &entry) {
-    return !entry->removed && (entry->regionalLayoutOwner || entry->scrollArea != Node<Widget>{});
-  });
+  // Standalone activity views need owning geometry just as scroll-backed views do.
+  // usesPreparedLayout also consults this capability before scheduling preparation.
+  return std::ranges::any_of(asyncActivities_,
+                             [](const auto &weak) {
+                               const auto activity = weak.lock();
+
+                               return activity && activity->active() && activity->requiresPreparedLayout();
+                             }) ||
+         std::ranges::any_of(entries_, [](const auto &entry) {
+           return !entry->removed && (entry->regionalLayoutOwner || entry->scrollArea != Node<Widget>{});
+         });
 }
 
 bool ManagedScene::requiresPointerMotion() const noexcept {

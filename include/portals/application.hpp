@@ -451,6 +451,11 @@ public:
   SchedulerTime now() const noexcept;
   /** @return Shared width policy for text created by the scene. */
   WidthPolicy widthPolicy() const noexcept;
+  /** @brief Observe configured graphics metrics without negotiation, input or allocation.
+   * @return Owning configured snapshot, or null for a cell-only application. UI-only;
+   * this value does not independently revalidate the terminal or promise physical presentation.
+   */
+  std::optional<RasterPaintGeometry> rasterGeometry() const noexcept;
   /** @return Borrowed executor for this session, or null when no background service was requested.
    * UI-only. Never own or join the returned executor in a scene or callback. A borrowed host executor
    * outlives cleanup; a default executor is available only during a synchronous run.

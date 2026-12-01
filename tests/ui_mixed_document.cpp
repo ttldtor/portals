@@ -1,0 +1,566 @@
+// Copyright (c) 2026 ttldtor.
+// SPDX-License-Identifier: BSL-1.0
+#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
+#include "../src/widgets/mixed_document_view_state.hpp"
+#include <doctest.h>
+#include <portals/layout_snapshot.hpp>
+#include <portals/ui.hpp>
+#include <portals/ui_mixed_document.hpp>
+
+#include <array>
+#include <atomic>
+#include <source_location>
+#include <thread>
+
+namespace {
+using namespace portals;
+
+template <class T, class E>
+T take(std::expected<T, E> result, std::source_location origin = std::source_location::current()) {
+  INFO("checked call at line ", origin.line());
+  REQUIRE(result);
+
+  if constexpr (!std::is_void_v<T>) {
+    return std::move(*result);
+  }
+}
+
+class Executor final : public BackgroundExecutor {
+public:
+  std::shared_ptr<BackgroundJob> job;
+  std::uint64_t epoch{};
+
+  std::expected<BackgroundTicket, BackgroundError> submit(std::unique_ptr<BackgroundJob> &input) override {
+    if (job) {
+      return std::unexpected(BackgroundError::WOULD_BLOCK);
+    }
+
+    job = std::move(input);
+
+    return BackgroundTicket(job);
+  }
+
+  void service() noexcept override {
+  }
+
+  std::uint64_t capacityEpoch() const noexcept override {
+    return epoch;
+  }
+
+  void runOne() {
+    auto running = std::exchange(job, {});
+
+    if (!running) {
+      return;
+    }
+
+    std::expected<void, AsyncError> result;
+    std::thread worker([&] {
+      running->run(running->stopToken());
+      result = running->publish();
+    });
+
+    worker.join();
+    CHECK((result || result.error() == AsyncError::CANCELLED || result.error() == AsyncError::CLOSED));
+    ++epoch;
+  }
+};
+
+class Provider final : public MixedDocumentProvider {
+  SourceCredit credit_;
+  std::shared_ptr<SourceBudget> root_;
+
+public:
+  Provider(std::shared_ptr<SourceBudget> root, RasterImage value) : root_(std::move(root)), image(std::move(value)) {
+    credit_ = take(root_->reserve({4096, 0, 0, 0}));
+  }
+
+  RasterImage image;
+  std::atomic<unsigned> reads{};
+  std::atomic<unsigned> resolves{};
+  bool failed{};
+  bool invalidRevision{};
+  std::string_view first{"before\n"};
+  std::string_view last{"after\nlast\n"};
+  std::optional<ModelResource> linkResource;
+
+  std::shared_ptr<SourceBudget> budget() const noexcept override {
+    return root_;
+  }
+
+  bool hasGlobalOrigin() const noexcept override {
+    return true;
+  }
+
+  std::expected<MixedReadResult, SourceError> read(const MixedReadCommand &command, MixedSliceBuilder &builder,
+                                                   std::stop_token stop) override {
+    ++reads;
+
+    if (stop.stop_requested()) {
+      return std::unexpected(SourceError::CANCELLED);
+    }
+    if (failed) {
+      return std::unexpected(SourceError::IO_ERROR);
+    }
+    if (invalidRevision || command.revision.dataRevision != 1) {
+      return std::unexpected(SourceError::REVISION_CHANGED);
+    }
+
+    auto block = command.start.kind == SourceAnchorKind::ENTRY ? 0 : command.start.cursor.token[0];
+    auto offset = command.start.kind == SourceAnchorKind::ENTRY ? 0 : command.start.cursor.token[1];
+
+    if (block > 3) {
+      return std::unexpected(SourceError::INVALID_CURSOR);
+    }
+
+    while (block < 3 && builder.remainingFragments()) {
+      if (block == 1) {
+        auto result = builder.image({2, 1}, image);
+
+        if (!result) {
+          return std::unexpected(result.error());
+        }
+
+        ++block;
+        offset = 0;
+
+        continue;
+      }
+
+      const auto text = block == 0 ? first : last;
+
+      if (offset > text.size()) {
+        return std::unexpected(SourceError::INVALID_CURSOR);
+      }
+
+      const auto count = std::min(text.size() - static_cast<std::size_t>(offset), builder.remainingTextBytes());
+
+      if (!count && offset != text.size()) {
+        break;
+      }
+
+      std::array<MixedTextSpan, 1> link{};
+      std::span<const MixedTextSpan> spans;
+
+      if (block == 0 && offset == 0 && count && linkResource) {
+        link[0].end = count;
+        link[0].link = MixedAnchor{*linkResource, command.revision.dataRevision, MixedTextPosition{{3, 1}, 0}};
+        spans = link;
+      }
+
+      auto result =
+        builder.text({block + 1, 1}, offset, text.substr(offset, count), offset + count == text.size(), spans);
+
+      if (!result) {
+        return std::unexpected(result.error());
+      }
+
+      offset += count;
+
+      if (offset == text.size()) {
+        ++block;
+        offset = 0;
+      }
+    }
+
+    return MixedReadResult{{command.revision.source, {block, offset}},
+                           block == 3 ? SourceEdge::FINAL_END : SourceEdge::MORE};
+  }
+
+  std::expected<MixedAnchorResolution, SourceError> resolve(const MixedAnchor &anchor, std::uint64_t revision,
+                                                            std::stop_token) override {
+    ++resolves;
+
+    const auto block = std::visit(
+      [](const auto &position) {
+        return position.block;
+      },
+      anchor.position);
+
+    if (anchor.revision != revision) {
+      return std::unexpected(SourceError::REVISION_CHANGED);
+    }
+    if (!block.value || block.value > 3 || block.generation != 1) {
+      return std::unexpected(SourceError::ROW_NOT_FOUND);
+    }
+
+    return MixedAnchorResolution{anchor, {anchor.resource.identity, {block.value - 1, 0}}};
+  }
+};
+
+class Renderer final : public RasterRenderer {
+public:
+  RasterWriterProfile profile() const noexcept override {
+    return {1, 1, true, true, true};
+  }
+
+  std::expected<RasterPayload, SceneWriterError> prepare(const RasterCommand &, RasterPreparation &,
+                                                         std::stop_token) override {
+    return std::unexpected(SceneWriterError{SceneWriterErrorKind::PREPARATION_FAILED});
+  }
+};
+
+struct Fixture {
+  Executor executor;
+  std::shared_ptr<SourceBudget> budget = take(SourceBudget::create({.maxBytes = 64 * 1024 * 1024}));
+  RasterContext images = take(RasterContext::create({.budget = budget}));
+  std::shared_ptr<Provider> provider;
+  std::shared_ptr<MixedDocumentSource> source;
+  std::unique_ptr<Application> app;
+  std::unique_ptr<ManagedScene> scene;
+  ui::Ref<MixedDocumentView> reference;
+  ui::Ref<Button> other;
+  Node<MixedDocumentView> node;
+  CellSize size{9, 6};
+
+  Fixture() {
+    auto buffer = take(images.makeBuffer({4, 12}));
+
+    provider = std::make_shared<Provider>(budget, take(std::move(buffer).seal()));
+    source = take(MixedDocumentSource::create(provider, budget));
+
+    ApplicationOptions options;
+
+    options.backgroundExecutor = &executor;
+    options.raster.emplace();
+    options.raster->renderer = std::make_shared<Renderer>();
+    options.raster->writer.geometry = {{1, 2}, 1, RasterGeometryProvenance::EXPLICIT_OVERRIDE, images.domainId()};
+    options.raster->writer.profile = options.raster->renderer->profile();
+    options.raster->writer.limits.max_output_bytes = options.terminal.max_output_bytes;
+    options.raster->writer.output_capacity_bytes = options.terminal.max_output_bytes;
+    app = take(Application::create(options));
+    scene = take(ManagedScene::create(*app));
+    take(
+      ui::mount(*scene, ui::vbox(ui::mixedDocument(reference, source).flex(1), ui::button(other, "Other").onClick([] {
+      }))));
+    node = reference.node();
+    take(scene->focus(node));
+  }
+
+  ~Fixture() {
+    scene.reset();
+    executor.runOne();
+    app.reset();
+  }
+
+  void pump() {
+    take(app->scheduler().dispatch());
+    take(scene->afterDispatch(*app));
+    take(scene->prepare(*app, size));
+
+    if (!scene->usesPreparedLayout()) {
+      return;
+    }
+
+    const auto bounds = take(CellRect::from({}, size));
+
+    for (unsigned pass = 0; pass != 3; ++pass) {
+      take(app->tree().consumeFrameRequest());
+
+      std::optional<LayoutSnapshot> snapshot;
+
+      take(app->tree().frame([&] {
+        take(layoutTree(app->tree(), app->root(), bounds, bounds));
+        snapshot = take(scene->usesGeometrySnapshot()
+                          ? LayoutSnapshot::capture(app->tree(), app->root(), LayoutSnapshotProfile::GEOMETRY)
+                          : LayoutSnapshot::capture(app->tree(), app->root()));
+      }));
+      take(scene->prepareViews(*app, *snapshot));
+
+      if (take(app->tree().consumeFrameRequest()) != Invalidation::LAYOUT) {
+        break;
+      }
+    }
+
+    take(scene->completedLayout(*app));
+  }
+
+  void settle(unsigned turns = 24) {
+    for (unsigned index = 0; index < turns; ++index) {
+      pump();
+      executor.runOne();
+    }
+
+    pump();
+  }
+
+  void input(KeyEvent event) {
+    // Match Application's semantic interception followed by ordinary router delivery.
+    if (!take(scene->input(*app, event))) {
+      take(app->router().dispatch(event));
+    }
+  }
+
+  std::shared_ptr<const detail::MixedProjectionFrame> frame() {
+    std::shared_ptr<const detail::MixedProjectionFrame> result;
+
+    take(app->tree().read(node, [&](const MixedDocumentView &view) {
+      result = detail::MixedViewAccess::state(view).frame;
+    }));
+
+    return result;
+  }
+};
+
+class Capture final : public PaintContext, public RasterPaintContext {
+public:
+  explicit Capture(RasterPaintGeometry value) : metrics(value) {
+  }
+
+  RasterPaintGeometry metrics;
+  std::size_t images{};
+  std::vector<std::string> text;
+
+  std::expected<void, TreeError> submit(std::span<const RenderCommand> commands) override {
+    for (const auto &command : commands) {
+      if (const auto *run = std::get_if<TextCommand>(&command)) {
+        text.emplace_back(run->text.bytes());
+      }
+    }
+
+    return {};
+  }
+
+  RasterPaintContext *rasterPaint() noexcept override {
+    return this;
+  }
+
+  RasterPaintGeometry geometry() const noexcept override {
+    return metrics;
+  }
+
+  std::expected<void, RasterError> submit(RasterCommand command) override {
+    CHECK(command.image.valid());
+    ++images;
+
+    return {};
+  }
+};
+} // namespace
+
+TEST_CASE("mixed view mounts cold and paints only committed text/image state") {
+  Fixture f;
+  CHECK(f.provider->reads == 0);
+  CHECK(f.scene->usesPreparedLayout());
+  CHECK(f.scene->usesGeometrySnapshot());
+  CHECK(f.reference.node() == f.node);
+  CHECK(f.app->rasterGeometry()->resource_domain == f.images.domainId());
+  f.settle();
+  REQUIRE(f.frame());
+  const auto reads = f.provider->reads.load();
+  Capture capture(*f.app->rasterGeometry());
+
+  take(f.app->tree().frame([&] {
+    take(f.app->tree().paint(f.node, capture));
+  }));
+
+  CHECK(capture.images == 1);
+  CHECK(std::find(capture.text.begin(), capture.text.end(), ">") != capture.text.end());
+  CHECK(f.provider->reads == reads);
+}
+
+TEST_CASE("mixed view follows a typed text link with F6 and Enter") {
+  Fixture f;
+  f.provider->linkResource = f.source->resource();
+  f.settle();
+  REQUIRE(f.frame());
+  f.input(KeyEvent{.key = InputKey::F6});
+  f.input(KeyEvent{.key = InputKey::ENTER});
+  f.settle();
+
+  const auto status = take(mixedDocumentViewStatus(f.app->tree(), f.node));
+  REQUIRE(status.anchor);
+  REQUIRE(std::holds_alternative<MixedTextPosition>(status.anchor->position));
+  CHECK(status.anchor->resource == f.source->resource());
+  CHECK(std::get<MixedTextPosition>(status.anchor->position).block == RowId{3, 1});
+  CHECK(std::get<MixedTextPosition>(status.anchor->position).byteOffset == 0);
+  CHECK_FALSE(status.error);
+  CHECK(f.provider->resolves > 0);
+
+  const auto reads = f.provider->reads.load();
+  const auto resolves = f.provider->resolves.load();
+  Capture capture(*f.app->rasterGeometry());
+  take(f.app->tree().frame([&] {
+    take(f.app->tree().paint(f.node, capture));
+  }));
+  CHECK(std::find(capture.text.begin(), capture.text.end(), "after") != capture.text.end());
+  CHECK(std::find(capture.text.begin(), capture.text.end(), "last") != capture.text.end());
+  CHECK(f.provider->reads == reads);
+  CHECK(f.provider->resolves == resolves);
+}
+
+TEST_CASE("mixed layout demand retires with its view") {
+  Fixture f;
+  REQUIRE(f.scene->usesPreparedLayout());
+  REQUIRE(f.scene->usesGeometrySnapshot());
+  take(f.scene->remove(f.node));
+  CHECK_FALSE(f.scene->usesPreparedLayout());
+  CHECK_FALSE(f.scene->usesGeometrySnapshot());
+}
+
+TEST_CASE("mixed view arrows step inside a tall image in both directions") {
+  Fixture f;
+  f.settle();
+  take(scrollMixedDocument(*f.scene, f.node, 1));
+  f.settle();
+  auto start = take(mixedDocumentViewStatus(f.app->tree(), f.node));
+  REQUIRE(start.anchor);
+  REQUIRE(std::holds_alternative<MixedImagePosition>(start.anchor->position));
+  CHECK(std::get<MixedImagePosition>(start.anchor->position).fraction == 0);
+  f.input(KeyEvent{.key = InputKey::DOWN});
+  f.settle();
+  auto next = take(mixedDocumentViewStatus(f.app->tree(), f.node));
+  REQUIRE(next.anchor);
+  INFO("start row=", start.firstRow.value_or(9999), " next row=", next.firstRow.value_or(9999),
+       " error=", next.error ? static_cast<int>(*next.error) : -1);
+  CHECK(std::get<MixedImagePosition>(next.anchor->position).fraction > 0);
+  f.input(KeyEvent{.key = InputKey::UP});
+  f.settle();
+  CHECK(take(mixedDocumentViewStatus(f.app->tree(), f.node)).anchor == start.anchor);
+}
+
+TEST_CASE("failed mixed view preparation keeps the last good owning frame and does not spin") {
+  Fixture f;
+  f.settle();
+  auto old = f.frame();
+  REQUIRE(old);
+  f.provider->failed = true;
+  take(scrollMixedDocument(*f.scene, f.node, 1));
+  f.settle();
+  CHECK(f.frame() == old);
+  CHECK(take(mixedDocumentViewStatus(f.app->tree(), f.node)).error == SourceError::IO_ERROR);
+  const auto reads = f.provider->reads.load();
+  f.settle();
+  CHECK(f.provider->reads == reads);
+  f.provider->failed = false;
+  take(scrollMixedDocument(*f.scene, f.node, 0));
+  f.settle();
+  CHECK_FALSE(take(mixedDocumentViewStatus(f.app->tree(), f.node)).error);
+}
+
+TEST_CASE("initial mixed preparation error has a caption and one managed diagnostic") {
+  Fixture f;
+  unsigned reports{};
+  take(f.scene->onError([&](const ManagedDiagnostic &diagnostic) {
+    CHECK(diagnostic.error.source == SourceError::IO_ERROR);
+    ++reports;
+  }));
+  f.provider->failed = true;
+  f.settle();
+  CHECK_FALSE(f.frame());
+  CHECK(reports == 1);
+  Capture capture(*f.app->rasterGeometry());
+  take(f.app->tree().frame([&] {
+    take(f.app->tree().paint(f.node, capture));
+  }));
+  CHECK(std::find(capture.text.begin(), capture.text.end(), "Unable to prepare document.") != capture.text.end());
+  f.settle();
+  CHECK(reports == 1);
+  take(f.scene->onError({}));
+}
+
+TEST_CASE("mixed view participates in Tab and Shift Tab focus traversal") {
+  Fixture f;
+  auto button = f.other.node();
+  f.settle();
+  CHECK(take(f.app->router().focused()) == Node<Widget>(f.node));
+  f.input(KeyEvent{.key = InputKey::TAB});
+  CHECK(take(f.app->router().focused()) == Node<Widget>(button));
+  f.input(KeyEvent{.key = InputKey::TAB, .modifiers = {.shift = true}});
+  CHECK(take(f.app->router().focused()) == Node<Widget>(f.node));
+}
+
+TEST_CASE("late mixed completion cannot replace a newly bound source") {
+  Fixture f;
+  f.settle();
+  auto old = f.frame();
+  take(scrollMixedDocument(*f.scene, f.node, 1));
+  f.pump();
+  f.executor.runOne();
+  auto other = std::make_shared<Provider>(f.budget, f.provider->image);
+  other->first = "new book\n";
+  auto replacement = take(MixedDocumentSource::create(other, f.budget));
+  take(setMixedDocumentModel(*f.scene, f.node, replacement));
+  f.pump();
+  CHECK(f.frame() == old);
+  f.settle();
+  REQUIRE(f.frame());
+  CHECK(f.frame()->intent.request.resource == replacement->resource());
+  CHECK(f.frame()->intent.request.resource != old->intent.request.resource);
+}
+
+TEST_CASE("a queued mixed completion is revalidated after hide or resize before commit") {
+  Fixture f;
+  f.settle();
+  auto old = f.frame();
+  REQUIRE(old);
+  take(scrollMixedDocument(*f.scene, f.node, 1));
+  f.pump();
+  f.executor.runOne();
+
+  SUBCASE("hidden before scheduler dispatch") {
+    take(f.app->tree().setVisible(f.node, false));
+    f.pump();
+    CHECK(f.frame() == old);
+  }
+
+  SUBCASE("resized before scheduler dispatch") {
+    f.size.width += 4;
+    f.pump();
+    CHECK(f.frame() == old);
+    f.settle();
+    REQUIRE(f.frame());
+    CHECK(f.frame()->intent.viewport.width == f.size.width - 1);
+  }
+
+  SUBCASE("shrunk to focus gutter only") {
+    f.size.width = 1;
+    f.pump();
+    CHECK(f.frame() == old);
+    CHECK_FALSE(take(mixedDocumentViewStatus(f.app->tree(), f.node)).preparing);
+    take(f.app->tree().consumeFrameRequest());
+    take(f.scene->afterDispatch(*f.app));
+    CHECK(take(f.app->tree().consumeFrameRequest()) != Invalidation::LAYOUT);
+  }
+}
+
+TEST_CASE("hidden and removed mixed views retire owned jobs without source work in paint") {
+  Fixture f;
+  f.pump();
+  take(f.app->tree().setVisible(f.node, false));
+  f.pump();
+  f.executor.runOne();
+  f.settle();
+  CHECK_FALSE(f.frame());
+  take(f.app->tree().setVisible(f.node, true));
+  f.settle();
+  auto retained = f.frame();
+  REQUIRE(retained);
+  take(f.scene->remove(f.node));
+  f.executor.runOne();
+  take(f.app->scheduler().dispatch());
+  CHECK(retained->rows.size() > 0);
+  CHECK_FALSE(mixedDocumentViewStatus(f.app->tree(), f.node));
+}
+
+TEST_CASE("mixed view reflow retains a logical image anchor and rejects a deleted reveal") {
+  Fixture f;
+  f.settle();
+  take(scrollMixedDocument(*f.scene, f.node, 4));
+  f.settle();
+  auto before = take(mixedDocumentViewStatus(f.app->tree(), f.node));
+  REQUIRE(before.anchor);
+  REQUIRE(std::holds_alternative<MixedImagePosition>(before.anchor->position));
+  f.size.width = 13;
+  f.settle();
+  auto after = take(mixedDocumentViewStatus(f.app->tree(), f.node));
+  REQUIRE(after.anchor);
+  CHECK(std::get<MixedImagePosition>(after.anchor->position).block ==
+        std::get<MixedImagePosition>(before.anchor->position).block);
+  auto old = f.frame();
+  MixedAnchor deleted{f.source->resource(), 1, MixedTextPosition{{99, 1}, 0}};
+  take(revealMixedDocument(*f.scene, f.node, deleted));
+  f.settle();
+  CHECK(f.frame() == old);
+  CHECK(take(mixedDocumentViewStatus(f.app->tree(), f.node)).error == SourceError::ROW_NOT_FOUND);
+}

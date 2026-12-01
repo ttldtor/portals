@@ -3,6 +3,20 @@ project(PortalsPackageConsumer LANGUAGES CXX)
 
 find_package(Portals 0.2 CONFIG REQUIRED)
 
+add_executable(portals_mixed_document_consumer mixed_document.cpp)
+target_link_libraries(portals_mixed_document_consumer PRIVATE portals::core)
+set_target_properties(portals_mixed_document_consumer PROPERTIES CXX_EXTENSIONS OFF)
+if(WIN32)
+  target_sources(portals_mixed_document_consumer PRIVATE no_dialogs.cpp)
+endif()
+if(MSVC)
+  target_compile_options(portals_mixed_document_consumer PRIVATE /W4 /WX /permissive- /utf-8)
+else()
+  target_compile_options(portals_mixed_document_consumer PRIVATE -Wall -Wextra -Wpedantic -Werror)
+endif()
+add_test(NAME consumer.mixed-document COMMAND portals_mixed_document_consumer)
+set_tests_properties(consumer.mixed-document PROPERTIES TIMEOUT 30)
+
 # Compile the same gallery scenario against installed headers and libraries.
 add_executable(portals_canvas_gallery_consumer tests/canvas_gallery.cpp)
 target_link_libraries(portals_canvas_gallery_consumer PRIVATE portals::core)

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: BSL-1.0
 #include <portals/detail/budgeted_array.hpp>
 #include <portals/scene_writer.hpp>
+#include <portals/source_budget.hpp>
 
 #include "../render/diff_internal.hpp"
 #include "output_progress.hpp"
@@ -21,6 +22,8 @@
 namespace portals {
 namespace detail {
 struct RasterPreparationDomainState {
+  // The root quota is released after all domain fields and downstream allocations.
+  SourceCredit credit;
   RasterPreparationLimits limits;
   std::mutex mutex;
   std::size_t encoded{};
@@ -52,6 +55,8 @@ struct RasterPreparationStorage {
   bool charged{};
 
   ~RasterPreparationStorage() {
+    bytes.reset();
+
     if (charged) {
       const auto &domain = budget->domain;
       const std::lock_guard lock(domain->mutex);
@@ -442,9 +447,32 @@ RasterPreparationDomain::create(RasterPreparationLimits limits) {
   }
 
   try {
+    SourceCredit credit;
+
+    if (limits.budget) {
+      constexpr auto MAX = std::numeric_limits<std::size_t>::max();
+
+      if (limits.max_encoded_bytes > MAX - limits.max_scratch_bytes ||
+          limits.max_metadata_bytes > MAX - limits.max_encoded_bytes - limits.max_scratch_bytes) {
+        return std::unexpected(error(SceneWriterErrorKind::RESOURCE_LIMIT));
+      }
+
+      const auto bytes = limits.max_encoded_bytes + limits.max_scratch_bytes + limits.max_metadata_bytes;
+      auto reserved = limits.budget->reserve({bytes, 0, 0, 0});
+
+      if (!reserved) {
+        return std::unexpected(error(reserved.error() == SourceError::NO_MEMORY
+                                       ? SceneWriterErrorKind::ALLOCATION_FAILURE
+                                       : SceneWriterErrorKind::RESOURCE_LIMIT));
+      }
+
+      credit = std::move(*reserved);
+    }
+
     auto state = std::make_shared<detail::RasterPreparationDomainState>();
 
-    state->limits = limits;
+    state->credit = std::move(credit);
+    state->limits = std::move(limits);
 
     return RasterPreparationDomain(std::move(state));
   } catch (const std::bad_alloc &) {
@@ -468,6 +496,10 @@ RasterPreparationUsage RasterPreparationDomain::usage() const noexcept {
   const std::lock_guard lock(state_->mutex);
 
   return {state_->encoded, state_->scratch, state_->metadata, state_->allocations};
+}
+
+std::shared_ptr<SourceBudget> RasterPreparationDomain::budget() const noexcept {
+  return state_ ? state_->limits.budget : nullptr;
 }
 
 RasterPreparationBuffer::RasterPreparationBuffer(std::unique_ptr<detail::RasterPreparationStorage> storage) noexcept

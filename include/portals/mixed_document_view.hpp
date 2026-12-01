@@ -1,0 +1,86 @@
+// Copyright (c) 2026 ttldtor.
+// SPDX-License-Identifier: BSL-1.0
+#pragma once
+
+#include <portals/controls.hpp>
+#include <portals/mixed_document.hpp>
+
+namespace portals {
+class ManagedScene;
+struct ManagedError;
+
+namespace detail {
+struct MixedViewState;
+struct MixedViewAccess;
+} // namespace detail
+
+/** @brief Bounded mixed-document worker projection; no limit restricts logical paragraph length. */
+struct MixedDocumentViewConfig {
+  std::size_t maxFrameCells{16384};     ///< Maximum actual viewport cell area.
+  std::size_t maxFrameBytes{64 * 1024}; ///< Maximum owning text bytes in the published viewport.
+  std::size_t maxClusterBytes{4096};    ///< Maximum complete UTF-8 grapheme carry; larger clusters fail explicitly.
+  std::size_t workBytes{64 * 1024};     ///< Maximum input/copy/row work admitted per worker quantum.
+  std::int64_t maxPendingRows{4096};    ///< Saturating bound on queued relative navigation.
+};
+
+/** @brief Owning observation; reading it performs no source I/O or navigation. */
+struct MixedDocumentViewStatus {
+  std::uint64_t revision{};              ///< Requested positive source revision.
+  std::optional<MixedAnchor> anchor;     ///< First logical position of the last committed frame.
+  std::optional<std::uint64_t> firstRow; ///< Proven global visual row, absent without origin proof.
+  bool preparing{};                      ///< A complete replacement is being prepared.
+  bool finalEnd{};                       ///< Committed slice reaches definitive source end.
+  std::optional<SourceError> error;      ///< Last preparation error; old frame remains owned.
+};
+
+/** @brief Retained mixed viewport; source reads and text/image layout run on existing workers.
+ * Construct through ui::mixedDocument for automatic lifecycle and input integration.
+ * Paint only borrows a committed immutable frame and emits ordinary text and Canvas commands.
+ */
+class MixedDocumentView final : public SizedWidget {
+public:
+  /** @param width Captured text width policy. @param config Finite preparation limits.
+   * @param style Manual body and keyboard-focus appearances.
+   */
+  explicit MixedDocumentView(WidthPolicy width = {}, MixedDocumentViewConfig config = {}, ControlStyle style = {});
+  ~MixedDocumentView() override; ///< Retire this view without joining background jobs.
+  /** @param available Offered terminal cells. @return Bounded viewport preference, never document extent. */
+  std::expected<CellSize, TreeError> measure(CellSize available) override;
+  /** @param local Parent-relative allocation. @return Checked local geometry; no source preparation occurs. */
+  std::expected<void, TreeError> arrange(CellRect local) override;
+  /** @param context Synchronous frame sink. @return Exact sink/geometry error; no I/O, decode or worker wait. */
+  std::expected<void, TreeError> paint(PaintContext &context) override;
+  /** @return Manual owning style defaults beneath the theme. */
+  ComputedStyle styleDefaults() const override;
+
+  /** @return True for the read-only style selector. */
+  bool styleReadOnly() const noexcept override {
+    return true;
+  }
+
+private:
+  friend struct detail::MixedViewAccess;
+  std::shared_ptr<detail::MixedViewState> state_;
+};
+
+/** @param scene Live UI owner. @param node Mounted mixed viewport. @param anchor Typed link/search target.
+ * @return Deferred worker reveal admission, preserving the last good frame on failure.
+ */
+std::expected<void, ManagedError> revealMixedDocument(ManagedScene &scene, Node<MixedDocumentView> node,
+                                                      MixedAnchor anchor);
+/** @param scene Live UI owner. @param node Mounted view. @param rows Signed visual cell-row movement.
+ * @return Deferred navigation admission; image blocks scroll by rows rather than whole-page flips.
+ */
+std::expected<void, ManagedError> scrollMixedDocument(ManagedScene &scene, Node<MixedDocumentView> node,
+                                                      std::int64_t rows);
+/** @param scene Live UI owner. @param node Mounted view. @param source Cold replacement on the same budget root.
+ * @param revision Positive exact source revision.
+ * @return Deferred atomic replacement admission; old pixels/text remain owned until a complete new frame commits.
+ */
+std::expected<void, ManagedError> setMixedDocumentModel(ManagedScene &scene, Node<MixedDocumentView> node,
+                                                        std::shared_ptr<MixedDocumentSource> source,
+                                                        std::uint64_t revision = 1);
+/** @param tree UI owner. @param node Mounted view. @return Owning status or tree affinity/lifetime failure. */
+std::expected<MixedDocumentViewStatus, TreeError> mixedDocumentViewStatus(WidgetTree &tree,
+                                                                          Node<MixedDocumentView> node);
+} // namespace portals

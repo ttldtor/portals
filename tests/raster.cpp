@@ -2,7 +2,10 @@
 // SPDX-License-Identifier: BSL-1.0
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest.h>
+#include <portals/frame_stream.hpp>
 #include <portals/raster.hpp>
+#include <portals/raster_paint.hpp>
+#include <portals/source_budget.hpp>
 
 #include <algorithm>
 #include <array>
@@ -11,6 +14,7 @@
 #include <cstdlib>
 #include <limits>
 #include <new>
+#include <semaphore>
 #include <thread>
 #include <type_traits>
 #include <vector>
@@ -59,11 +63,52 @@ void operator delete[](void *value, std::size_t) noexcept {
 namespace {
 using namespace portals;
 
-template <class T> T take(std::expected<T, RasterError> result) {
+template <class T, class E> T take(std::expected<T, E> result) {
   REQUIRE(result);
 
   return std::move(*result);
 }
+
+std::shared_ptr<SourceBudget> sharedBudget(std::size_t bytes = 64 * 1024) {
+  return take(SourceBudget::create({.maxBytes = bytes}));
+}
+
+class BudgetWake final : public detail::FrameStreamWake {
+public:
+  BudgetWake(std::shared_ptr<SourceBudget> root, const RasterContext &context, std::size_t &released_usage) noexcept
+      : root_(std::move(root)), context_(context), released_usage_(released_usage) {
+  }
+
+  ~BudgetWake() override {
+    // Host cleanup can inspect accounting without reentering a held domain lock.
+    released_usage_ = root_->usage().bytes;
+    (void)context_.usage();
+  }
+
+  bool reservePublication() noexcept override {
+    return true;
+  }
+
+  void notify() noexcept override {
+    if (block.exchange(false)) {
+      entered.release();
+      resume.acquire();
+    }
+  }
+
+  std::size_t metadataBytes() const noexcept override {
+    return sizeof(BudgetWake);
+  }
+
+  std::atomic<bool> block{};
+  std::binary_semaphore entered{0};
+  std::binary_semaphore resume{0};
+
+private:
+  std::shared_ptr<SourceBudget> root_;
+  const RasterContext &context_;
+  std::size_t &released_usage_;
+};
 
 static_assert(!std::is_copy_constructible_v<RasterContext>);
 static_assert(!std::is_copy_constructible_v<WritableRaster>);
@@ -477,5 +522,317 @@ TEST_CASE("seal and close linearize concurrent ownership transfer") {
     CHECK(context.usage().resident_bytes == 0);
     CHECK(context.usage().resources == 0);
   }
+}
+
+TEST_CASE("shared raster roots reject exhaustion before domain or pixel allocation") {
+  auto empty_root = sharedBudget(SourceBudget::ROOT_METADATA_BYTES);
+
+  allocation_test::fail = true;
+  auto rejected_domain = RasterContext::create({.budget = empty_root});
+  allocation_test::fail = false;
+
+  REQUIRE_FALSE(rejected_domain);
+  CHECK(rejected_domain.error().kind == RasterErrorKind::RESOURCE_LIMIT);
+  CHECK(empty_root->usage().bytes == SourceBudget::ROOT_METADATA_BYTES);
+
+  auto root = sharedBudget();
+  auto context = take(RasterContext::create({.budget = root}));
+  const auto baseline = context.usage();
+  auto text_credit = take(root->reserve({root->options().maxBytes - root->usage().bytes, 0, 0, 0}));
+
+  allocation_test::fail = true;
+  auto rejected_image = context.makeBuffer({1, 1});
+  auto rejected_stream = context.makeFrameStream();
+  allocation_test::fail = false;
+
+  REQUIRE_FALSE(rejected_image);
+  REQUIRE_FALSE(rejected_stream);
+  CHECK(rejected_image.error().kind == RasterErrorKind::RESOURCE_LIMIT);
+  CHECK(rejected_stream.error().kind == RasterErrorKind::RESOURCE_LIMIT);
+  CHECK(context.usage().metadata_bytes == baseline.metadata_bytes);
+  CHECK(context.usage().resources == 0);
+  CHECK(root->usage().bytes == root->options().maxBytes);
+}
+
+TEST_CASE("full shared raster allocation remains charged through aliases and a tiny crop") {
+  CHECK_FALSE(RasterImage{}.budget());
+
+  auto plain = take(RasterContext::create());
+  auto unbudgeted = take(std::move(take(plain.makeBuffer({1, 1}))).seal());
+
+  CHECK_FALSE(unbudgeted.budget());
+
+  auto root = sharedBudget();
+  const auto root_only = root->usage().bytes;
+  RasterCommand crop;
+  RasterImage alias;
+  std::size_t retained{};
+
+  {
+    auto context = take(RasterContext::create({.budget = root}));
+    auto image = take(std::move(take(context.makeBuffer({16, 16}))).seal());
+
+    crop.image = image;
+    crop.source = {7, 7, 1, 1};
+    alias = image;
+    retained = root->usage().bytes;
+    CHECK(retained - root_only >= image.pixels().size());
+    context.close();
+    image = {};
+    CHECK(root->usage().bytes == retained);
+  }
+
+  CHECK(root->usage().bytes == retained);
+  alias = {};
+  CHECK(root->usage().bytes == retained);
+  CHECK(crop.image.pixels().size() == 16 * 16 * 3);
+
+  allocation_test::fail = true;
+  auto actual_root = crop.image.budget();
+  allocation_test::fail = false;
+
+  CHECK(actual_root == root);
+  crop = {};
+  CHECK(root->usage().bytes == root_only);
+}
+
+TEST_CASE("local raster caps remain independent of an abundant shared root") {
+  auto root = sharedBudget();
+  RasterOptions options;
+
+  options.budget = root;
+  options.max_resident_bytes = 3;
+
+  auto context = take(RasterContext::create(options));
+  auto buffer = take(context.makeBuffer({1, 1}));
+  const auto charged = root->usage().bytes;
+  auto rejected = context.makeBuffer({1, 1});
+
+  REQUIRE_FALSE(rejected);
+  CHECK(rejected.error().kind == RasterErrorKind::RESOURCE_LIMIT);
+  CHECK(root->usage().bytes == charged);
+  CHECK(context.usage().resident_bytes == 3);
+}
+
+TEST_CASE("shared raster allocation and stream failures roll back both ledgers") {
+  auto root = sharedBudget();
+  const auto root_only = root->usage().bytes;
+
+  allocation_test::fail = true;
+  auto rejected_context = RasterContext::create({.budget = root});
+  allocation_test::fail = false;
+
+  REQUIRE_FALSE(rejected_context);
+  CHECK(rejected_context.error().kind == RasterErrorKind::ALLOCATION_FAILURE);
+  CHECK(root->usage().bytes == root_only);
+
+  auto context = take(RasterContext::create({.budget = root}));
+  const auto baseline = root->usage().bytes;
+  const auto local_metadata = context.usage().metadata_bytes;
+
+  for (std::ptrdiff_t admitted_allocations : {0, 1}) {
+    allocation_test::remaining = admitted_allocations;
+    auto rejected = context.makeBuffer({4, 4});
+    allocation_test::remaining = -1;
+
+    REQUIRE_FALSE(rejected);
+    CHECK(rejected.error().kind == RasterErrorKind::ALLOCATION_FAILURE);
+    CHECK(root->usage().bytes == baseline);
+    CHECK(context.usage().metadata_bytes == local_metadata);
+    CHECK(context.usage().resident_bytes == 0);
+    CHECK(context.usage().resources == 0);
+  }
+
+  allocation_test::fail = true;
+  auto rejected_stream = context.makeFrameStream();
+  allocation_test::fail = false;
+
+  REQUIRE_FALSE(rejected_stream);
+  CHECK(rejected_stream.error().kind == RasterErrorKind::ALLOCATION_FAILURE);
+  CHECK(root->usage().bytes == baseline);
+  CHECK(context.usage().metadata_bytes == local_metadata);
+
+  auto writable = take(context.makeBuffer({4, 4}));
+  const auto charged = root->usage().bytes;
+
+  context.close();
+  CHECK(std::move(writable).seal().error().kind == RasterErrorKind::CLOSED);
+  CHECK(root->usage().bytes == charged);
+  writable = {};
+  CHECK(root->usage().bytes == baseline);
+}
+
+TEST_CASE("shared stream and prepaid attachment metadata release only after their final owners") {
+  using Access = detail::FrameStreamAccess;
+  auto root = sharedBudget();
+  auto context = take(RasterContext::create({.budget = root}));
+  const auto domain_bytes = root->usage().bytes;
+
+  {
+    auto stream = take(context.makeFrameStream());
+    const auto stream_bytes = root->usage().bytes;
+
+    CHECK(stream_bytes > domain_bytes);
+
+    auto capacity = take(root->reserve({root->options().maxBytes - stream_bytes, 0, 0, 0}));
+
+    allocation_test::fail = true;
+    auto exhausted = Access::reserveAttachment(stream.consumer, context.domainId(), sizeof(BudgetWake));
+    allocation_test::fail = false;
+
+    REQUIRE_FALSE(exhausted);
+    CHECK(exhausted.error().kind == RasterErrorKind::RESOURCE_LIMIT);
+    capacity = {};
+    CHECK(root->usage().bytes == stream_bytes);
+
+    allocation_test::fail = true;
+    auto failed_reservation = Access::reserveAttachment(stream.consumer, context.domainId(), sizeof(BudgetWake));
+    allocation_test::fail = false;
+
+    REQUIRE_FALSE(failed_reservation);
+    CHECK(failed_reservation.error().kind == RasterErrorKind::ALLOCATION_FAILURE);
+    CHECK(root->usage().bytes == stream_bytes);
+
+    auto overflow =
+      Access::reserveAttachment(stream.consumer, context.domainId(), std::numeric_limits<std::size_t>::max());
+
+    REQUIRE_FALSE(overflow);
+    CHECK(overflow.error().kind == RasterErrorKind::RESOURCE_LIMIT);
+    CHECK(root->usage().bytes == stream_bytes);
+
+    auto reservation = take(Access::reserveAttachment(stream.consumer, context.domainId(), sizeof(BudgetWake)));
+    auto pin = reservation.metadataPin();
+    const auto attached_bytes = root->usage().bytes;
+    std::size_t during_cleanup{};
+    auto wake = std::make_shared<BudgetWake>(root, context, during_cleanup);
+
+    allocation_test::fail = true;
+    auto failed_attach = Access::attach(stream.consumer, std::move(reservation), wake);
+    allocation_test::fail = false;
+
+    REQUIRE_FALSE(failed_attach);
+    CHECK(failed_attach.error().kind == RasterErrorKind::ALLOCATION_FAILURE);
+    CHECK(reservation.valid());
+    CHECK(root->usage().bytes == attached_bytes);
+    REQUIRE(Access::attach(stream.consumer, std::move(reservation), wake));
+    Access::detach(stream.consumer);
+    wake.reset();
+    CHECK(during_cleanup == attached_bytes);
+    CHECK(root->usage().bytes == attached_bytes);
+    pin.reset();
+    CHECK(root->usage().bytes == stream_bytes);
+  }
+
+  CHECK(root->usage().bytes == domain_bytes);
+}
+
+TEST_CASE("shared stream endpoints retain their domain after context close and destruction") {
+  auto root = sharedBudget();
+  const auto root_only = root->usage().bytes;
+  FrameStream stream;
+  std::size_t retained{};
+
+  {
+    auto context = take(RasterContext::create({.budget = root}));
+
+    stream = take(context.makeFrameStream());
+    retained = root->usage().bytes;
+    context.close();
+    CHECK(root->usage().bytes == retained);
+  }
+
+  CHECK(root->usage().bytes == retained);
+  stream.consumer = {};
+  CHECK(root->usage().bytes == retained);
+  stream.producer = {};
+  CHECK(root->usage().bytes == root_only);
+}
+
+TEST_CASE("in-flight frame wake retains shared quota beyond detach until host cleanup") {
+  using Access = detail::FrameStreamAccess;
+  auto root = sharedBudget();
+  auto context = take(RasterContext::create({.budget = root}));
+  auto stream = take(context.makeFrameStream());
+  auto image = take(std::move(take(context.makeBuffer({1, 1}))).seal());
+  const auto baseline = root->usage().bytes;
+  std::size_t during_cleanup{};
+  auto wake = std::make_shared<BudgetWake>(root, context, during_cleanup);
+
+  REQUIRE(Access::attach(stream.consumer, context.domainId(), wake));
+
+  const auto registered = root->usage().bytes;
+  auto *blocked_wake = wake.get();
+  std::atomic<bool> published{};
+
+  wake->block.store(true);
+
+  std::jthread publisher([&] {
+    published.store(stream.producer.publish(image).has_value());
+  });
+  const bool entered = wake->entered.try_acquire_for(std::chrono::seconds{2});
+
+  if (entered) {
+    Access::detach(stream.consumer);
+    CHECK(root->usage().bytes == registered);
+    wake.reset();
+  }
+
+  blocked_wake->resume.release();
+  publisher.join();
+  REQUIRE(entered);
+  CHECK(published.load());
+  CHECK(during_cleanup == registered);
+  CHECK(root->usage().bytes == baseline);
+}
+
+TEST_CASE("concurrent raster contexts and text storage share one root without overbooking") {
+  constexpr std::size_t WORKERS = 8;
+  auto root = sharedBudget();
+  auto text_credit = take(root->reserve({8192, 1, 0, 0}));
+  auto text_storage = take(SourceArena::create(std::move(text_credit)));
+  auto first = take(RasterContext::create({.budget = root}));
+  auto second = take(RasterContext::create({.budget = root}));
+  const auto baseline = root->usage().bytes;
+  auto sample = take(first.makeBuffer({1, 1}));
+  const auto image_bytes = root->usage().bytes - baseline;
+
+  sample = {};
+
+  auto other_text = take(root->reserve({root->options().maxBytes - baseline - image_bytes, 0, 0, 0}));
+  std::barrier rendezvous(static_cast<std::ptrdiff_t>(WORKERS + 1));
+  std::atomic<unsigned> accepted{};
+  std::atomic<unsigned> rejected{};
+  std::vector<std::jthread> workers;
+
+  for (std::size_t index = 0; index < WORKERS; ++index) {
+    workers.emplace_back([&, index] {
+      rendezvous.arrive_and_wait();
+
+      auto image = (index % 2 ? first : second).makeBuffer({1, 1});
+
+      if (image) {
+        ++accepted;
+      } else if (image.error().kind == RasterErrorKind::RESOURCE_LIMIT) {
+        ++rejected;
+      }
+
+      rendezvous.arrive_and_wait();
+      rendezvous.arrive_and_wait();
+    });
+  }
+
+  rendezvous.arrive_and_wait();
+  rendezvous.arrive_and_wait();
+  CHECK(accepted == 1);
+  CHECK(rejected == WORKERS - 1);
+  CHECK(root->usage().bytes == root->options().maxBytes);
+  CHECK(root->usage().pages == 1);
+  CHECK(root->usage().work == 0);
+  CHECK(root->usage().consumers == 0);
+  rendezvous.arrive_and_wait();
+  workers.clear();
+  CHECK(first.usage().resources == 0);
+  CHECK(second.usage().resources == 0);
+  CHECK(root->usage().bytes == root->options().maxBytes - image_bytes);
 }
 } // namespace

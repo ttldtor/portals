@@ -1954,6 +1954,10 @@ WidthPolicy Application::widthPolicy() const noexcept {
   return state_->options.widthPolicy;
 }
 
+std::optional<RasterPaintGeometry> Application::rasterGeometry() const noexcept {
+  return state_->options.raster ? std::optional(state_->options.raster->writer.geometry) : std::nullopt;
+}
+
 SchedulerTime Application::now() const noexcept {
   if (state_->clock.read) {
     return state_->clock.read(state_->clock.context);

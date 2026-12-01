@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: BSL-1.0
 #include "support/vt_oracle.hpp"
 #include <portals/scene_writer.hpp>
+#include <portals/source_budget.hpp>
 
 #include <algorithm>
 #include <array>
@@ -829,9 +830,82 @@ void sharedWorkAdmission() {
           overflowing.error().kind == SceneWriterErrorKind::WORK_LIMIT && preparation.spend(0).has_value(),
         "exhausted work admission wrapped, overran or rejected a zero-work cancellation probe");
 }
+
+void sharedPreparationRoot() {
+  auto root = SourceBudget::create({.maxBytes = 16 * 1024});
+
+  check(root.has_value(), "shared preparation root creation failed");
+
+  if (!root) {
+    return;
+  }
+
+  const auto baseline = (*root)->usage().bytes;
+  RasterPreparationLimits limits;
+
+  limits.max_encoded_bytes = 1024;
+  limits.max_scratch_bytes = 1024;
+  limits.max_metadata_bytes = 4096;
+  limits.budget = *root;
+
+  constexpr std::size_t QUOTA = 6144;
+  std::optional<RasterPayload> retained;
+
+  {
+    auto domain = RasterPreparationDomain::create(limits);
+
+    check(domain && domain->budget() == *root, "preparation root was not retained");
+
+    if (!domain) {
+      return;
+    }
+
+    check((*root)->usage().bytes == baseline + QUOTA, "complete preparation quota was not precharged");
+
+    auto text = (*root)->reserve({4096, 0, 0, 0});
+    auto denied = RasterPreparationDomain::create(limits);
+
+    check(text && !denied && denied.error().kind == SceneWriterErrorKind::RESOURCE_LIMIT,
+          "text and preparation domains did not share one capacity limit");
+    check((*root)->usage().bytes == baseline + QUOTA + 4096, "failed preparation admission leaked root credit");
+
+    RasterPreparation preparation(*domain);
+    auto buffer = preparation.allocateEncoded(128);
+
+    check(buffer.has_value(), "shared-root encoded buffer failed");
+
+    if (!buffer) {
+      return;
+    }
+
+    auto payload = std::move(*buffer).seal();
+
+    check(payload.has_value(), "shared-root payload seal failed");
+
+    if (!payload) {
+      return;
+    }
+
+    retained = *payload;
+  }
+
+  check(retained && retained->bytes().size() == 128 && (*root)->usage().bytes == baseline + QUOTA,
+        "payload alias released the preparation quota before its storage");
+  retained.reset();
+  check((*root)->usage().bytes == baseline, "final preparation payload did not release root quota");
+
+  limits.max_encoded_bytes = std::numeric_limits<std::size_t>::max();
+
+  auto overflow = RasterPreparationDomain::create(limits);
+
+  check(!overflow && overflow.error().kind == SceneWriterErrorKind::RESOURCE_LIMIT &&
+          (*root)->usage().bytes == baseline,
+        "preparation root reservation overflowed or changed usage on failure");
+}
 } // namespace
 
 int main() {
+  sharedPreparationRoot();
   sharedWorkAdmission();
   qualifiedOpaqueUpdates();
   lateBaselineAndDamage();

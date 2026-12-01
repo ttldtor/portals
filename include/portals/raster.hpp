@@ -9,6 +9,8 @@
 #include <span>
 
 namespace portals {
+class SourceBudget;
+
 /** @brief Positive RGB24 image dimensions, measured in pixels. */
 struct RasterExtent {
   std::int32_t width{};  ///< Number of pixels in each row.
@@ -76,13 +78,17 @@ struct RasterError {
   RasterResourceId id{};                                   ///< Related domain/resource, or zero if unavailable.
 };
 
-/** @brief Configurable hard limits for one resource domain; every limit must be positive. */
+/** @brief Configurable hard limits for one resource domain; every numeric limit must be positive.
+ * Shared admission is additive to these limits. Metadata usage follows implementation object
+ * sizes, so adding bookkeeping can change exact metadata thresholds even without a shared root.
+ */
 struct RasterOptions {
   std::size_t max_pixels{1920 * 1080};              ///< Maximum pixel count of one resident resource.
   std::size_t max_resource_bytes{8 * 1024 * 1024};  ///< Maximum full pixel allocation of one resource.
   std::size_t max_resident_bytes{32 * 1024 * 1024}; ///< Maximum sum of all retained pixel allocations.
   std::size_t max_metadata_bytes{4 * 1024 * 1024};  ///< Maximum logical domain/storage bookkeeping bytes.
   std::size_t max_copy_work{64 * 1024 * 1024};      ///< Maximum bytes initialized or copied by one operation.
+  std::shared_ptr<SourceBudget> budget{}; ///< Optional shared byte ledger; null keeps independent domain admission.
 };
 
 /** @brief Owning snapshot of logical domain charges, including in-flight allocation reservations.
@@ -131,6 +137,13 @@ public:
    * @return Nonzero domain/value identity, or zero identity for an empty image.
    */
   [[nodiscard]] RasterResourceId id() const noexcept;
+
+  /** @brief Get the root that admitted this full allocation, without allocating.
+   * @return Actual shared root, or null for empty/unbudgeted images. Every image alias retains
+   * the full pixel and bookkeeping charge until the final storage owner is destroyed, including
+   * after context close. Raster admission uses root bytes only, not pages/work/consumers.
+   */
+  [[nodiscard]] std::shared_ptr<SourceBudget> budget() const noexcept;
 
   /** @brief Test whether this handle owns pixels.
    * @return Whether the image is nonempty.

@@ -139,6 +139,11 @@ struct SceneActivity {
 
   virtual void cancel() noexcept = 0;
 
+  // An activity can need layout snapshots without mounting a model-backed row host.
+  virtual bool requiresPreparedLayout() const noexcept {
+    return false;
+  }
+
   virtual void layoutPrepared(const LayoutSnapshot &) noexcept {
   }
 
@@ -1892,7 +1897,7 @@ public:
                                                      SpinnerLabelResolver resolver = {});
 
   bool usesPreparedLayout() const noexcept override;
-  /** @return True only while this scene owns ordinary scroll areas needing copied geometry. */
+  /** @return True while mounted scroll areas or active prepared-layout activities need copied geometry. */
   bool usesGeometrySnapshot() const noexcept override;
   /** @return True while any mounted scroll registration requires the session input profile,
    * including hidden, disabled or read-only controls; ordinary scenes return false without a walk.
