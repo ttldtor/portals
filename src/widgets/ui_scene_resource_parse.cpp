@@ -439,7 +439,7 @@ private:
   const ControlPropertyDescriptor *descriptor(std::string_view path) const {
     // Mode belongs to both Chart and DocumentView. Parsing preserves the chosen value;
     // the existing resolved type mask validates which owning settings bag is allowed.
-    static constexpr std::array<std::string_view, 4> MODE_NAMES{"LINE", "CANDLES", "text", "hex"};
+    static constexpr std::array<std::string_view, 6> MODE_NAMES{"LINE", "CANDLES", "BARS", "OHLC", "text", "hex"};
     static constexpr ControlPropertyDescriptor MODE{"mode", ControlPropertyKind::ENUMERATION, 1, MODE_NAMES};
     if (path == "mode") {
       return &MODE;
@@ -881,14 +881,16 @@ private:
           chartMode =
             registered && detail::ResourceAccess::entry(options_.registry, *registered).virtualView == "Chart";
         }
-        if (resolved && ((chartMode && index >= 2) || (resolved->base == "DocumentView" && index < 2))) {
+        const bool documentMode = value == "text" || value == "hex";
+
+        if (resolved && ((chartMode && documentMode) || (resolved->base == "DocumentView" && !documentMode))) {
           return std::unexpected(document_.propertyFailure(Code::INVALID_VALUE, offset, type, path));
         }
-        if (index < 2) {
+        if (!documentMode) {
           settings.mode = static_cast<ChartMode>(index);
         } else {
           auto document = std::make_shared<ControlDocumentSettings>(settings.documentSettings());
-          document->mode = static_cast<DocumentViewMode>(index - 2);
+          document->mode = value == "text" ? DocumentViewMode::TEXT : DocumentViewMode::HEX;
           settings.document = std::move(document);
         }
       } else if (path == "syntax") {

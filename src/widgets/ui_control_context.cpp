@@ -68,8 +68,8 @@ constexpr std::array<std::string_view, 6> DIALOG_BUTTON_NAMES{
 constexpr std::array<std::string_view, 2> CLOSE_PLACEMENT_NAMES{"START", "END"};
 constexpr std::array<std::string_view, 2> DIALOG_MODE_NAMES{"MODAL", "NON_MODAL"};
 constexpr std::array<std::string_view, 3> DIALOG_PLACEMENT_NAMES{"CENTER", "BELOW_START", "ABOVE_START"};
-constexpr std::array<std::string_view, 2> CHART_MODE_NAMES{"LINE", "CANDLES"};
-constexpr std::array<std::string_view, 2> CHART_GLYPH_NAMES{"ASCII", "BOX_DRAWING"};
+constexpr std::array<std::string_view, 4> CHART_MODE_NAMES{"LINE", "CANDLES", "BARS", "OHLC"};
+constexpr std::array<std::string_view, 3> CHART_GLYPH_NAMES{"ASCII", "BOX_DRAWING", "BLOCKS"};
 constexpr std::array<std::string_view, 2> DOCUMENT_MODE_NAMES{"text", "hex"};
 constexpr std::array<std::string_view, 3> DOCUMENT_SYNTAX_NAMES{"auto", "preview", "exact"};
 constexpr std::array<std::string_view, 3> DOCUMENT_MODIFIER_NAMES{"SHIFT", "ALT", "CTRL"};
@@ -1323,9 +1323,9 @@ template <class T> bool validValue(const T &value, std::size_t index) noexcept {
   } else if constexpr (std::same_as<T, DataContentPolicy>) {
     return value == DataContentPolicy::KEEP_BODY || value == DataContentPolicy::REPLACE;
   } else if constexpr (std::same_as<T, ChartMode>) {
-    return value == ChartMode::LINE || value == ChartMode::CANDLES;
+    return value == ChartMode::LINE || value == ChartMode::CANDLES || value == ChartMode::BARS || value == ChartMode::OHLC;
   } else if constexpr (std::same_as<T, ChartGlyphSet>) {
-    return value == ChartGlyphSet::ASCII || value == ChartGlyphSet::BOX_DRAWING;
+    return value == ChartGlyphSet::ASCII || value == ChartGlyphSet::BOX_DRAWING || value == ChartGlyphSet::BLOCKS;
   } else if constexpr (std::same_as<T, ScrollAxis>) {
     return value == ScrollAxis::HORIZONTAL || value == ScrollAxis::VERTICAL;
   } else if constexpr (std::same_as<T, ScrollBarPolicy>) {

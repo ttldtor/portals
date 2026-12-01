@@ -7,6 +7,14 @@ planned work is not included. An **Unreleased** heading has no publication date.
 
 ### Added
 
+- Chart adds bars, OHLC ticks, adjustable column width and Unicode/ASCII/custom
+  glyph profiles. Optional subcell rendering uses half-row candles/bars and
+  Braille lines. Model projections support moving-average overlays and per-row
+  colors; preparation owns the visible output and obeys a configurable cell budget.
+  Complete price/volume/RSI and style examples are documented in both themes.
+  Default whole-cell behavior remains available. Public Chart type layouts changed:
+  rebuild the SDK and its consumers together; this is not a binary-compatible update.
+
 - Controls can opt into shadows independently of frames through scoped `ui::shadow`
   stages, typed declarations or runtime PSS. Overlay shadows preserve underlying
   text while tinting known colors; solid shadows use a configurable background.
