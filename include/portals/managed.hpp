@@ -144,6 +144,11 @@ struct SceneActivity {
     return false;
   }
 
+  // Capture-driven activities opt into the existing native pointer-motion profile.
+  virtual bool requiresPointerMotion() const noexcept {
+    return false;
+  }
+
   virtual void layoutPrepared(const LayoutSnapshot &) noexcept {
   }
 

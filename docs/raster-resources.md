@@ -112,3 +112,5 @@ public headers; this is source compatibility, not a stable DLL ABI promise.
 See [renderer](render.md), [Canvas and charts](chart.md), and the public
 [raster resource](../include/portals/raster.hpp) and
 [raster paint](../include/portals/raster_paint.hpp) references for checked results.
+
+[large image viewport](image-viewport.md).

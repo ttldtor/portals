@@ -117,3 +117,5 @@ sinks. В `RenderCommand` остаются только text/fill alternatives. 
 Связанные материалы: [renderer](render.md), [Canvas и графики](chart.md),
 [raster resource](../../include/portals/raster.hpp) и
 [raster paint](../../include/portals/raster_paint.hpp).
+
+[просмотр большого изображения](image-viewport.md).

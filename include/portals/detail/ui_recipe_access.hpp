@@ -10,6 +10,7 @@
 
 namespace portals {
 struct SearchItem;
+class ImageViewport;
 
 namespace detail {
 struct FindExternalBinding;
@@ -844,6 +845,8 @@ struct Access {
       return "Slider";
     } else if constexpr (std::same_as<T, ScrollArea>) {
       return "ScrollArea";
+    } else if constexpr (std::same_as<T, ImageViewport>) {
+      return "ImageViewport";
     } else if constexpr (std::same_as<T, DocumentView>) {
       return "DocumentView";
     } else if constexpr (std::same_as<T, LogView>) {

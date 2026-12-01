@@ -10,6 +10,7 @@
 #include <portals/ui_document_view.hpp>
 #include <portals/ui_find_bar.hpp>
 #include <portals/ui_form_field.hpp>
+#include <portals/ui_image_viewport.hpp>
 #include <portals/ui_layout.hpp>
 #include <portals/ui_log_view.hpp>
 #include <portals/ui_menu.hpp>

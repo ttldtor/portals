@@ -181,6 +181,14 @@ bool ManagedScene::usesGeometrySnapshot() const noexcept {
 }
 
 bool ManagedScene::requiresPointerMotion() const noexcept {
+  if (std::ranges::any_of(asyncActivities_, [](const auto &weak) {
+        const auto activity = weak.lock();
+
+        return activity && activity->active() && activity->requiresPointerMotion();
+      })) {
+    return true;
+  }
+
   return std::ranges::any_of(entries_, [this](const auto &entry) {
     if (entry->removed) {
       return false;
