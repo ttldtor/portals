@@ -16,14 +16,21 @@ struct SixelRendererOptions {
    * Cancellation is still checked at most 4096 logical work units apart.
    */
   std::size_t work_reservation_units{1};
+  /** @brief Optional single-pass staging block size in bytes; 0 retains two-pass encoding.
+   * Positive values up to 1 MiB enable at most 64 temporary scratch blocks.
+   * Scratch, encoded, metadata, allocation and work limits remain independent;
+   * final exact encoded storage is admitted while staging is still charged.
+   * All staging is released before return, including on failure or cancellation.
+   */
+  std::size_t staging_chunk_bytes{};
 };
 
 /** @brief Create an optional RGB332 SIXEL provider without terminal I/O or detection.
  * @param qualifiedProfile Explicit host qualification, including nonzero identity/revision
  * and the writer's three required erase/padding guarantees plus screen_origin=true.
  * Identity does not detect a host; the output owner must establish the qualified screen-origin mode.
- * @param options Encoded extent cap and optional work reservation size; preparation services separately bound memory,
- * encoded bytes and work. Large/high-entropy images can exceed their default work cap.
+ * @param options Encoded extent, work reservation and optional staging bounds; preparation services separately bound
+ * memory, encoded bytes and work. Large/high-entropy images can exceed their default work cap.
  * @return Shared, concurrently usable renderer, or INVALID_ARGUMENT, UNSUPPORTED_PROFILE
  * or ALLOCATION_FAILURE. No terminal state changes on success or failure.
  * @note Each call uses nearest-neighbor scaling and a complete fixed RGB332 palette.

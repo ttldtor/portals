@@ -329,7 +329,14 @@ private:
 
 struct Fixture {
   RasterContext resources = require(RasterContext::create());
-  std::shared_ptr<RasterRenderer> renderer = require(createSixelRenderer(PROFILE));
+  std::shared_ptr<RasterRenderer> renderer;
+
+  explicit Fixture(std::size_t staging = 0) {
+    SixelRendererOptions options;
+
+    options.staging_chunk_bytes = staging;
+    renderer = require(createSixelRenderer(PROFILE, options));
+  }
 
   RasterImage image(RasterExtent size, bool uniform = false) {
     auto writable = require(resources.makeBuffer(size));
@@ -398,8 +405,8 @@ void comparePixels(const RasterCommand &command, const SixelOracle &decoded) {
   }
 }
 
-void semanticFrames() {
-  Fixture fixture;
+void semanticFrames(std::size_t staging = 0) {
+  Fixture fixture(staging);
 
   for (int height : {1, 2, 5, 6, 7, 11, 12, 13}) {
     auto command = fixture.command(fixture.image({9, height}), {0, 0, 9, height}, {0, 0, 9, height});
@@ -456,8 +463,8 @@ void semanticFrames() {
         "RGB black is opaque color zero rather than transparent background");
 }
 
-void unscaledSourceSelection() {
-  Fixture fixture;
+void unscaledSourceSelection(std::size_t staging = 0) {
+  Fixture fixture(staging);
   constexpr RasterExtent EXTENT{11, 13};
   constexpr std::size_t SOURCE_STRIDE = 40;
   const auto original = fixture.image(EXTENT);
@@ -584,11 +591,12 @@ void invalidCommandsAndProfiles() {
   check(fixture.renderer->profile() == PROFILE, "factory preserves exact caller-owned profile values");
 }
 
-void limitsAndLifetimes(std::size_t reservation = 1) {
+void limitsAndLifetimes(std::size_t reservation = 1, std::size_t staging = 0) {
   Fixture fixture;
   SixelRendererOptions options;
 
   options.work_reservation_units = reservation;
+  options.staging_chunk_bytes = staging;
   fixture.renderer = require(createSixelRenderer(PROFILE, options));
   const auto command = fixture.command(fixture.image({12, 9}), {3, 5, 12, 9}, {3, 5, 12, 9});
 
@@ -657,17 +665,24 @@ void limitsAndLifetimes(std::size_t reservation = 1) {
   check(domain.usage().encoded_bytes == retained.encoded_bytes && domain.usage().scratch_bytes == 0,
         "rejected concurrent payload does not leak scratch or release the retained payload");
 
-  const auto alias = first;
+  auto alias = first;
 
   first = {};
   fixture.resources.close();
   comparePixels(command, SixelOracle(alias.bytes()));
 
-  check(domain.usage().encoded_bytes == measured, "immutable payload alias retains exact encoded bytes");
+  check(domain.usage().encoded_bytes == measured && domain.usage().scratch_bytes == 0 &&
+          domain.usage().allocations == 1,
+        "immutable payload alias retains only one exact encoded allocation");
+
+  alias = {};
+
+  check(domain.usage().encoded_bytes == 0 && domain.usage().scratch_bytes == 0 && domain.usage().allocations == 0,
+        "the last payload alias releases every retained allocation");
 }
 
-void concurrentPreparation() {
-  Fixture fixture;
+void concurrentPreparation(std::size_t staging = 0) {
+  Fixture fixture(staging);
   const auto command = fixture.command(fixture.image({17, 13}), {1, 2, 17, 13}, {1, 2, 17, 13});
   auto domain = require(RasterPreparationDomain::create());
   std::array<bool, 4> results{};
@@ -699,28 +714,30 @@ void concurrentPreparation() {
         "all concurrent preparation leases return their shared charges");
 }
 
-void workReservationAccounting() {
-  Fixture fixture;
+std::size_t remainingWork(RasterPreparation &preparation) {
+  std::size_t remaining{};
+
+  for (std::size_t bit = RasterPreparationLimits{}.max_work; bit != 0; bit >>= 1) {
+    if (preparation.spend(bit)) {
+      remaining += bit;
+    }
+  }
+
+  return remaining;
+}
+
+void workReservationAccounting(std::size_t staging = 0) {
+  Fixture fixture(staging);
   auto options = SixelRendererOptions{};
 
   options.work_reservation_units = 4096;
+  options.staging_chunk_bytes = staging;
 
   auto batched = require(createSixelRenderer(PROFILE, options));
 
   for (const RasterExtent size : {RasterExtent{1, 1}, RasterExtent{7, 7}, RasterExtent{13, 5}}) {
     const auto command =
       fixture.command(fixture.image(size), {0, 0, size.width, size.height}, {0, 0, size.width, size.height});
-    const auto remainingWork = [](RasterPreparation &preparation) {
-      std::size_t remaining{};
-
-      for (std::size_t bit = 1024 * 1024; bit != 0; bit >>= 1) {
-        if (preparation.spend(bit)) {
-          remaining += bit;
-        }
-      }
-
-      return remaining;
-    };
     const auto measure = [&](const auto &renderer, bool reject_encoded = false) {
       RasterPreparationLimits limits;
 
@@ -778,6 +795,133 @@ void workReservationAccounting() {
     check(!result && result.error().kind == SceneWriterErrorKind::INVALID_ARGUMENT,
           "SIXEL accepted an invalid work reservation bound");
   }
+}
+
+void stagedByteIdentity() {
+  constexpr std::size_t MAX_CHUNK_BYTES = 1024 * 1024;
+  const SixelRendererOptions aggregate{{1920, 1080}, 4096};
+
+  check(SixelRendererOptions{}.staging_chunk_bytes == 0 && aggregate.staging_chunk_bytes == 0,
+        "default options and existing aggregate initializers retain two-pass encoding");
+
+  Fixture fixture;
+
+  for (const RasterExtent extent : {RasterExtent{3, 2}, RasterExtent{64, 49}}) {
+    const auto command =
+      fixture.command(fixture.image(extent), {0, 0, extent.width, extent.height}, {0, 0, extent.width, extent.height});
+    const auto baseline = fixture.encode(command);
+
+    check(baseline.bytes().size() <= 64 * 1024, "byte identity fixture fits within 64 minimum-size staging blocks");
+
+    if (extent.width > 3) {
+      check(baseline.bytes().size() > 4097, "high-entropy fixture crosses both small staging chunk boundaries");
+    }
+
+    for (const auto chunk : {std::size_t{1024}, std::size_t{4097}, std::size_t{65536}, MAX_CHUNK_BYTES}) {
+      SixelRendererOptions options;
+
+      options.staging_chunk_bytes = chunk;
+
+      const auto renderer = require(createSixelRenderer(PROFILE, options));
+      RasterPreparation preparation;
+      const auto staged = require(renderer->prepare(command, preparation, {}));
+
+      check(std::ranges::equal(baseline.bytes(), staged.bytes()),
+            "single-pass chunk seams preserve every byte of the default two-pass payload");
+      comparePixels(command, SixelOracle(staged.bytes()));
+    }
+  }
+
+  SixelRendererOptions options;
+
+  options.staging_chunk_bytes = MAX_CHUNK_BYTES + 1;
+
+  const auto rejected = createSixelRenderer(PROFILE, options);
+
+  check(!rejected && rejected.error().kind == SceneWriterErrorKind::INVALID_ARGUMENT,
+        "staging blocks larger than one MiB are rejected at renderer creation");
+}
+
+void stagedQuotaRollback() {
+  constexpr std::size_t CHUNK_BYTES = 4096;
+  Fixture fixture(CHUNK_BYTES);
+  const auto command = fixture.command(fixture.image({64, 49}), {0, 0, 64, 49}, {0, 0, 64, 49});
+  RasterPreparation measured_preparation;
+  const auto measured = require(fixture.renderer->prepare(command, measured_preparation, {}));
+  const auto encoded_bytes = measured.bytes().size();
+  const auto chunks = (encoded_bytes + CHUNK_BYTES - 1) / CHUNK_BYTES;
+  const auto work = RasterPreparationLimits{}.max_work - remainingWork(measured_preparation);
+  auto metadata_domain = require(RasterPreparationDomain::create());
+  RasterPreparation metadata_preparation(metadata_domain);
+  const auto batch_metadata = metadata_domain.usage().metadata_bytes;
+  const auto metadata_probe = require(metadata_preparation.allocateScratch(1));
+  const auto allocation_metadata = metadata_domain.usage().metadata_bytes - batch_metadata;
+
+  check(chunks > 1, "quota rollback fixture emits a complete staging prefix before failure");
+
+  for (int kind = 0; kind < 6; ++kind) {
+    RasterPreparationLimits limits;
+
+    if (kind == 0) {
+      limits.max_allocations = 2;
+    } else if (kind == 1) {
+      // Nodes and every staging block still exist when final encoded storage is admitted.
+      limits.max_allocations = chunks + 1;
+    } else if (kind == 2) {
+      // This admits the node allocation and one chunk, but not a second chunk.
+      limits.max_scratch_bytes = 2 * CHUNK_BYTES - 1;
+    } else if (kind == 3) {
+      limits.max_encoded_bytes = encoded_bytes - 1;
+    } else if (kind == 4) {
+      limits.max_work = work - 1;
+    } else {
+      // Admit records for nodes and the first staging block, but not the next block.
+      limits.max_metadata_bytes = batch_metadata + 2 * allocation_metadata;
+    }
+
+    auto domain = require(RasterPreparationDomain::create(limits));
+    RasterPreparation preparation(domain);
+    const auto before = domain.usage();
+    const auto failed = fixture.renderer->prepare(command, preparation, {});
+    const auto after = domain.usage();
+
+    check(!failed &&
+            failed.error().kind ==
+              (kind == 4 ? SceneWriterErrorKind::WORK_LIMIT : SceneWriterErrorKind::RESOURCE_LIMIT) &&
+            failed.error().id == command.image.id(),
+          "staged prefix failure reports the exhausted quota and image identity");
+    check(after.encoded_bytes == before.encoded_bytes && after.scratch_bytes == before.scratch_bytes &&
+            after.allocations == before.allocations && after.metadata_bytes == before.metadata_bytes,
+          "staged prefix rollback releases scratch, final storage, records and metadata");
+    check(remainingWork(preparation) < limits.max_work, "staged rollback retains consumed work charges");
+  }
+
+  SixelRendererOptions options;
+
+  options.staging_chunk_bytes = (encoded_bytes + 63) / 64;
+
+  auto at_limit = require(createSixelRenderer(PROFILE, options));
+  RasterPreparation at_limit_preparation;
+  const auto full_table = require(at_limit->prepare(command, at_limit_preparation, {}));
+
+  check((encoded_bytes + options.staging_chunk_bytes - 1) / options.staging_chunk_bytes == 64 &&
+          std::ranges::equal(measured.bytes(), full_table.bytes()),
+        "all sixty-four staging blocks can contribute bytes to the final payload");
+
+  options.staging_chunk_bytes = (encoded_bytes - 1) / 64;
+
+  auto bounded = require(createSixelRenderer(PROFILE, options));
+  auto domain = require(RasterPreparationDomain::create());
+  RasterPreparation preparation(domain);
+  const auto before = domain.usage();
+  const auto exhausted = bounded->prepare(command, preparation, {});
+  const auto after = domain.usage();
+
+  check(!exhausted && exhausted.error().kind == SceneWriterErrorKind::RESOURCE_LIMIT,
+        "staging never allocates a sixty-fifth block or falls back to the two-pass encoder");
+  check(after.encoded_bytes == before.encoded_bytes && after.scratch_bytes == before.scratch_bytes &&
+          after.allocations == before.allocations && after.metadata_bytes == before.metadata_bytes,
+        "staging block exhaustion releases all sixty-four prefix blocks");
 }
 
 void workLeaseBoundaries() {
@@ -850,7 +994,7 @@ void workLeaseBoundaries() {
   }
 }
 
-void realMixedTransactions(bool opaqueUpdates, std::size_t reservation = 1) {
+void realMixedTransactions(bool opaqueUpdates, std::size_t reservation = 1, std::size_t staging = 0) {
   Fixture fixture;
   auto profile = PROFILE;
 
@@ -858,6 +1002,7 @@ void realMixedTransactions(bool opaqueUpdates, std::size_t reservation = 1) {
   SixelRendererOptions rendererOptions;
 
   rendererOptions.work_reservation_units = reservation;
+  rendererOptions.staging_chunk_bytes = staging;
   fixture.renderer = require(createSixelRenderer(profile, rendererOptions));
 
   const RasterPaintGeometry geometry{
@@ -978,17 +1123,27 @@ void realMixedTransactions(bool opaqueUpdates, std::size_t reservation = 1) {
 int main() {
   try {
     semanticFrames();
+    semanticFrames(4096);
     unscaledSourceSelection();
+    unscaledSourceSelection(4096);
     invalidCommandsAndProfiles();
     limitsAndLifetimes();
     limitsAndLifetimes(4096);
+    limitsAndLifetimes(1, 4096);
+    limitsAndLifetimes(4096, 4096);
     concurrentPreparation();
+    concurrentPreparation(4096);
     workReservationAccounting();
+    workReservationAccounting(4096);
+    stagedByteIdentity();
+    stagedQuotaRollback();
     workLeaseBoundaries();
     realMixedTransactions(false);
     realMixedTransactions(true);
     realMixedTransactions(false, 4096);
     realMixedTransactions(true, 4096);
+    realMixedTransactions(false, 1, 4096);
+    realMixedTransactions(true, 4096, 4096);
   } catch (const std::exception &error) {
     std::cerr << error.what() << '\n';
 

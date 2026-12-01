@@ -47,6 +47,29 @@ and on every exit. Independent preparations keep independent work caps; a shared
 resident domain does not merge those caps. Cancellation checkpoints remain at
 most 4096 logical units apart.
 
+`SixelRendererOptions::staging_chunk_bytes` defaults to 0, retaining two-pass
+encoding without intermediate byte storage. A positive block size up to 1 MiB
+enables single-pass encoding into at most 64 temporary scratch blocks. For example:
+
+```cpp
+SixelRendererOptions options;
+options.work_reservation_units = 4096;
+options.staging_chunk_bytes = 256 * 1024;
+auto renderer = createSixelRenderer(profile, options);
+```
+
+This trades scratch memory and allocation records for avoiding a second image
+traversal. Node storage, every staging block and the final exact encoded buffer
+must fit the existing independent limits simultaneously. Exhausting any limit
+returns a typed error; there is no automatic retry with the two-pass mode.
+Staging is released before return, including on failure or cancellation. The
+returned immutable payload retains only its exact encoded allocation. Concurrent
+preparations do not share staging. This mode does not change SIXEL bytes or
+guarantee a terminal presentation rate.
+
+The appended option preserves aggregate initializer compatibility. Rebuild the
+SDK and its consumers together because the public options structure has grown.
+
 Enable `PORTALS_ENABLE_SIXEL` in the SDK producer. Installed applications use:
 
 ```cmake

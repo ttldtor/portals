@@ -9,6 +9,7 @@
 #include <cstring>
 #include <limits>
 #include <new>
+#include <optional>
 #include <string_view>
 #include <utility>
 
@@ -24,6 +25,8 @@ constexpr std::size_t NODE_BYTES = 2 * sizeof(std::uint32_t) + sizeof(std::uint8
 constexpr std::size_t MAX_WORK_CHUNK = 4096;
 constexpr std::size_t REPEAT_TOKEN_CAPACITY = 2 + std::numeric_limits<std::uint32_t>::digits10 + 1;
 constexpr std::size_t PALETTE_ENTRY_CAPACITY = 32;
+constexpr std::size_t MAX_STAGING_CHUNKS = 64;
+constexpr std::size_t MAX_STAGING_CHUNK_BYTES = 1024 * 1024;
 // A column visits at most six RGB texels and six sparse nodes. The small fixed
 // grouping arrays are included conservatively, independently of actual colors.
 constexpr std::size_t COLUMN_WORK =
@@ -130,9 +133,124 @@ Geometry validate(const RasterCommand &command, SixelRendererOptions options) {
           static_cast<std::uint32_t>(top), static_cast<std::size_t>(nodes)};
 }
 
-class Bytes {
+// Staging owns only budgeted scratch leases. The fixed table never grows or
+// escapes a provider call; its initialization work is admitted before construction.
+class Staging {
 public:
-  explicit Bytes(Work &work, std::span<std::uint8_t> storage = {}) noexcept : work_(work), storage_(storage) {
+  using Chunks = std::array<std::optional<RasterPreparationBuffer>, MAX_STAGING_CHUNKS>;
+  static_assert(sizeof(Chunks) <= MAX_WORK_CHUNK);
+
+  Staging(Work &work, RasterPreparation &preparation, std::size_t chunkBytes, std::stop_token stop) noexcept
+      : work_(work), preparation_(preparation), chunk_bytes_(chunkBytes), stop_(stop) {
+  }
+
+  Staging(const Staging &) = delete;
+  Staging &operator=(const Staging &) = delete;
+  Staging(Staging &&) = delete;
+  Staging &operator=(Staging &&) = delete;
+
+  void append(std::string_view value) {
+    while (!value.empty()) {
+      if (count_ == 0 || used_ == chunk_bytes_) {
+        if (count_ == chunks_.size()) {
+          fail(SceneWriterErrorKind::RESOURCE_LIMIT);
+        }
+
+        // Allocation initialization has its own work admission and stop probes.
+        work_.release();
+
+        auto chunk = preparation_.allocateScratch(chunk_bytes_, stop_);
+
+        if (!chunk) {
+          throw chunk.error();
+        }
+
+        chunks_[count_++].emplace(std::move(*chunk));
+        used_ = 0;
+      }
+
+      const auto copied = std::min(value.size(), chunk_bytes_ - used_);
+
+      std::memcpy(chunks_[count_ - 1]->bytes().data() + used_, value.data(), copied);
+      used_ += copied;
+      value.remove_prefix(copied);
+    }
+  }
+
+  std::expected<RasterPayload, SceneWriterError> seal(std::size_t size) {
+    if (count_ == 0 || size != (count_ - 1) * chunk_bytes_ + used_) {
+      fail(SceneWriterErrorKind::PREPARATION_FAILED);
+    }
+
+    work_.release();
+
+    auto encoded = preparation_.allocateEncoded(size, stop_);
+
+    if (!encoded) {
+      throw encoded.error();
+    }
+
+    const auto destination = encoded->bytes();
+    std::size_t offset{};
+
+    for (std::size_t index = 0; index < count_; ++index) {
+      const auto source = chunks_[index]->bytes();
+      const auto available = index + 1 == count_ ? used_ : chunk_bytes_;
+
+      for (std::size_t copied = 0; copied < available;) {
+        const auto step = std::min(available - copied, MAX_WORK_CHUNK);
+
+        work_.spend(step);
+        std::memcpy(destination.data() + offset + copied, source.data() + copied, step);
+        copied += step;
+      }
+
+      offset += available;
+      chunks_[index].reset();
+    }
+
+    work_.spend(0);
+    work_.release();
+
+    return std::move(*encoded).seal();
+  }
+
+private:
+  Work &work_;
+  RasterPreparation &preparation_;
+  const std::size_t chunk_bytes_;
+  std::stop_token stop_;
+  Chunks chunks_{};
+  std::size_t count_{};
+  std::size_t used_{};
+};
+
+struct ExactStorage {
+  std::span<std::uint8_t> bytes;
+
+  void append(std::string_view value, std::size_t offset) {
+    if (!bytes.empty()) {
+      if (value.size() > bytes.size() - offset) {
+        fail(SceneWriterErrorKind::PREPARATION_FAILED);
+      }
+
+      std::memcpy(bytes.data() + offset, value.data(), value.size());
+    }
+  }
+};
+
+struct StagedStorage {
+  Staging &staging;
+
+  void append(std::string_view value, std::size_t) {
+    staging.append(value);
+  }
+};
+
+// Both storage policies share the protocol formatter and reserve emitted work.
+template <class Storage> class Bytes {
+public:
+  Bytes(Work &work, Storage storage) noexcept : work_(work), storage_(storage) {
   }
 
   void append(std::string_view value) {
@@ -142,14 +260,7 @@ public:
       fail(SceneWriterErrorKind::OUTPUT_LIMIT);
     }
 
-    if (!storage_.empty()) {
-      if (value.size() > storage_.size() - count_) {
-        fail(SceneWriterErrorKind::PREPARATION_FAILED);
-      }
-
-      std::memcpy(storage_.data() + count_, value.data(), value.size());
-    }
-
+    storage_.append(value, count_);
     count_ += value.size();
   }
 
@@ -189,7 +300,7 @@ public:
 
 private:
   Work &work_;
-  std::span<std::uint8_t> storage_;
+  Storage storage_;
   std::size_t count_{};
 };
 
@@ -234,9 +345,9 @@ private:
   std::span<std::uint8_t> storage_;
 };
 
-class Pass {
+template <class Storage> class Pass {
 public:
-  Pass(const RasterCommand &command, Geometry geometry, Nodes nodes, Work &work, Bytes &output) noexcept
+  Pass(const RasterCommand &command, Geometry geometry, Nodes nodes, Work &work, Bytes<Storage> &output) noexcept
       : command_(command), geometry_(geometry), nodes_(nodes), work_(work), output_(output),
         pixels_(command.image.pixels()), stride_(command.image.stride()),
         unscaled_(command.source.width == command.destination.width &&
@@ -415,7 +526,7 @@ private:
   Geometry geometry_;
   Nodes nodes_;
   Work &work_;
-  Bytes &output_;
+  Bytes<Storage> &output_;
   // Borrowed only for this synchronous pass; command_ retains the image lease.
   std::span<const std::uint8_t> pixels_;
   std::size_t stride_;
@@ -449,7 +560,19 @@ public:
       }
 
       Nodes nodes(scratch->bytes());
-      Bytes measurement(work);
+
+      if (options_.staging_chunk_bytes != 0) {
+        work.spend(sizeof(Staging::Chunks));
+
+        Staging staging(work, preparation, options_.staging_chunk_bytes, stop);
+        Bytes output(work, StagedStorage{staging});
+
+        Pass(command, geometry, nodes, work, output).encode();
+
+        return staging.seal(output.size());
+      }
+
+      Bytes measurement(work, ExactStorage{});
 
       Pass(command, geometry, nodes, work, measurement).encode();
       work.release();
@@ -460,7 +583,7 @@ public:
         throw encoded.error();
       }
 
-      Bytes output(work, encoded->bytes());
+      Bytes output(work, ExactStorage{encoded->bytes()});
 
       Pass(command, geometry, nodes, work, output).encode();
       work.spend(0);
@@ -488,9 +611,9 @@ private:
 
 std::expected<std::shared_ptr<RasterRenderer>, SceneWriterError>
 createSixelRenderer(RasterWriterProfile qualifiedProfile, SixelRendererOptions options) {
-  if (options.work_reservation_units == 0 || options.work_reservation_units > MAX_WORK_CHUNK ||
-      options.max_encoded_extent.width <= 0 || options.max_encoded_extent.height <= 0 ||
-      options.max_encoded_extent.width > MAX_SIXEL_PARAMETER ||
+  if (options.staging_chunk_bytes > MAX_STAGING_CHUNK_BYTES || options.work_reservation_units == 0 ||
+      options.work_reservation_units > MAX_WORK_CHUNK || options.max_encoded_extent.width <= 0 ||
+      options.max_encoded_extent.height <= 0 || options.max_encoded_extent.width > MAX_SIXEL_PARAMETER ||
       options.max_encoded_extent.height > MAX_SIXEL_PARAMETER) {
     return std::unexpected(SceneWriterError{SceneWriterErrorKind::INVALID_ARGUMENT});
   }
