@@ -7,25 +7,36 @@ Use FindBar to navigate literal matches in a bounded document, an immutable mode
 `FindBar` combines a one-line query editor, Previous/Next/Clear buttons and a
 summary of the accepted query's results. The document overload owns one bounded
 UTF-8 document and searches it synchronously. The [model-backed overload](#find-bar-model)
-searches an immutable model snapshot on a worker. The first program below uses
-the document overload; a second loads that control from scene text.
+searches an immutable model snapshot on a worker. The first program below searches a model; a second loads the bounded document
+overload from scene text.
 
 ## Ordinary C++ program
 
-Build `portals_find_bar_example` with examples enabled, then run it in a
-terminal. Type a literal query and use the built-in buttons or F3 and
-Shift+F3 to move through results. Both navigation directions wrap over the
-stored results. F10 exits through the standard runner.
+Build `portals_find_bar_example` with examples enabled and run it in a terminal.
+The travel notebook keeps three immutable notes in a model. Enter `charger`:
+the bar finds three matches across two notes. F3 and Shift+F3 move between them
+and wrap. The **Selected note** frame shows the matching note's title and text;
+bold underlined characters identify the exact selected range. The third note
+contains no match for that query.
 
 [Complete source](../examples/find_bar/main.cpp)
 
-![Literal search composition with a query, navigation buttons and match count.](./images/find-bar-guide.png)
+![Nord: typing a query, moving between notes, no results and clearing.](images/findbar-notes-dark.gif)
+
+![Latte: the same search and selected-note preview.](images/findbar-notes-light.gif)
 
 \include find_bar/main.cpp
 
-The sample keeps both documents in the program and changes the source through
-the control. It does not read or write files. The Russian sample also makes
-case sensitivity visible: `портал` and `Портал` are different queries.
+The **Find** frame separates the editable query, navigation and result summary
+from the read-only note preview. Tab and Shift+Tab move between controls; the
+Themes button opens Nord/Latte selection. F10 exits through the standard runner.
+Search uses the model-backed worker projection described below. Its selected
+callback updates only the small preview; it does not scan the model on the UI
+thread. The sample reads and writes no files.
+
+An empty query and a query with no results both clear the selected-note preview.
+Clear empties the query; Ctrl+Z follows the editor's normal history. Matching is
+literal and case-sensitive: `Charger` does not match `charger`.
 
 ## Loading the control from a scene resource {#find-bar-resource}
 
