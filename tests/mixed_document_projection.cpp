@@ -27,6 +27,7 @@ struct BookBlock {
   RasterImage image;
   CellStyle style;
   std::optional<std::pair<std::size_t, std::size_t>> styled;
+  MixedParagraphFormat format;
 };
 
 class Book final : public MixedDocumentProvider {
@@ -111,6 +112,12 @@ public:
       }
 
       const auto end = static_cast<std::size_t>(offset) + count;
+      const auto finished = end == block.text.size() && (!emptyEnd || !count);
+      auto format = block.format;
+
+      if (mismatchedEnd && !count) {
+        format.alignment = MixedParagraphAlignment::RIGHT;
+      }
       std::array<MixedTextSpan, 1> spans{};
       std::span<const MixedTextSpan> selected;
 
@@ -121,8 +128,8 @@ public:
         selected = spans;
       }
 
-      auto appended = out.text(block.id, offset, std::string_view(block.text).substr(offset, count),
-                               end == block.text.size(), selected, block.style);
+      auto appended = out.text(block.id, offset, std::string_view(block.text).substr(offset, count), finished, selected,
+                               block.style, format);
 
       if (!appended) {
         return std::unexpected(appended.error());
@@ -130,7 +137,7 @@ public:
 
       offset = end;
 
-      if (offset == block.text.size()) {
+      if (finished) {
         ++index;
         offset = 0;
       }
@@ -167,6 +174,8 @@ public:
   bool origin{true};
   bool temporary{};
   bool cycle{};
+  bool emptyEnd{};
+  bool mismatchedEnd{};
   std::atomic<std::size_t> reads{};
 };
 
@@ -750,7 +759,7 @@ void quadraticSourceValidationAdmission() {
   auto provider = std::make_shared<ManyFragments>(root);
   MixedDocumentOptions options;
 
-  options.pageBytes = 512 * 1024;
+  options.pageBytes = 2 * 1024 * 1024;
   options.maxFragments = 4096;
   options.maxTextBytes = 1024 * 1024;
   options.maxSpans = 4096;
@@ -831,6 +840,246 @@ void deferredCrAtExactQuantumBoundary() {
           "deferred CR validation retried forever before an exact-quantum row");
   }
 }
+
+std::vector<std::string> textRows(const ProjectionResult &result) {
+  std::vector<std::string> rows;
+
+  if (result.frame) {
+    for (const auto &row : (*result.frame)->rows) {
+      if (const auto *text = std::get_if<MixedProjectionTextRow>(&row)) {
+        rows.emplace_back(text->text.bytes());
+      }
+    }
+  }
+
+  return rows;
+}
+
+void wordParagraphsAndOriginalPositions() {
+  Fixture fixture;
+  MixedParagraphFormat format;
+
+  format.wrap = MixedParagraphWrap::WORD;
+  fixture.book->chunk = 1;
+  fixture.book->blocks.push_back({{1, 1}, "  one  two three   four  ", {}, {}, {}, format});
+  fixture.mount();
+
+  auto result = project(fixture, fixture.intent({9, 8}));
+
+  check(textRows(result) == std::vector<std::string>{"one  two", "three", "four"},
+        "WORD did not preserve interior spaces, trim edges and wrap at whole words");
+
+  if (!result.frame || (*result.frame)->rows.size() != 3) {
+    return;
+  }
+
+  const auto &second = std::get<MixedProjectionTextRow>((*result.frame)->rows[1]);
+
+  check(second.begin == 11 && !second.sourceRuns.empty() && second.sourceRuns.front().sourceBegin == 11,
+        "word-tail reflow invented an offset instead of preserving the original byte domain");
+
+  auto reveal = fixture.intent({6, 2});
+
+  reveal.anchor = MixedAnchor{fixture.source->resource(), 1, MixedTextPosition{{1, 1}, 11}};
+
+  auto relocated = project(fixture, reveal);
+
+  check(relocated.frame && std::get<MixedProjectionTextRow>((*relocated.frame)->rows.front()).text.bytes() == "three",
+        "word anchor did not reflow to the original source cluster");
+
+  Fixture longWord;
+
+  longWord.book->blocks.push_back({{1, 1}, std::string(10000, 'x'), {}, {}, {}, format});
+  longWord.mount();
+
+  MixedProjectionConfig config;
+
+  config.workBytes = 512;
+  config.maxClusterBytes = 16;
+  config.maxFrameBytes = 128;
+
+  auto bounded = project(longWord, longWord.intent({8, 2}), config);
+
+  check(textRows(bounded) == std::vector<std::string>{"xxxxxxxx", "xxxxxxxx"} && bounded.more > 0 &&
+          longWord.book->reads < 20,
+        "long WORD waited for the word end or exhausted its bounded fallback");
+
+  Fixture ending;
+
+  ending.book->blocks.push_back({{1, 1}, "last\n", {}, {}, {}, format});
+  ending.mount();
+
+  auto eof = ending.intent({8, 2});
+
+  eof.anchor = MixedAnchor{ending.source->resource(), 1, MixedTextPosition{{1, 1}, 5}};
+
+  auto last = project(ending, eof);
+
+  check(textRows(last) == std::vector<std::string>{"last"},
+        "WORD EOF after LF did not resolve to the final content row");
+}
+
+void paragraphAlignmentInsetsAndSpacing() {
+  for (const auto alignment : {MixedParagraphAlignment::LEFT, MixedParagraphAlignment::CENTER,
+                               MixedParagraphAlignment::RIGHT, MixedParagraphAlignment::JUSTIFY}) {
+    Fixture fixture;
+    MixedParagraphFormat format;
+
+    format.wrap = MixedParagraphWrap::WORD;
+    format.alignment = alignment;
+    fixture.book->blocks.push_back({{1, 1}, "a b cccccccccc", {}, {}, {}, format});
+    fixture.mount();
+
+    auto result = project(fixture, fixture.intent({8, 4}));
+    const auto expected = alignment == MixedParagraphAlignment::JUSTIFY ? "a      b" : "a b";
+
+    check(result.frame && std::get<MixedProjectionTextRow>((*result.frame)->rows.front()).text.bytes() == expected,
+          "paragraph alignment changed words or failed to justify a nonfinal row");
+
+    if (!result.frame) {
+      continue;
+    }
+
+    const auto &row = std::get<MixedProjectionTextRow>((*result.frame)->rows.front());
+    const auto column = alignment == MixedParagraphAlignment::CENTER  ? 2
+                        : alignment == MixedParagraphAlignment::RIGHT ? 5
+                                                                      : 0;
+
+    check(!row.runs.empty() && row.runs.front().column == column,
+          "CENTER/RIGHT did not shift the prepared paint runs inside the paragraph");
+
+    if (alignment == MixedParagraphAlignment::JUSTIFY) {
+      check(row.sourceRuns.size() == 4 && row.sourceRuns[2].sourceBegin == 1 && row.sourceRuns[2].sourceEnd == 2,
+            "justification spaces lost the original gap source range");
+    }
+  }
+
+  Fixture fixture;
+  MixedParagraphFormat format;
+
+  format.wrap = MixedParagraphWrap::WORD;
+  format.leftInset = 0.2;
+  format.rightInset = 0.1;
+  format.firstLineIndent = -0.1;
+  format.spaceBefore = 0.6;
+  format.spaceAfter = 99;
+  fixture.book->blocks.push_back({{1, 1}, "one two three four", {}, {}, {}, format});
+  fixture.book->blocks.push_back({{2, 1}, "end"});
+  fixture.mount();
+
+  auto result = project(fixture, fixture.intent({10, 10}));
+
+  check(textRows(result) == std::vector<std::string>{"", "one two", "three", "four", "", "", "end"},
+        "nominal paragraph spacing was not rounded/clamped or insets changed Reader wrapping");
+
+  if (result.frame && (*result.frame)->rows.size() == 7) {
+    const auto &first = std::get<MixedProjectionTextRow>((*result.frame)->rows[1]);
+    const auto &next = std::get<MixedProjectionTextRow>((*result.frame)->rows[2]);
+    const auto &after = std::get<MixedProjectionTextRow>((*result.frame)->rows[4]);
+
+    check(first.runs.front().column == 1 && next.runs.front().column == 2 && after.begin == 18 && after.end == 18,
+          "hanging first-line inset or paragraph blank-row anchors differ from Reader");
+  }
+}
+
+void preformattedTabsAndClusterStylePolicy() {
+  Fixture fixture;
+  MixedParagraphFormat format;
+
+  format.wrap = MixedParagraphWrap::PREFORMATTED;
+  fixture.book->chunk = 1;
+  fixture.book->blocks.push_back({{1, 1}, "ab\tX\nq\tZ\n", {}, {}, {}, format});
+  fixture.mount();
+
+  auto result = project(fixture, fixture.intent({3, 10}));
+
+  check(textRows(result) == std::vector<std::string>{"ab ", " X", "q  ", " Z", ""},
+        "PRE did not keep logical tab stops through soft wrap, LF and its final empty row");
+
+  if (result.frame && (*result.frame)->rows.size() == 5) {
+    const auto &continuation = std::get<MixedProjectionTextRow>((*result.frame)->rows[1]);
+
+    check(!continuation.sourceRuns.empty() && continuation.sourceRuns.front().sourceBegin == 2 &&
+            continuation.sourceRuns.front().sourceEnd == 3,
+          "an expanded TAB continuation invented a source offset");
+  }
+
+  for (const auto policy : {MixedSpanPolicy::STRICT_BOUNDARIES, MixedSpanPolicy::CLUSTER_FIRST}) {
+    Fixture split;
+
+    format.wrap = MixedParagraphWrap::WORD;
+    format.spanPolicy = policy;
+    split.book->chunk = 1;
+    split.book->blocks.push_back({{1, 1}, "a\xcc\x81z", {}, {}, std::pair<std::size_t, std::size_t>{1, 3}, format});
+    split.mount();
+
+    auto styled = project(split, split.intent({8, 2}));
+
+    if (policy == MixedSpanPolicy::STRICT_BOUNDARIES) {
+      check(!styled.frame && styled.frame.error() == SourceError::INVALID_REPLY,
+            "STRICT_BOUNDARIES paragraph policy accepted a style seam inside a grapheme");
+    } else {
+      check(styled.frame && !std::get<MixedProjectionTextRow>((*styled.frame)->rows.front()).runs.front().style.bold,
+            "CLUSTER_FIRST did not retain the first scalar style across chunks");
+
+      auto reveal = split.intent({8, 2});
+
+      reveal.anchor = MixedAnchor{split.source->resource(), 1, MixedTextPosition{{1, 1}, 1}};
+
+      auto invalid = project(split, reveal);
+
+      check(!invalid.frame && invalid.frame.error() == SourceError::INVALID_CURSOR,
+            "CLUSTER_FIRST weakened the whole-grapheme anchor contract");
+
+      Fixture pair;
+
+      pair.book->chunk = 1;
+      pair.book->blocks.push_back({{1, 1}, "a\r\nb", {}, {}, std::pair<std::size_t, std::size_t>{2, 3}, format});
+      pair.mount();
+
+      auto lines = project(pair, pair.intent({8, 3}));
+
+      check(textRows(lines) == std::vector<std::string>{"a", "b"},
+            "CLUSTER_FIRST could not carry a CRLF style seam across pages");
+
+      auto middle = pair.intent({8, 2});
+
+      middle.anchor = MixedAnchor{pair.source->resource(), 1, MixedTextPosition{{1, 1}, 2}};
+
+      auto rejected = project(pair, middle);
+
+      check(!rejected.frame && rejected.frame.error() == SourceError::INVALID_CURSOR,
+            "CLUSTER_FIRST accepted an anchor at the interior LF of CRLF");
+    }
+  }
+}
+
+void emptyContinuationMustKeepParagraphFormat() {
+  for (const bool mismatch : {false, true}) {
+    Fixture fixture;
+    MixedParagraphFormat format;
+
+    format.wrap = MixedParagraphWrap::WORD;
+    fixture.book->blocks.push_back({{1, 1}, "word", {}, {}, {}, format});
+    fixture.book->emptyEnd = true;
+    fixture.book->mismatchedEnd = mismatch;
+    fixture.mount();
+
+    auto intent = fixture.intent({8, 2});
+
+    intent.request = *fixture.source->begin(1, {}, {}, {.maxFragments = 1});
+
+    auto result = project(fixture, intent);
+
+    if (mismatch) {
+      check(!result.frame && result.frame.error() == SourceError::INVALID_REPLY,
+            "an empty end fragment changed paragraph format across source pages");
+    } else {
+      check(textRows(result) == std::vector<std::string>{"word"},
+            "a matching empty end fragment lost the last paragraph row");
+    }
+  }
+}
 } // namespace
 
 int main() {
@@ -845,6 +1094,10 @@ int main() {
     crlfBoundariesAcrossQuanta();
     quadraticSourceValidationAdmission();
     deferredCrAtExactQuantumBoundary();
+    wordParagraphsAndOriginalPositions();
+    paragraphAlignmentInsetsAndSpacing();
+    preformattedTabsAndClusterStylePolicy();
+    emptyContinuationMustKeepParagraphFormat();
   } catch (const std::exception &error) {
     std::cerr << "projection fixture failed: " << error.what() << '\n';
     return EXIT_FAILURE;

@@ -58,7 +58,6 @@ bool moveRows(MixedViewState &state, std::int64_t rows) noexcept {
   state.rows = next;
   state.home = false;
   state.tail = false;
-  state.reveal.reset();
 
   return true;
 }
@@ -97,6 +96,19 @@ std::optional<MixedAnchor> selectedLink(const MixedViewState &state) noexcept {
   }
 
   return {};
+}
+
+bool selectLink(MixedViewState &state, bool previous) noexcept {
+  const auto count = visibleLinks(state);
+
+  if (!count) {
+    return false;
+  }
+
+  state.selectedLink = previous ? (state.selectedLink + count - 1) % count : (state.selectedLink + 1) % count;
+  state.paintPending = true;
+
+  return true;
 }
 
 EventReply mixedInput(MixedViewState &state, const RoutedEvent &event) {
@@ -175,18 +187,11 @@ EventReply mixedInput(MixedViewState &state, const RoutedEvent &event) {
       state.reveal.reset();
     }
     break;
-  case InputKey::F6: {
-    const auto count = visibleLinks(state);
-
-    if (!count) {
+  case InputKey::F6:
+    if (!selectLink(state, key->modifiers.shift)) {
       return EventReply::IGNORED;
     }
-
-    state.selectedLink =
-      key->modifiers.shift ? (state.selectedLink + count - 1) % count : (state.selectedLink + 1) % count;
-    state.paintPending = true;
     break;
-  }
   case InputKey::ENTER:
     if (const auto target = selectedLink(state); target && bump(state)) {
       state.reveal = target;
@@ -433,7 +438,15 @@ public:
       const MixedReadLimits limits{.maxTextBytes = std::max<std::size_t>(1, quantum / 16),
                                    .maxFragments = std::max<std::size_t>(1, quantum / (16 * sizeof(MixedFragment))),
                                    .maxSpans = std::max<std::size_t>(1, quantum / (16 * sizeof(MixedTextSpan)))};
-      auto request = state->source->begin(state->status.revision, {}, state->reveal, limits);
+      auto reveal = state->reveal;
+
+      if (!reveal && !state->home && !state->tail && state->frame && state->source->remapsAnchors() &&
+          state->frame->intent.request.resource == state->source->resource() &&
+          state->frame->intent.request.revision.dataRevision != state->status.revision) {
+        reveal = state->frame->firstAnchor;
+      }
+
+      auto request = state->source->begin(state->status.revision, {}, reveal, limits);
 
       if (!request) {
         fail(*state, request.error());
@@ -452,11 +465,13 @@ public:
         intent.anchor = state->reveal;
       } else if (!state->home && !state->tail && state->frame &&
                  state->frame->intent.request.resource == state->source->resource() &&
-                 state->frame->intent.request.revision.dataRevision == state->status.revision) {
+                 (state->frame->intent.request.revision.dataRevision == state->status.revision ||
+                  state->source->remapsAnchors())) {
         intent.anchor = state->frame->firstAnchor;
 
-        if (state->rows && state->frame->globalTopRow && state->frame->intent.viewport == viewport &&
-            sameGeometry(state->frame->intent.geometry, geometry)) {
+        if (state->rows && state->frame->globalTopRow &&
+            state->frame->intent.request.revision.dataRevision == state->status.revision &&
+            state->frame->intent.viewport == viewport && sameGeometry(state->frame->intent.geometry, geometry)) {
           const auto top = *state->frame->globalTopRow;
           const auto delta = state->rows;
           const auto magnitude =
@@ -714,6 +729,43 @@ Description<MixedDocumentView> mixedDocument(Ref<MixedDocumentView> reference,
 } // namespace portals::ui
 
 namespace portals {
+std::expected<bool, ManagedError> selectMixedDocumentLink(ManagedScene &scene, Node<MixedDocumentView> node,
+                                                          bool previous) {
+  auto &tree = ui::detail::SceneAccess::application(scene).tree();
+  bool selected{};
+  const auto edited = tree.edit(node, [&](MixedDocumentView &view) {
+    selected = detail::selectLink(detail::MixedViewAccess::state(view), previous);
+  });
+
+  if (!edited) {
+    return std::unexpected(ManagedError{ManagedPhase::INPUT, node.id(), edited.error(), {}, {}});
+  }
+
+  if (selected) {
+    const auto invalidated = tree.invalidate(node, Invalidation::PAINT);
+
+    if (!invalidated) {
+      return std::unexpected(ManagedError{ManagedPhase::INPUT, node.id(), invalidated.error(), {}, {}});
+    }
+  }
+
+  return selected;
+}
+
+std::expected<std::optional<MixedAnchor>, TreeError> selectedMixedDocumentLink(WidgetTree &tree,
+                                                                               Node<MixedDocumentView> node) {
+  std::optional<MixedAnchor> target;
+  const auto read = tree.read(node, [&](const MixedDocumentView &view) {
+    target = detail::selectedLink(detail::MixedViewAccess::state(view));
+  });
+
+  if (!read) {
+    return std::unexpected(read.error());
+  }
+
+  return target;
+}
+
 std::expected<void, ManagedError> setMixedDocumentModel(ManagedScene &scene, Node<MixedDocumentView> node,
                                                         std::shared_ptr<MixedDocumentSource> source,
                                                         std::uint64_t revision) {

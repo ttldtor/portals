@@ -73,6 +73,18 @@ std::expected<void, ManagedError> revealMixedDocument(ManagedScene &scene, Node<
  */
 std::expected<void, ManagedError> scrollMixedDocument(ManagedScene &scene, Node<MixedDocumentView> node,
                                                       std::int64_t rows);
+/** @param scene Live UI owner. @param node Mounted view. @param previous Select in reverse visual order.
+ * @return True when a visible link was selected, false when the committed current source has no links,
+ * or a managed ownership/lifetime failure. Performs no source reads or navigation.
+ */
+std::expected<bool, ManagedError> selectMixedDocumentLink(ManagedScene &scene, Node<MixedDocumentView> node,
+                                                          bool previous = false);
+/** @param tree UI owner. @param node Mounted view.
+ * @return Selected typed target from the committed current-source frame, nullopt when absent/stale,
+ * or the original tree failure. An application can save its current reading anchor before reveal.
+ */
+std::expected<std::optional<MixedAnchor>, TreeError> selectedMixedDocumentLink(WidgetTree &tree,
+                                                                               Node<MixedDocumentView> node);
 /** @param scene Live UI owner. @param node Mounted view. @param source Cold replacement on the same budget root.
  * @param revision Positive exact source revision.
  * @return Deferred atomic replacement admission; old pixels/text remain owned until a complete new frame commits.

@@ -60,6 +60,35 @@ output owner perform composition, encoding and transport.
 
 ## Publish bounded source fragments
 
+Each text block can opt into paragraph layout with the final `MixedSliceBuilder::text`
+argument, a `MixedParagraphFormat`. Its default keeps grapheme wrapping. `WORD`
+wraps at ASCII spaces, trims row edges and preserves interior spaces; an overlong
+word falls back to bounded grapheme wrapping. `PREFORMATTED` preserves spaces and
+line breaks and expands tabs at `tabColumns` stops (four by default), retaining
+the authored tab column across soft wraps. Neither mode buffers a whole paragraph.
+
+`alignment` accepts `LEFT`, `CENTER`, `RIGHT` or `JUSTIFY`; justification stretches
+interior gaps only on nonfinal wrapped `WORD` rows. `leftInset`, `rightInset` and
+`firstLineIndent` are fractions of viewport width. They are clamped to [-1,1]
+and rounded to the nearest cell; negative left/right insets become zero. Large
+insets are reduced proportionally to retain two content cells when possible.
+A negative first-line indent produces a hanging paragraph. `spaceBefore` and
+`spaceAfter` are nominal row counts, rounded after clamping to the source option
+`maxParagraphSpacingRows` (two by default; zero hides paragraph spacing).
+
+Send the same complete format on every continuation, including an empty fragment
+closing the block. Invalid enum values, nonfinite geometry and invalid tab stops
+poison the slice before text copying. The projector also checks cross-page
+continuations. Source anchors always address the original supplied UTF-8 bytes:
+trimming, tab expansion and justification never invent source positions.
+
+Style/span endpoints are strict grapheme boundaries by default. An adapter whose
+canonical spans split a grapheme can explicitly select `CLUSTER_FIRST`; the first
+scalar's style and typed link then apply to that whole grapheme across source
+chunks. This option never permits an anchor inside a UTF-8 scalar, grapheme or
+CRLF pair. Supply the adapter's canonical text; `WORD` does not collapse interior
+spaces. Existing terminal-control escaping still applies.
+
 Implement `MixedDocumentProvider::read` on a worker. The command contains an exact
 source revision, a provider-validated entry/cursor and finite fragment, byte and
 span capacities. Append through `MixedSliceBuilder::text` and `image`; check every
@@ -86,6 +115,15 @@ Provider operations are serialized within one source. If one provider is shared
 by several sources, it must synchronize its own callbacks. Keep the source owned
 through each synchronous `load`. No provider buffer, page, widget or UI borrow
 escapes into a background continuation.
+
+Serialization uses a cancellable permit: waiting calls retain only their bounded
+control/work credit, and reserve pages after acquiring it. Provider code and
+credit destruction run outside the source state mutex. Same-thread recursive
+`load` returns `WOULD_BLOCK` before admission. Do not wait for a child `load` on
+the same source or form cyclic dependencies across sources. Cancellation wakes a
+waiting caller; an executing decoder must still observe its stop token and return.
+`remapsAnchors()` and `hasGlobalOrigin()` are immutable capabilities captured when
+the source is created, so the UI can inspect them without invoking provider code.
 
 ## Budgets and publication
 

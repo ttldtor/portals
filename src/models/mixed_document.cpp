@@ -3,6 +3,7 @@
 #include <portals/mixed_document.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <limits>
 #include <new>
@@ -81,7 +82,18 @@ bool validOptions(const MixedDocumentOptions &options) noexcept {
   return options.pageBytes > SourceArena::METADATA_BYTES && options.maxFragments && options.maxTextBytes &&
          options.maxSpans && options.envelopeBytes >= SourceArena::METADATA_BYTES &&
          options.maxFragments <= MAX_BYTES / sizeof(MixedFragment) &&
-         options.maxFragments * sizeof(MixedFragment) <= options.pageBytes - SourceArena::METADATA_BYTES;
+         options.maxFragments * sizeof(MixedFragment) <= options.pageBytes - SourceArena::METADATA_BYTES &&
+         options.maxParagraphSpacingRows <= static_cast<std::uint32_t>(std::numeric_limits<std::int32_t>::max());
+}
+
+bool valid(const MixedParagraphFormat &format) noexcept {
+  return format.wrap >= MixedParagraphWrap::GRAPHEME && format.wrap <= MixedParagraphWrap::PREFORMATTED &&
+         format.alignment >= MixedParagraphAlignment::LEFT && format.alignment <= MixedParagraphAlignment::JUSTIFY &&
+         format.spanPolicy >= MixedSpanPolicy::STRICT_BOUNDARIES &&
+         format.spanPolicy <= MixedSpanPolicy::CLUSTER_FIRST && std::isfinite(format.leftInset) &&
+         std::isfinite(format.rightInset) && std::isfinite(format.firstLineIndent) &&
+         std::isfinite(format.spaceBefore) && std::isfinite(format.spaceAfter) && format.tabColumns &&
+         format.tabColumns <= static_cast<std::uint32_t>(std::numeric_limits<std::int32_t>::max());
 }
 
 std::expected<void, SourceError> appendContinuity(const detail::MixedSliceData &data, RowId block,
@@ -140,12 +152,12 @@ std::expected<void, SourceError> MixedSliceBuilder::fail(SourceError error) noex
 
 std::expected<void, SourceError> MixedSliceBuilder::text(RowId block, std::uint64_t offset, std::string_view bytes,
                                                          bool blockEnd, std::span<const MixedTextSpan> spans,
-                                                         CellStyle style) {
+                                                         CellStyle style, MixedParagraphFormat format) {
   if (error_) {
     return std::unexpected(*error_);
   }
 
-  if (!valid(block) || bytes.size() > MAX_OFFSET - offset || (bytes.empty() && !blockEnd)) {
+  if (!valid(block) || !valid(format) || bytes.size() > MAX_OFFSET - offset || (bytes.empty() && !blockEnd)) {
     return fail(SourceError::INVALID_ARGUMENT);
   }
 
@@ -156,6 +168,14 @@ std::expected<void, SourceError> MixedSliceBuilder::text(RowId block, std::uint6
 
   if (auto continuity = appendContinuity(data_, block, offset); !continuity) {
     return fail(continuity.error());
+  }
+
+  if (data_.count) {
+    const auto previous = std::get_if<MixedTextFragment>(data_.fragments + data_.count - 1);
+
+    if (previous && previous->block == block && previous->format != format) {
+      return fail(SourceError::INVALID_REPLY);
+    }
   }
 
   std::size_t previousEnd{};
@@ -188,7 +208,7 @@ std::expected<void, SourceError> MixedSliceBuilder::text(RowId block, std::uint6
     }
 
     const auto copied = bytes.empty() ? std::string_view{} : std::string_view(copiedBytes, bytes.size());
-    const MixedTextFragment text{block, offset, copied, {copiedSpans, spans.size()}, style, blockEnd};
+    const MixedTextFragment text{block, offset, copied, {copiedSpans, spans.size()}, style, blockEnd, format};
 
     std::construct_at(data_.fragments + data_.count, text);
     ++data_.count;
@@ -263,9 +283,11 @@ bool MixedDocumentSlice::valid() const noexcept {
 
 MixedDocumentSource::MixedDocumentSource(std::shared_ptr<MixedDocumentProvider> provider,
                                          std::shared_ptr<SourceBudget> budget, SourceCredit credit,
-                                         ModelResource resource, MixedDocumentOptions options, bool globalOrigin)
+                                         ModelResource resource, MixedDocumentOptions options, bool globalOrigin,
+                                         bool anchorRemapping)
     : credit_(std::move(credit)), provider_(std::move(provider)), budget_(std::move(budget)), resource_(resource),
-      options_(options), globalOrigin_(globalOrigin), owner_(std::this_thread::get_id()) {
+      options_(options), globalOrigin_(globalOrigin), anchorRemapping_(anchorRemapping),
+      owner_(std::this_thread::get_id()) {
 }
 
 std::expected<std::shared_ptr<MixedDocumentSource>, SourceError>
@@ -291,9 +313,10 @@ MixedDocumentSource::create(std::shared_ptr<MixedDocumentProvider> provider, std
     static_assert(sizeof(MixedDocumentSource) < SourceArena::METADATA_BYTES / 2);
 
     const auto globalOrigin = provider->hasGlobalOrigin();
+    const auto anchorRemapping = provider->remapsAnchors();
 
     return std::shared_ptr<MixedDocumentSource>(new MixedDocumentSource(
-      std::move(provider), std::move(budget), std::move(*credit), *resource, options, globalOrigin));
+      std::move(provider), std::move(budget), std::move(*credit), *resource, options, globalOrigin, anchorRemapping));
   } catch (const std::bad_alloc &) {
     return std::unexpected(SourceError::NO_MEMORY);
   }
@@ -309,6 +332,14 @@ std::shared_ptr<SourceBudget> MixedDocumentSource::budget() const noexcept {
 
 bool MixedDocumentSource::hasGlobalOrigin() const noexcept {
   return globalOrigin_;
+}
+
+bool MixedDocumentSource::remapsAnchors() const noexcept {
+  return anchorRemapping_;
+}
+
+std::uint32_t MixedDocumentSource::maxParagraphSpacingRows() const noexcept {
+  return options_.maxParagraphSpacingRows;
 }
 
 std::expected<MixedReadRequest, SourceError> MixedDocumentSource::begin(std::uint64_t revision, SourceAnchor start,
@@ -364,25 +395,67 @@ std::expected<MixedDocumentSlice, SourceError> MixedDocumentSource::load(const M
     return std::unexpected(SourceError::PAGE_TOO_LARGE);
   }
 
-  auto admission = budget_->reserve({options_.pageBytes + options_.envelopeBytes, 1, 1, 0});
-
-  if (!admission) {
-    return std::unexpected(admission.error());
-  }
-
-  auto pageCredit = admission->split({options_.pageBytes, 1, 0, 0});
-
-  if (!pageCredit) {
-    return std::unexpected(pageCredit.error());
-  }
-
-  auto arena = SourceArena::create(std::move(*pageCredit));
-
-  if (!arena) {
-    return std::unexpected(arena.error());
-  }
-
   try {
+    const auto caller = std::this_thread::get_id();
+
+    {
+      const std::lock_guard lock(providerMutex_);
+
+      if (providerBusy_ && providerOwner_ == caller) {
+        return std::unexpected(SourceError::WOULD_BLOCK);
+      }
+    }
+
+    // Waiting workers retain only this bounded envelope, never a page or decode allocation.
+    auto admission = budget_->reserve({options_.envelopeBytes, 0, 1, 0});
+
+    if (!admission) {
+      return std::unexpected(admission.error());
+    }
+
+    {
+      std::unique_lock lock(providerMutex_);
+
+      if (!providerReady_.wait(lock, stop,
+                               [&] {
+                                 return !providerBusy_;
+                               }) ||
+          stop.stop_requested()) {
+        return std::unexpected(SourceError::CANCELLED);
+      }
+
+      providerBusy_ = true;
+      providerOwner_ = caller;
+    }
+
+    struct PermitGuard {
+      MixedDocumentSource &source;
+
+      ~PermitGuard() {
+        {
+          const std::lock_guard lock(source.providerMutex_);
+
+          source.providerBusy_ = false;
+          source.providerOwner_ = {};
+        }
+
+        source.providerReady_.notify_one();
+      }
+    } permit{*this};
+
+    // All following allocation, callback and result destruction occurs without the state mutex.
+    auto pageCredit = budget_->reserve({options_.pageBytes, 1, 0, 0});
+
+    if (!pageCredit) {
+      return std::unexpected(pageCredit.error());
+    }
+
+    auto arena = SourceArena::create(std::move(*pageCredit));
+
+    if (!arena) {
+      return std::unexpected(arena.error());
+    }
+
     static_assert(sizeof(detail::MixedSliceData) < SourceArena::METADATA_BYTES / 2);
 
     auto data = std::make_shared<detail::MixedSliceData>();
@@ -412,16 +485,12 @@ std::expected<MixedDocumentSlice, SourceError> MixedDocumentSource::load(const M
     std::expected<MixedReadResult, SourceError> result = std::unexpected(SourceError::CALLBACK_FAILED);
 
     {
-      // All page/work owners are declared before this lock. Their final root release
-      // can wake a capacity observer and must happen after provider serialization ends.
-      std::lock_guard lock(providerMutex_);
-
       if (stop.stop_requested()) {
         return std::unexpected(SourceError::CANCELLED);
       }
 
       if (request.reveal) {
-        if (request.reveal->revision != request.revision.dataRevision && !provider_->remapsAnchors()) {
+        if (request.reveal->revision != request.revision.dataRevision && !anchorRemapping_) {
           return std::unexpected(SourceError::REVISION_CHANGED);
         }
 
@@ -440,6 +509,10 @@ std::expected<MixedDocumentSlice, SourceError> MixedDocumentSource::load(const M
 
         command.start = {SourceAnchorKind::CURSOR, resolved->cursor, {}};
         data->revealed = resolved->anchor;
+      }
+
+      if (stop.stop_requested()) {
+        return std::unexpected(SourceError::CANCELLED);
       }
 
       result = provider_->read(command, builder, stop);

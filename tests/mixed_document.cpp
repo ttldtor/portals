@@ -3,6 +3,7 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest.h>
 #include <portals/mixed_document.hpp>
+#include <portals/scheduler.hpp>
 
 #include <array>
 #include <atomic>
@@ -10,6 +11,7 @@
 #include <functional>
 #include <future>
 #include <limits>
+#include <semaphore>
 #include <stdexcept>
 
 namespace {
@@ -91,7 +93,7 @@ public:
                                                             std::stop_token)>
     readFunction;
   std::uint64_t revision{1};
-  std::size_t calls{};
+  std::atomic<std::size_t> calls{};
   std::size_t resolutions{};
   bool remap{};
   bool deleted{};
@@ -372,7 +374,7 @@ TEST_CASE("mixed source rejects stale generation revision and foreign publicatio
 
 TEST_CASE("mixed anchor resolution rejects stale namespace removed blocks and unsupported remap") {
   Fixture fixture;
-  const auto anchor = textAnchor(*fixture.source, 1, 2);
+  auto anchor = textAnchor(*fixture.source, 1, 2);
   auto request = take(fixture.source->begin(1, {}, anchor));
   auto slice = fixture.load(request);
 
@@ -389,6 +391,11 @@ TEST_CASE("mixed anchor resolution rejects stale namespace removed blocks and un
 
   fixture.provider->remap = true;
   fixture.provider->revision = 2;
+  CHECK_FALSE(fixture.source->remapsAnchors());
+  fixture.source = take(MixedDocumentSource::create(fixture.provider, fixture.root, OPTIONS));
+  CHECK(fixture.source->remapsAnchors());
+  anchor = textAnchor(*fixture.source, 1, 2);
+  request = take(fixture.source->begin(2, {}, anchor));
   slice = fixture.load(request);
 
   CHECK(slice.revealedAnchor()->revision == 2);
@@ -482,7 +489,7 @@ TEST_CASE("mixed source checks admission before provider and retains old plus pe
 
   const auto available = fixture.root->options().maxBytes - fixture.root->usage().bytes;
   auto pressure = take(fixture.root->reserve({available, 0, 0, 0}));
-  const auto calls = fixture.provider->calls;
+  const auto calls = fixture.provider->calls.load();
   const auto request = take(fixture.source->begin(1));
 
   CHECK(worker([&] {
@@ -539,13 +546,39 @@ TEST_CASE("mixed source serializes concurrent worker provider callbacks") {
   Fixture fixture;
   std::atomic<unsigned> active{};
   std::atomic<bool> overlapped{};
+  std::binary_semaphore entered(0);
+  std::binary_semaphore release(0);
+  using Result = std::expected<MixedDocumentSlice, SourceError>;
+  std::future<Result> first;
+  std::future<Result> second;
+
+  struct Cleanup {
+    std::binary_semaphore &release;
+    bool opened{};
+
+    void open() {
+      if (!opened) {
+        opened = true;
+        release.release();
+      }
+    }
+
+    ~Cleanup() {
+      open();
+    }
+  } cleanup{release};
+
+  std::atomic<unsigned> calls{};
 
   fixture.provider->readFunction = [&](const auto &command, auto &out, auto) {
     if (active.fetch_add(1) != 0) {
       overlapped = true;
     }
 
-    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    if (!calls++) {
+      entered.release();
+      release.acquire();
+    }
     const auto added = out.text({1, 1}, 0, "abcd", true);
 
     --active;
@@ -559,16 +592,29 @@ TEST_CASE("mixed source serializes concurrent worker provider callbacks") {
   };
 
   const auto request = take(fixture.source->begin(1));
-  auto first = std::async(std::launch::async, [&] {
-    return fixture.source->load(request);
+  first = std::async(std::launch::async, [source = fixture.source, request] {
+    return source->load(request);
   });
-  auto second = std::async(std::launch::async, [&] {
-    return fixture.source->load(request);
+  REQUIRE(entered.try_acquire_for(std::chrono::seconds(2)));
+  second = std::async(std::launch::async, [source = fixture.source, request] {
+    return source->load(request);
   });
+
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+
+  while (fixture.root->usage().work != 2 && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::yield();
+  }
+
+  REQUIRE(fixture.root->usage().work == 2);
+  CHECK(active == 1);
+  CHECK(fixture.root->usage().pages == 1);
+  cleanup.open();
 
   REQUIRE(first.get());
   REQUIRE(second.get());
   CHECK_FALSE(overlapped.load());
+  CHECK(calls == 2);
 }
 
 TEST_CASE("mixed source rejects empty MORE foreign continuation and invalid option shapes") {
@@ -780,4 +826,421 @@ TEST_CASE("mixed publication matches exact per-read limits without replacing las
 
   REQUIRE(fixture.source->publish(matching));
   CHECK(take(fixture.source->snapshot()).request().limits == request.limits);
+}
+
+TEST_CASE("mixed paragraph format is owning validated and fixed through an empty continuation end") {
+  Fixture fixture;
+  MixedParagraphFormat format;
+
+  format.wrap = MixedParagraphWrap::WORD;
+  format.alignment = MixedParagraphAlignment::RIGHT;
+  format.leftInset = 0.1;
+  format.firstLineIndent = -0.05;
+  format.spaceBefore = 0.6;
+  fixture.provider->readFunction = [&](const auto &command, auto &out, auto) {
+    REQUIRE(out.text({1, 1}, 0, "text", false, {}, {}, format));
+    REQUIRE(out.text({1, 1}, 4, {}, true, {}, {}, format));
+
+    return std::expected<MixedReadResult, SourceError>(
+      MixedReadResult{{command.revision.source, {1, 0}}, SourceEdge::FINAL_END});
+  };
+
+  auto slice = fixture.load(take(fixture.source->begin(1)));
+
+  REQUIRE(slice.fragments().size() == 2);
+  CHECK(std::get<MixedTextFragment>(slice.fragments()[0]).format == format);
+  CHECK(std::get<MixedTextFragment>(slice.fragments()[1]).format == format);
+
+  fixture.provider->readFunction = [&](const auto &command, auto &out, auto) {
+    REQUIRE(out.text({1, 1}, 0, "text", false, {}, {}, format));
+
+    auto other = format;
+
+    other.alignment = MixedParagraphAlignment::LEFT;
+    CHECK(out.text({1, 1}, 4, {}, true, {}, {}, other).error() == SourceError::INVALID_REPLY);
+
+    return std::expected<MixedReadResult, SourceError>(
+      MixedReadResult{{command.revision.source, {1, 0}}, SourceEdge::FINAL_END});
+  };
+
+  const auto request = take(fixture.source->begin(1));
+
+  CHECK(worker([&] {
+          return fixture.source->load(request);
+        }).error() == SourceError::INVALID_REPLY);
+}
+
+TEST_CASE("invalid mixed paragraph fields fail before copying and poison the page") {
+  for (unsigned field = 0; field != 5; ++field) {
+    Fixture fixture;
+    MixedParagraphFormat format;
+
+    switch (field) {
+    case 0:
+      format.leftInset = std::numeric_limits<double>::quiet_NaN();
+      break;
+    case 1:
+      format.spaceAfter = std::numeric_limits<double>::infinity();
+      break;
+    case 2:
+      format.wrap = static_cast<MixedParagraphWrap>(99);
+      break;
+    case 3:
+      format.tabColumns = 0;
+      break;
+    default:
+      format.tabColumns = std::numeric_limits<std::uint32_t>::max();
+      break;
+    }
+
+    fixture.provider->readFunction = [&](const auto &command, auto &out, auto) {
+      const auto bytes = out.remainingTextBytes();
+      const auto fragments = out.remainingFragments();
+
+      CHECK(out.text({1, 1}, 0, "invalid", true, {}, {}, format).error() == SourceError::INVALID_ARGUMENT);
+      CHECK(out.remainingTextBytes() == bytes);
+      CHECK(out.remainingFragments() == fragments);
+      CHECK(out.text({1, 1}, 0, "valid", true).error() == SourceError::INVALID_ARGUMENT);
+
+      return std::expected<MixedReadResult, SourceError>(
+        MixedReadResult{{command.revision.source, {1, 0}}, SourceEdge::FINAL_END});
+    };
+
+    const auto request = take(fixture.source->begin(1));
+    const auto before = fixture.root->usage().bytes;
+
+    CHECK(worker([&] {
+            return fixture.source->load(request);
+          }).error() == SourceError::INVALID_ARGUMENT);
+    CHECK(fixture.root->usage().bytes == before);
+    CHECK(fixture.root->usage().work == 0);
+  }
+}
+
+TEST_CASE("mixed provider same-thread load reentry rejects before admission") {
+  Fixture fixture;
+  const auto request = take(fixture.source->begin(1));
+  std::weak_ptr<MixedDocumentSource> weak = fixture.source;
+
+  fixture.provider->readFunction = [&, weak](const auto &command, auto &out, auto) {
+    const auto source = weak.lock();
+    const auto before = fixture.root->usage();
+    const auto epoch = fixture.root->capacityEpoch();
+    const auto nested = source->load(request);
+    const auto after = fixture.root->usage();
+
+    CHECK_FALSE(nested);
+    CHECK(nested.error() == SourceError::WOULD_BLOCK);
+    CHECK(after.bytes == before.bytes);
+    CHECK(after.pages == before.pages);
+    CHECK(after.work == before.work);
+    CHECK(fixture.root->capacityEpoch() == epoch);
+    REQUIRE(out.text({1, 1}, 0, "outer", true));
+
+    return std::expected<MixedReadResult, SourceError>(
+      MixedReadResult{{command.revision.source, {1, 0}}, SourceEdge::FINAL_END});
+  };
+
+  auto slice = fixture.load(request);
+
+  CHECK(std::get<MixedTextFragment>(slice.fragments()[0]).bytes == "outer");
+  CHECK(fixture.provider->calls == 1);
+}
+
+TEST_CASE("a cancelled mixed permit waiter neither hoards a page nor releases the active callback") {
+  bool handoff{};
+
+  SUBCASE("cancel while the first callback remains blocked") {
+  }
+  SUBCASE("race cancellation with the permit handoff") {
+    handoff = true;
+  }
+
+  using Result = std::expected<MixedDocumentSlice, SourceError>;
+  Fixture fixture;
+  const auto request = take(fixture.source->begin(1));
+  std::binary_semaphore entered(0);
+  std::binary_semaphore release(0);
+  std::stop_source cancellation;
+  std::future<Result> first;
+  std::future<Result> second;
+
+  struct Cleanup {
+    std::binary_semaphore &release;
+    std::stop_source &cancel;
+    bool opened{};
+
+    void open() {
+      if (!opened) {
+        opened = true;
+        release.release();
+      }
+    }
+
+    ~Cleanup() {
+      cancel.request_stop();
+      open();
+    }
+  } cleanup{release, cancellation};
+
+  std::atomic<unsigned> active{};
+  fixture.provider->readFunction = [&](const auto &command, auto &out, auto) {
+    CHECK(active.fetch_add(1) == 0);
+
+    if (fixture.provider->calls == 1) {
+      entered.release();
+      release.acquire();
+    }
+
+    REQUIRE(out.text({1, 1}, 0, "first", true));
+    --active;
+
+    return std::expected<MixedReadResult, SourceError>(
+      MixedReadResult{{command.revision.source, {1, 0}}, SourceEdge::FINAL_END});
+  };
+
+  first = std::async(std::launch::async, [source = fixture.source, request] {
+    return source->load(request);
+  });
+  REQUIRE(entered.try_acquire_for(std::chrono::seconds(2)));
+  second = std::async(std::launch::async, [source = fixture.source, request, token = cancellation.get_token()] {
+    return source->load(request, token);
+  });
+
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+
+  while (fixture.root->usage().work != 2 && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::yield();
+  }
+
+  REQUIRE(fixture.root->usage().work == 2);
+  CHECK(fixture.root->usage().pages == 1);
+
+  if (handoff) {
+    cleanup.open();
+  }
+
+  cancellation.request_stop();
+  REQUIRE(second.wait_for(std::chrono::seconds(2)) == std::future_status::ready);
+  const auto cancelled = second.get();
+
+  if (handoff) {
+    CHECK((cancelled || cancelled.error() == SourceError::CANCELLED));
+  } else {
+    CHECK(cancelled.error() == SourceError::CANCELLED);
+    CHECK(active == 1);
+    CHECK(fixture.provider->calls == 1);
+    CHECK(fixture.root->usage().work == 1);
+  }
+
+  cleanup.open();
+  REQUIRE(first.get());
+  CHECK(active == 0);
+  CHECK(fixture.root->usage().work == 0);
+}
+
+TEST_CASE("mixed provider temporary credit release wakes an armed observer on success error and throw") {
+  for (unsigned outcome = 0; outcome != 3; ++outcome) {
+    Fixture fixture;
+    auto scheduler = take(Scheduler::create());
+    auto scope = take(scheduler->makeScope());
+    unsigned callbacks{};
+    auto connection = take(scheduler->connect<int>(scope, [&](auto) {
+      ++callbacks;
+    }));
+    auto observer = take(fixture.root->observeCapacity(connection.publisher));
+    bool ready{};
+
+    fixture.provider->readFunction = [&](const auto &command, auto &out,
+                                         auto) -> std::expected<MixedReadResult, SourceError> {
+      {
+        const auto free = fixture.root->options().maxBytes - fixture.root->usage().bytes;
+        auto temporary = take(fixture.root->reserve({free, 0, 0, 0}));
+
+        REQUIRE(observer.arm({1, 0, 0, 0}));
+        CHECK_FALSE(observer.takeReady());
+      }
+
+      ready = observer.takeReady();
+
+      if (outcome == 1) {
+        return std::unexpected(SourceError::IO_ERROR);
+      }
+
+      if (outcome == 2) {
+        throw std::runtime_error("provider rollback");
+      }
+
+      REQUIRE(out.text({1, 1}, 0, "ready", true));
+
+      return MixedReadResult{{command.revision.source, {1, 0}}, SourceEdge::FINAL_END};
+    };
+
+    const auto request = take(fixture.source->begin(1));
+    const auto baseline = fixture.root->usage().bytes;
+    auto result = worker([source = fixture.source, request] {
+      return source->load(request);
+    });
+
+    CHECK(ready);
+    CHECK(callbacks == 0);
+
+    if (outcome) {
+      CHECK(result.error() == (outcome == 1 ? SourceError::IO_ERROR : SourceError::CALLBACK_FAILED));
+      CHECK(fixture.root->usage().bytes == baseline);
+    } else {
+      REQUIRE(result);
+      CHECK(fixture.root->usage().bytes == baseline + OPTIONS.pageBytes);
+    }
+
+    result = std::unexpected(SourceError::CLOSED);
+    CHECK(fixture.root->usage().bytes == baseline);
+    CHECK(fixture.root->usage().work == 0);
+    REQUIRE(scheduler->dispatch());
+    CHECK(callbacks == 0);
+
+    fixture.provider->readFunction = {};
+    REQUIRE(fixture.load(take(fixture.source->begin(1))).valid());
+  }
+}
+
+TEST_CASE("retiring UI source ownership does not join a running provider or destroy its permit") {
+  Fixture fixture;
+  const auto request = take(fixture.source->begin(1));
+  std::binary_semaphore entered(0);
+  std::binary_semaphore release(0);
+  using Result = std::expected<MixedDocumentSlice, SourceError>;
+  std::future<Result> pending;
+
+  struct Cleanup {
+    std::binary_semaphore &release;
+    bool opened{};
+
+    void open() {
+      if (!opened) {
+        opened = true;
+        release.release();
+      }
+    }
+
+    ~Cleanup() {
+      open();
+    }
+  } cleanup{release};
+
+  fixture.provider->readFunction = [&](const auto &command, auto &out, auto) {
+    entered.release();
+    release.acquire();
+    REQUIRE(out.text({1, 1}, 0, "owned", true));
+
+    return std::expected<MixedReadResult, SourceError>(
+      MixedReadResult{{command.revision.source, {1, 0}}, SourceEdge::FINAL_END});
+  };
+
+  std::weak_ptr<MixedDocumentSource> source = fixture.source;
+  std::weak_ptr<Provider> provider = fixture.provider;
+
+  pending = std::async(std::launch::async, [owner = fixture.source, request] {
+    return owner->load(request);
+  });
+  REQUIRE(entered.try_acquire_for(std::chrono::seconds(2)));
+  fixture.source.reset();
+  fixture.provider.reset();
+  CHECK_FALSE(source.expired());
+  CHECK_FALSE(provider.expired());
+  CHECK(pending.wait_for(std::chrono::milliseconds(0)) == std::future_status::timeout);
+  cleanup.open();
+  auto result = pending.get();
+
+  pending = {};
+  REQUIRE(result);
+  CHECK(source.expired());
+  CHECK(provider.expired());
+  CHECK(std::get<MixedTextFragment>(result->fragments().front()).bytes == "owned");
+  CHECK(fixture.root->usage().work == 0);
+}
+
+TEST_CASE("mixed page admission failure after claiming the permit releases it for the next worker") {
+  Fixture fixture;
+  const auto request = take(fixture.source->begin(1));
+  const auto free = fixture.root->options().maxBytes - fixture.root->usage().bytes;
+  auto pressure = take(fixture.root->reserve({free - OPTIONS.envelopeBytes, 0, 0, 0}));
+  const auto pressured = fixture.root->usage().bytes;
+
+  CHECK(worker([source = fixture.source, request] {
+          return source->load(request);
+        }).error() == SourceError::WOULD_BLOCK);
+  CHECK(fixture.provider->calls == 0);
+  CHECK(fixture.root->usage().bytes == pressured);
+  CHECK(fixture.root->usage().work == 0);
+  pressure = {};
+  REQUIRE(fixture.load(take(fixture.source->begin(1))).valid());
+}
+
+TEST_CASE("an active mixed provider reports capacity pressure while an admitted waiter retains only control credit") {
+  Fixture fixture;
+  const auto request = take(fixture.source->begin(1));
+  std::binary_semaphore entered(0);
+  std::binary_semaphore release(0);
+  using Result = std::expected<MixedDocumentSlice, SourceError>;
+  std::future<Result> first;
+  std::future<Result> second;
+
+  struct Cleanup {
+    std::binary_semaphore &release;
+    bool opened{};
+
+    void open() {
+      if (!opened) {
+        opened = true;
+        release.release();
+      }
+    }
+
+    ~Cleanup() {
+      open();
+    }
+  } cleanup{release};
+
+  std::atomic<unsigned> calls{};
+
+  fixture.provider->readFunction = [&](const auto &command, auto &out,
+                                       auto) -> std::expected<MixedReadResult, SourceError> {
+    if (!calls++) {
+      entered.release();
+      release.acquire();
+      const auto free = fixture.root->options().maxBytes - fixture.root->usage().bytes;
+      auto pressure = take(fixture.root->reserve({free, 0, 0, 0}));
+      const auto decode = fixture.root->reserve({1, 0, 0, 0});
+
+      REQUIRE_FALSE(decode);
+
+      return std::unexpected(decode.error());
+    }
+
+    REQUIRE(out.text({1, 1}, 0, "second", true));
+
+    return MixedReadResult{{command.revision.source, {1, 0}}, SourceEdge::FINAL_END};
+  };
+
+  first = std::async(std::launch::async, [source = fixture.source, request] {
+    return source->load(request);
+  });
+  REQUIRE(entered.try_acquire_for(std::chrono::seconds(2)));
+  second = std::async(std::launch::async, [source = fixture.source, request] {
+    return source->load(request);
+  });
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+
+  while (fixture.root->usage().work != 2 && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::yield();
+  }
+
+  REQUIRE(fixture.root->usage().work == 2);
+  CHECK(fixture.root->usage().pages == 1);
+  cleanup.open();
+  CHECK(first.get().error() == SourceError::WOULD_BLOCK);
+  REQUIRE(second.get());
+  CHECK(calls == 2);
+  CHECK(fixture.root->usage().work == 0);
 }

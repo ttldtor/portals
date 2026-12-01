@@ -71,7 +71,10 @@ std::expected<void, TreeError> MixedDocumentView::paint(PaintContext &context) {
     }
   }
 
-  if (!state.frame || state.size.width <= 1 || state.frame->intent.width != state.width) {
+  const bool matchingSource =
+    state.frame && state.source && state.frame->intent.request.resource == state.source->resource();
+
+  if (!matchingSource || state.size.width <= 1 || state.frame->intent.width != state.width) {
     if (!state.frame && state.status.error && state.errorCaption && state.size.width > 1) {
       const RenderCommand error = TextCommand{{1, 0}, *state.errorCaption, *area, body};
 

@@ -6,6 +6,7 @@
 #include <portals/model_position.hpp>
 #include <portals/raster.hpp>
 
+#include <condition_variable>
 #include <optional>
 #include <string_view>
 #include <variant>
@@ -42,6 +43,45 @@ struct MixedTextSpan {
   std::optional<MixedAnchor> link; ///< Optional typed reveal target; no URI or external owner.
 };
 
+/** @brief Paragraph wrapping without changing source byte coordinates. */
+enum class MixedParagraphWrap {
+  GRAPHEME,    ///< Existing safe hard wrapping.
+  WORD,        ///< Trim row-edge ASCII spaces and prefer complete words.
+  PREFORMATTED ///< Preserve LF/spaces and expand TAB at authored logical stops.
+};
+
+/** @brief Horizontal placement within a paragraph's inset content area. */
+enum class MixedParagraphAlignment {
+  LEFT,   ///< Align to the paragraph's left inset.
+  CENTER, ///< Center within the paragraph's content width.
+  RIGHT,  ///< Align to the paragraph's right inset.
+  JUSTIFY ///< Stretch interior gaps on nonfinal WORD rows; otherwise align left.
+};
+
+/** @brief Explicit policy for source style boundaries inside one extended grapheme. */
+enum class MixedSpanPolicy {
+  STRICT_BOUNDARIES, ///< Reject interior style/span boundaries.
+  CLUSTER_FIRST      ///< Apply the first scalar's style/link to the complete grapheme; anchors remain strict.
+};
+
+/** @brief Owning paragraph geometry, copied without allocating or laying out source text.
+ * Insets are finite fractions of viewport width, clamped to[-1,1] before nearest-integer rounding.
+ * Negative left/right requests become zero; firstLineIndent may produce a hanging indent.
+ * Spacing is a nominal finite row count, clamped by the source's configured spacing limit.
+ */
+struct MixedParagraphFormat {
+  MixedParagraphWrap wrap{MixedParagraphWrap::GRAPHEME}; ///< Existing default; opt into word/preformatted behavior.
+  MixedParagraphAlignment alignment{MixedParagraphAlignment::LEFT}; ///< Placement or nonfinal WORD justification.
+  MixedSpanPolicy spanPolicy{MixedSpanPolicy::STRICT_BOUNDARIES};   ///< Grapheme style-boundary policy.
+  double leftInset{};                                               ///< Relative block inset from the left edge.
+  double rightInset{};                                              ///< Relative block inset from the right edge.
+  double firstLineIndent{};    ///< Additional relative first-row inset, including negative hanging requests.
+  double spaceBefore{};        ///< Requested blank rows before the paragraph.
+  double spaceAfter{};         ///< Requested blank rows after the paragraph.
+  std::uint32_t tabColumns{4}; ///< Positive int32-compatible authored tab stop for PREFORMATTED.
+  bool operator==(const MixedParagraphFormat &) const noexcept = default; ///< @return Compare every format field.
+};
+
 /** @brief Borrow of immutable source bytes valid through the enclosing owning slice.
  * Fragments may split UTF-8 scalars/graphemes. They are not laid-out rows. A projector must
  * preserve decoder/grapheme carry across successive fragments of the same logical block.
@@ -53,6 +93,7 @@ struct MixedTextFragment {
   std::span<const MixedTextSpan> spans; ///< Arena-owned ordered, nonoverlapping byte ranges.
   CellStyle style;                      ///< Base complete style for otherwise unstyled bytes.
   bool blockEnd{};                      ///< Definitive logical end immediately after these bytes.
+  MixedParagraphFormat format{};        ///< Fixed for every fragment of the logical block, including its empty end.
 };
 
 /** @brief Immutable image owner published as one logical block. */
@@ -66,11 +107,12 @@ using MixedFragment = std::variant<MixedTextFragment, MixedImageFragment>;
 
 /** @brief Fixed source-page limits; none imposes a logical paragraph or document length. */
 struct MixedDocumentOptions {
-  std::size_t pageBytes{256 * 1024};   ///< Entire fixed page capacity including accounting metadata.
-  std::size_t maxFragments{64};        ///< Maximum fragments admitted by one provider callback.
-  std::size_t maxTextBytes{64 * 1024}; ///< Total copied raw bytes in one page.
-  std::size_t maxSpans{256};           ///< Total copied style/link records in one page.
-  std::size_t envelopeBytes{4096};     ///< Source and each live work/control-object allowance.
+  std::size_t pageBytes{256 * 1024};        ///< Entire fixed page capacity including accounting metadata.
+  std::size_t maxFragments{64};             ///< Maximum fragments admitted by one provider callback.
+  std::size_t maxTextBytes{64 * 1024};      ///< Total copied raw bytes in one page.
+  std::size_t maxSpans{256};                ///< Total copied style/link records in one page.
+  std::size_t envelopeBytes{4096};          ///< Source and each live work/control-object allowance.
+  std::uint32_t maxParagraphSpacingRows{2}; ///< Maximum before/after blank rows; zero hides spacing.
 };
 
 /** @brief Immutable bounded worker read command. */
@@ -107,10 +149,12 @@ public:
    * @param bytes Borrowed raw bytes copied before success. @param blockEnd Definitive block end.
    * @param spans Ordered nonoverlapping fragment-relative styles/links, copied before success.
    * @param style Complete base style.
+   * @param format Fixed paragraph policy; invalid values poison the page before any copying.
    * @return Success or a sticky validation/capacity/allocation error. Text can continue on another page.
    */
   std::expected<void, SourceError> text(RowId block, std::uint64_t offset, std::string_view bytes, bool blockEnd,
-                                        std::span<const MixedTextSpan> spans = {}, CellStyle style = {});
+                                        std::span<const MixedTextSpan> spans = {}, CellStyle style = {},
+                                        MixedParagraphFormat format = {});
   /** @param block Stable image block ID. @param image Immutable fully accounted image handle.
    * @return Success or a sticky error; foreign/unbudgeted image roots are rejected.
    */
@@ -163,7 +207,9 @@ public:
   virtual std::expected<MixedReadResult, SourceError> read(const MixedReadCommand &command, MixedSliceBuilder &out,
                                                            std::stop_token stop) = 0;
 
-  /** @return Whether resolve can prove mappings across data revisions of the same resource. */
+  /** @return Whether resolve can prove mappings across data revisions of the same resource.
+   * Captured once at source creation without allocation, I/O, blocking or callbacks.
+   */
   virtual bool remapsAnchors() const noexcept {
     return false;
   }
@@ -221,7 +267,10 @@ private:
 /** @brief Cold UI-affine source with synchronous worker preparation and atomic UI publication.
  * No runtime, scheduler, writer or mailbox is created. The host uses its existing background
  * executor for load. Source destruction does not invalidate independently pinned slices.
- * Distinct worker loads serialize provider callbacks. UI methods require the creating thread.
+ * Distinct worker loads serialize provider callbacks through a cancellable logical permit;
+ * no source mutex is held during provider code or budget/result destruction. Same-thread load
+ * reentry returns WOULD_BLOCK before admission. A provider must not wait for a child load on
+ * this source or form a cyclic cross-source dependency. UI methods require the creating thread.
  */
 class MixedDocumentSource {
 public:
@@ -238,6 +287,10 @@ public:
   std::shared_ptr<SourceBudget> budget() const noexcept;
   /** @return Cold captured proof that ENTRY begins the actual document, never inferred from cursor values. */
   bool hasGlobalOrigin() const noexcept;
+  /** @return The immutable provider anchor-remapping capability captured at creation; no callback occurs. */
+  bool remapsAnchors() const noexcept;
+  /** @return Configured bound for each nominal paragraph spacing request; zero hides it. */
+  std::uint32_t maxParagraphSpacingRows() const noexcept;
   /** @param revision Positive desired revision, never older than the latest admitted revision.
    * @param start ENTRY/CURSOR. @param reveal Optional typed target, resolved on worker.
    * @param limits Optional reductions applied before provider copying; fixed page admission is unchanged.
@@ -262,15 +315,20 @@ public:
 
 private:
   MixedDocumentSource(std::shared_ptr<MixedDocumentProvider> provider, std::shared_ptr<SourceBudget> budget,
-                      SourceCredit credit, ModelResource resource, MixedDocumentOptions options, bool globalOrigin);
+                      SourceCredit credit, ModelResource resource, MixedDocumentOptions options, bool globalOrigin,
+                      bool anchorRemapping);
   SourceCredit credit_;
   std::shared_ptr<MixedDocumentProvider> provider_;
   std::shared_ptr<SourceBudget> budget_;
   ModelResource resource_;
   MixedDocumentOptions options_;
   bool globalOrigin_{};
+  bool anchorRemapping_{};
   std::thread::id owner_;
   mutable std::mutex providerMutex_;
+  std::condition_variable_any providerReady_;
+  bool providerBusy_{};
+  std::thread::id providerOwner_;
   MixedReadRequest desired_;
   MixedDocumentSlice published_;
 };

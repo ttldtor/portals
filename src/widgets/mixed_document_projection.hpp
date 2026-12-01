@@ -42,12 +42,20 @@ struct MixedProjectionRun {
   std::optional<MixedAnchor> link;
 };
 
+struct MixedProjectionMap {
+  std::size_t renderedBegin{};
+  std::size_t renderedEnd{};
+  std::uint64_t sourceBegin{};
+  std::uint64_t sourceEnd{};
+};
+
 struct MixedProjectionTextRow {
   RowId block;
   std::uint64_t begin{};
   std::uint64_t end{};
   GraphemeText text;
   std::vector<MixedProjectionRun> runs;
+  std::vector<MixedProjectionMap> sourceRuns;
 };
 
 struct MixedProjectionImageRow {

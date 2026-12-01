@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstring>
 #include <limits>
 #include <new>
@@ -87,6 +88,14 @@ struct Attributes {
   CellStyle style;
   std::optional<MixedAnchor> link;
   bool operator==(const Attributes &) const = default;
+};
+
+struct ParagraphUnit {
+  GraphemeText text;
+  std::uint64_t begin;
+  std::uint64_t end;
+  Attributes attributes;
+  bool space;
 };
 
 std::size_t rowBytes(const MixedProjectionRow &row) {
@@ -202,6 +211,22 @@ struct MixedProjectionWork::State {
   std::uint64_t lineBegin{};
   std::uint64_t lineEnd{};
   bool touched{};
+  MixedParagraphFormat format;
+  bool firstLine{true};
+  std::int32_t leftInset{};
+  std::int32_t rightInset{};
+  std::int32_t firstInset{};
+  std::uint32_t beforeRows{};
+  std::uint32_t afterRows{};
+  bool contentFinished{};
+  std::vector<ParagraphUnit> units;
+  std::size_t unitBytes{};
+  std::int32_t unitCells{};
+  std::vector<MixedProjectionMap> maps;
+  bool wrapSpaces{};
+  std::uint32_t tabColumn{};
+  std::uint32_t tabRemaining{};
+  bool tabActive{};
 
   std::optional<MixedProjectionImageRow> image;
 
@@ -241,7 +266,7 @@ struct MixedProjectionWork::State {
   }
 
   void resetScan() {
-    spend(addSize(frame->rows.size(), 1));
+    spend(addSize(addSize(frame->rows.size(), units.size()), 1));
     page = {};
     read = frame->intent.request;
     read.limits = readLimits;
@@ -266,6 +291,14 @@ struct MixedProjectionWork::State {
     column = 0;
     graphemes = 0;
     touched = false;
+    units.clear();
+    unitBytes = 0;
+    unitCells = 0;
+    maps.clear();
+    beforeRows = afterRows = tabColumn = tabRemaining = 0;
+    tabActive = false;
+    firstLine = true;
+    contentFinished = wrapSpaces = false;
     image.reset();
     frame->rows.clear();
     payload = 0;
@@ -315,12 +348,248 @@ struct MixedProjectionWork::State {
     }
   }
 
+  bool formatted() const noexcept {
+    return format.wrap != MixedParagraphWrap::GRAPHEME;
+  }
+
+  std::int32_t paragraphLeft() const noexcept {
+    return firstLine ? firstInset : leftInset;
+  }
+
+  std::int32_t paragraphWidth() const noexcept {
+    return frame->intent.viewport.width - paragraphLeft() - rightInset;
+  }
+
+  void startParagraph(const MixedParagraphFormat &value) {
+    format = value;
+    firstLine = true;
+    contentFinished = wrapSpaces = false;
+    units.clear();
+    unitBytes = 0;
+    unitCells = 0;
+    tabColumn = tabRemaining = 0;
+    tabActive = false;
+
+    const auto columns = frame->intent.viewport.width;
+    const auto cells = [columns](double fraction) {
+      return static_cast<std::int32_t>(std::llround(std::clamp(fraction, -1.0, 1.0) * columns));
+    };
+
+    leftInset = std::max(0, cells(format.leftInset));
+    rightInset = std::max(0, cells(format.rightInset));
+
+    const auto available = columns - std::min(2, columns);
+    const auto total = static_cast<std::int64_t>(leftInset) + rightInset;
+
+    if (total > available) {
+      leftInset = static_cast<std::int32_t>(static_cast<std::int64_t>(leftInset) * available / total);
+      rightInset = available - leftInset;
+    }
+
+    firstInset = static_cast<std::int32_t>(std::clamp<std::int64_t>(
+      static_cast<std::int64_t>(leftInset) + cells(format.firstLineIndent), 0, available - rightInset));
+
+    const auto spacing = [&](double requested) {
+      return static_cast<std::uint32_t>(
+        std::llround(std::clamp(requested, 0.0, static_cast<double>(source->maxParagraphSpacingRows()))));
+    };
+
+    beforeRows = spacing(format.spaceBefore);
+    afterRows = spacing(format.spaceAfter);
+  }
+
+  void spacingRow(std::uint64_t offset) {
+    spend(addSize(1, frame->intent.tail ? frame->rows.size() : 0));
+
+    if (recording()) {
+      auto empty = GraphemeText::from({}, frame->intent.width);
+
+      append(MixedProjectionTextRow{*block, offset, offset, std::move(*empty), {}, {}});
+    }
+
+    advanceRow();
+  }
+
+  void emitParagraphRow(std::uint64_t end, bool final, bool wordBoundary = false, bool includeEnd = false) {
+    auto cost = addSize(1, addSize(multiplySize(unitBytes, 2), multiplySize(units.size(), 4)));
+
+    cost = addSize(cost, multiplySize(static_cast<std::size_t>(paragraphWidth()), 2));
+
+    if (frame->intent.tail && recording()) {
+      cost = addSize(cost, frame->rows.size());
+    }
+
+    // The complete bounded transform is atomic; a retry pays it once, before scanning or moving the row.
+    spend(cost);
+
+    std::size_t fit{};
+    std::size_t lastSpace = units.size();
+    std::int32_t fitted{};
+
+    while (fit < units.size() && units[fit].text.measure() <= paragraphWidth() - fitted) {
+      if (units[fit].space) {
+        lastSpace = fit;
+      }
+
+      fitted += units[fit].text.measure();
+      ++fit;
+    }
+
+    if (!fit && !units.empty()) {
+      fail(SourceError::INVALID_REPLY);
+    }
+
+    auto take = fit;
+    auto drop = fit;
+
+    if (format.wrap == MixedParagraphWrap::WORD) {
+      const bool overflow = fit < units.size() || !final;
+      const bool nextWord = fit == units.size() || !units[fit].space;
+
+      if (overflow && !wordBoundary && nextWord && lastSpace != units.size()) {
+        take = lastSpace;
+        drop = lastSpace + 1;
+      }
+
+      while (take && units[take - 1].space) {
+        --take;
+      }
+
+      while (drop < units.size() && units[drop].space) {
+        ++drop;
+      }
+    }
+
+    const auto sourceEnd = drop < units.size() ? units[drop].begin : end;
+    const bool last = final && drop == units.size();
+
+    if (locating) {
+      if (const auto *mark = std::get_if<MixedTextPosition>(&seek->position);
+          mark && mark->block == *block && mark->byteOffset >= lineBegin &&
+          (mark->byteOffset < sourceEnd || (includeEnd && last && mark->byteOffset == sourceEnd))) {
+        locate(row);
+        return;
+      }
+    }
+
+    if (recording()) {
+      line.clear();
+      runs.clear();
+      maps.clear();
+
+      std::int32_t width{};
+      std::size_t gaps{};
+
+      for (std::size_t index = 0; index != take; ++index) {
+        width += units[index].text.measure();
+
+        if (index && index + 1 < take && units[index].space && !units[index - 1].space) {
+          ++gaps;
+        }
+      }
+
+      auto extra = paragraphWidth() - width;
+      auto x = paragraphLeft();
+
+      if (format.alignment == MixedParagraphAlignment::CENTER) {
+        x += extra / 2;
+      } else if (format.alignment == MixedParagraphAlignment::RIGHT) {
+        x += extra;
+      }
+
+      if (last || format.wrap != MixedParagraphWrap::WORD || format.alignment != MixedParagraphAlignment::JUSTIFY) {
+        gaps = 0;
+      }
+
+      std::size_t clusterIndex{};
+      const auto appendPart = [&](std::string_view bytes, std::size_t count, std::int32_t cells,
+                                  const ParagraphUnit &unit) {
+        if (bytes.size() > config.maxFrameBytes - line.size()) {
+          fail(SourceError::PAGE_TOO_LARGE);
+        }
+
+        const auto begin = line.size();
+
+        line.append(bytes);
+        maps.push_back({begin, line.size(), unit.begin, unit.end});
+
+        if (!runs.empty() && runs.back().style == unit.attributes.style && runs.back().link == unit.attributes.link) {
+          runs.back().count += count;
+        } else {
+          runs.push_back({x, clusterIndex, count, unit.attributes.style, unit.attributes.link});
+        }
+
+        clusterIndex += count;
+        x += cells;
+      };
+
+      for (std::size_t index = 0; index != take; ++index) {
+        const auto &unit = units[index];
+
+        appendPart(unit.text.bytes(), unit.text.graphemes().size(), unit.text.measure(), unit);
+
+        if (gaps && index && index + 1 < take && unit.space && !units[index - 1].space) {
+          const auto added = extra / static_cast<std::int32_t>(gaps);
+
+          extra -= added;
+          --gaps;
+
+          if (added) {
+            // Bounded by the actual viewport width; this scratch is part of the precharged row envelope.
+            const std::string spaces(static_cast<std::size_t>(added), ' ');
+
+            appendPart(spaces, static_cast<std::size_t>(added), added, unit);
+          }
+        }
+      }
+
+      auto text = GraphemeText::from(line, frame->intent.width,
+                                     {config.maxFrameBytes, config.maxClusterBytes,
+                                      static_cast<std::size_t>(frame->intent.viewport.width),
+                                      static_cast<std::size_t>(frame->intent.viewport.width)});
+
+      if (!text) {
+        fail(SourceError::INVALID_REPLY);
+      }
+
+      append(MixedProjectionTextRow{*block, lineBegin, sourceEnd, std::move(*text), runs, maps});
+      line.clear();
+      runs.clear();
+      maps.clear();
+    }
+
+    units.erase(units.begin(), units.begin() + static_cast<std::ptrdiff_t>(drop));
+    unitBytes = 0;
+    unitCells = 0;
+
+    for (const auto &unit : units) {
+      unitBytes += unit.text.bytes().size();
+      unitCells += unit.text.measure();
+    }
+
+    lineBegin = sourceEnd;
+    lineEnd = units.empty() ? sourceEnd : units.back().end;
+    firstLine = false;
+    touched = !units.empty();
+    blockHadRows = true;
+    advanceRow();
+  }
+
   void emitLine(std::uint64_t end) {
+    if (formatted()) {
+      emitParagraphRow(end, true);
+      return;
+    }
+
     const bool keep = recording();
     auto cost = std::size_t{1};
 
     if (keep) {
       cost = addSize(cost, addSize(multiplySize(line.size(), 2), runs.size()));
+
+      if (paragraphLeft() || (format.alignment != MixedParagraphAlignment::LEFT && paragraphWidth() != column)) {
+        cost = addSize(cost, runs.size());
+      }
 
       if (frame->intent.tail) {
         cost = addSize(cost, frame->rows.size());
@@ -340,7 +609,23 @@ struct MixedProjectionWork::State {
       }
 
       // Copy into separately precharged immutable storage. Scanner capacities are reused.
-      append(MixedProjectionTextRow{*block, lineBegin, end, std::move(*text), runs});
+      auto shifted = runs;
+      auto offset = paragraphLeft();
+      const auto extra = paragraphWidth() - column;
+
+      if (format.alignment == MixedParagraphAlignment::CENTER) {
+        offset += extra / 2;
+      } else if (format.alignment == MixedParagraphAlignment::RIGHT) {
+        offset += extra;
+      }
+
+      if (offset) {
+        for (auto &run : shifted) {
+          run.column += offset;
+        }
+      }
+
+      append(MixedProjectionTextRow{*block, lineBegin, end, std::move(*text), std::move(shifted), {}});
     }
 
     line.clear();
@@ -350,7 +635,80 @@ struct MixedProjectionWork::State {
     touched = false;
     lineBegin = lineEnd = end;
     blockHadRows = true;
+    firstLine = false;
     advanceRow();
+  }
+
+  void clearCluster() {
+    cluster.clear();
+    clusterScalars = 0;
+    measured.reset();
+  }
+
+  void flushParagraphCluster() {
+    if (locating) {
+      if (const auto *mark = std::get_if<MixedTextPosition>(&seek->position);
+          mark && mark->block == *block && mark->byteOffset > clusterBegin && mark->byteOffset < clusterEnd) {
+        fail(SourceError::INVALID_CURSOR);
+      }
+    }
+
+    const bool space = measured->bytes() == " ";
+    const auto cells = measured->measure();
+
+    if (format.wrap == MixedParagraphWrap::WORD) {
+      if (wrapSpaces && !space) {
+        emitParagraphRow(clusterBegin, false, true);
+
+        if (ready || replay) {
+          return;
+        }
+
+        wrapSpaces = false;
+      }
+
+      if (space && (wrapSpaces || units.empty())) {
+        spend(1);
+        lineEnd = clusterEnd;
+        touched = true;
+        clearCluster();
+        return;
+      }
+    }
+
+    if (cells > paragraphWidth() - unitCells) {
+      if (space && format.wrap == MixedParagraphWrap::WORD) {
+        spend(1);
+        wrapSpaces = true;
+        lineEnd = clusterEnd;
+        clearCluster();
+        return;
+      }
+
+      emitParagraphRow(clusterBegin, false);
+
+      if (ready || replay || cells > paragraphWidth() - unitCells) {
+        return;
+      }
+    }
+
+    if (measured->bytes().size() > config.maxFrameBytes - unitBytes ||
+        units.size() == static_cast<std::size_t>(frame->intent.viewport.width)) {
+      fail(SourceError::PAGE_TOO_LARGE);
+    }
+
+    spend(addSize(measured->bytes().size(), 1));
+    unitBytes += measured->bytes().size();
+    unitCells += cells;
+    units.push_back({std::move(*measured), clusterBegin, clusterEnd, clusterAttributes, space});
+    lineEnd = clusterEnd;
+    touched = true;
+
+    if (format.wrap == MixedParagraphWrap::PREFORMATTED) {
+      tabColumn = static_cast<std::uint32_t>((static_cast<std::uint64_t>(tabColumn) + cells) % format.tabColumns);
+    }
+
+    clearCluster();
   }
 
   void flushCluster() {
@@ -371,16 +729,21 @@ struct MixedProjectionWork::State {
       }
 
       if ((text->graphemes().size() == 1 && text->graphemes().front().display == TextDisplay::UNSUPPORTED) ||
-          text->measure() > frame->intent.viewport.width) {
+          text->measure() > paragraphWidth()) {
         text = GraphemeText::from("?", frame->intent.width);
       }
 
       measured = std::move(*text);
     }
 
+    if (formatted()) {
+      flushParagraphCluster();
+      return;
+    }
+
     const auto cells = measured->measure();
 
-    if (column && cells > frame->intent.viewport.width - column) {
+    if (column && cells > paragraphWidth() - column) {
       emitLine(clusterBegin);
 
       if (ready) {
@@ -427,9 +790,56 @@ struct MixedProjectionWork::State {
     column += cells;
     lineEnd = clusterEnd;
     touched = true;
-    cluster.clear();
-    clusterScalars = 0;
-    measured.reset();
+    clearCluster();
+  }
+
+  void consumeTab() {
+    flushCluster();
+
+    if (ready || replay || !cluster.empty()) {
+      return;
+    }
+
+    if (!tabActive) {
+      spend(1);
+      tabRemaining = format.tabColumns - tabColumn;
+      tabActive = true;
+    }
+
+    if (unitCells == paragraphWidth()) {
+      emitParagraphRow(scalarOffset + scalarSize, false, true);
+
+      if (ready || replay) {
+        return;
+      }
+    }
+
+    spend(3);
+
+    auto space = GraphemeText::from(" ", frame->intent.width);
+
+    if (unitBytes == config.maxFrameBytes || units.size() == static_cast<std::size_t>(frame->intent.viewport.width)) {
+      fail(SourceError::PAGE_TOO_LARGE);
+    }
+
+    if (units.empty()) {
+      lineBegin = std::min(lineBegin, scalarOffset);
+    }
+
+    units.push_back({std::move(*space), scalarOffset, scalarOffset + scalarSize, scalarAttributes, true});
+    ++unitBytes;
+    ++unitCells;
+    lineEnd = scalarOffset + scalarSize;
+    touched = true;
+    tabColumn = (tabColumn + 1) % format.tabColumns;
+
+    if (!--tabRemaining) {
+      tabActive = false;
+      decoded = boundaryKnown = false;
+      scalarSize = scalarExpected = 0;
+      havePrevious = false;
+      graphemeState = 0;
+    }
   }
 
   void consumeScalar() {
@@ -440,7 +850,8 @@ struct MixedProjectionWork::State {
         spend(1);
 
         if (pair) {
-          if (scalarBoundary || scalarAttributes != crAttributes) {
+          if (format.spanPolicy == MixedSpanPolicy::STRICT_BOUNDARIES &&
+              (scalarBoundary || scalarAttributes != crAttributes)) {
             fail(SourceError::INVALID_REPLY);
           }
 
@@ -460,6 +871,11 @@ struct MixedProjectionWork::State {
 
       // Defer CR publication until the following scalar proves whether CRLF is one grapheme.
       emitLine(end);
+
+      if (formatted() && !units.empty()) {
+        return;
+      }
+
       pendingCR = false;
       crValidated = false;
 
@@ -467,6 +883,8 @@ struct MixedProjectionWork::State {
         decoded = boundaryKnown = false;
         scalarSize = scalarExpected = 0;
       }
+
+      tabColumn = 0;
 
       return;
     }
@@ -499,6 +917,12 @@ struct MixedProjectionWork::State {
         crAttributes = scalarAttributes;
       } else {
         emitLine(scalarOffset + scalarSize);
+
+        if (formatted() && !units.empty()) {
+          return;
+        }
+
+        tabColumn = 0;
       }
 
       havePrevious = false;
@@ -509,6 +933,11 @@ struct MixedProjectionWork::State {
       return;
     }
 
+    if (scalar == U'\t' && format.wrap == MixedParagraphWrap::PREFORMATTED) {
+      consumeTab();
+      return;
+    }
+
     if (!boundaryKnown) {
       spend(1);
       followingGraphemeState = graphemeState;
@@ -516,7 +945,8 @@ struct MixedProjectionWork::State {
                                                                      &followingGraphemeState);
       boundaryKnown = true;
 
-      if (!scalarBreak && !cluster.empty() && (scalarBoundary || scalarAttributes != clusterAttributes)) {
+      if (format.spanPolicy == MixedSpanPolicy::STRICT_BOUNDARIES && !scalarBreak && !cluster.empty() &&
+          (scalarBoundary || scalarAttributes != clusterAttributes)) {
         fail(SourceError::INVALID_REPLY);
       }
     }
@@ -640,12 +1070,32 @@ struct MixedProjectionWork::State {
   }
 
   void finishBlock() {
+    if (contentFinished) {
+      if (afterRows) {
+        spacingRow(nextByte);
+        --afterRows;
+        return;
+      }
+
+      block.reset();
+      nextByte = 0;
+      blockHadRows = pendingCR = crValidated = false;
+      havePrevious = false;
+      graphemeState = 0;
+      return;
+    }
+
     if (scalarSize) {
       fail(SourceError::INVALID_REPLY);
     }
 
     if (pendingCR) {
       emitLine(crOffset + 1);
+
+      if (formatted() && !units.empty()) {
+        return;
+      }
+
       pendingCR = false;
       crValidated = false;
 
@@ -657,6 +1107,27 @@ struct MixedProjectionWork::State {
     flushCluster();
 
     if (ready || replay) {
+      return;
+    }
+
+    if (formatted()) {
+      if (locating && format.wrap == MixedParagraphWrap::WORD && units.empty() && !touched && blockHadRows) {
+        if (const auto *mark = std::get_if<MixedTextPosition>(&seek->position);
+            mark && mark->block == *block && mark->byteOffset == nextByte) {
+          locate(row ? row - 1 : 0);
+          return;
+        }
+      }
+
+      if (!units.empty() || !blockHadRows || format.wrap == MixedParagraphWrap::PREFORMATTED || touched) {
+        emitParagraphRow(nextByte, true, false, true);
+
+        if (replay || !units.empty()) {
+          return;
+        }
+      }
+
+      contentFinished = true;
       return;
     }
 
@@ -676,11 +1147,7 @@ struct MixedProjectionWork::State {
       }
     }
 
-    block.reset();
-    nextByte = 0;
-    blockHadRows = pendingCR = crValidated = false;
-    havePrevious = false;
-    graphemeState = 0;
+    contentFinished = true;
   }
 
   void startImage(const MixedImageFragment &value) {
@@ -855,6 +1322,12 @@ struct MixedProjectionWork::State {
       resetScan();
     }
 
+    if (block && beforeRows) {
+      spacingRow(0);
+      --beforeRows;
+      return;
+    }
+
     if (decoded) {
       consumeScalar();
 
@@ -902,12 +1375,17 @@ struct MixedProjectionWork::State {
         block = text.block;
         nextByte = lineBegin = lineEnd = 0;
         blockHadRows = false;
-      } else if (*block != text.block || text.offset != nextByte) {
+        startParagraph(text.format);
+      } else if (*block != text.block || text.offset != nextByte || format != text.format) {
         fail(SourceError::INVALID_REPLY);
       }
 
       fragmentStarted = true;
       byte = span = 0;
+
+      if (beforeRows) {
+        return;
+      }
     }
 
     if (byte != text.bytes.size()) {
@@ -978,16 +1456,17 @@ MixedProjectionWork::create(std::shared_ptr<MixedDocumentSource> source, MixedPr
     }
 
     const auto height = static_cast<std::size_t>(intent.viewport.height);
-    const auto frameBytes =
-      addSize(METADATA_ALLOWANCE,
-              addSize(multiplySize(config.maxFrameBytes, 2),
-                      addSize(multiplySize(cells, sizeof(Grapheme) * 2 + sizeof(MixedProjectionRun) * 2 + 16),
-                              multiplySize(height, sizeof(MixedProjectionRow) * 2))));
+    const auto frameBytes = addSize(
+      METADATA_ALLOWANCE, addSize(multiplySize(config.maxFrameBytes, 2),
+                                  addSize(multiplySize(cells, sizeof(Grapheme) * 2 + sizeof(MixedProjectionRun) * 2 +
+                                                                sizeof(MixedProjectionMap) * 2 + 16),
+                                          multiplySize(height, sizeof(MixedProjectionRow) * 2))));
     const auto workBytes = addSize(
-      METADATA_ALLOWANCE,
-      addSize(multiplySize(config.maxClusterBytes, 32),
-              addSize(multiplySize(config.maxFrameBytes, 2),
-                      multiplySize(static_cast<std::size_t>(intent.viewport.width), sizeof(MixedProjectionRun) * 2))));
+      METADATA_ALLOWANCE, addSize(multiplySize(config.maxClusterBytes, 32),
+                                  addSize(multiplySize(config.maxFrameBytes, 6),
+                                          multiplySize(static_cast<std::size_t>(intent.viewport.width) + 1,
+                                                       sizeof(MixedProjectionRun) * 2 + sizeof(MixedProjectionMap) * 2 +
+                                                         sizeof(ParagraphUnit) * 2 + sizeof(Grapheme) * 2))));
     auto credit = source->budget()->reserve({addSize(frameBytes, workBytes), 0, 1, 0});
 
     if (!credit) {
@@ -1041,6 +1520,8 @@ MixedProjectionWork::create(std::shared_ptr<MixedDocumentSource> source, MixedPr
     state->cluster.reserve(multiplySize(config.maxClusterBytes, 6));
     state->line.reserve(config.maxFrameBytes);
     state->runs.reserve(static_cast<std::size_t>(intent.viewport.width));
+    state->units.reserve(static_cast<std::size_t>(intent.viewport.width) + 1);
+    state->maps.reserve(static_cast<std::size_t>(intent.viewport.width) + 1);
 
     return std::shared_ptr<MixedProjectionWork>(new MixedProjectionWork(std::move(state)));
   } catch (const ProjectionFailure &failure) {

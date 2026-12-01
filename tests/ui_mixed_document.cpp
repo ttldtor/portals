@@ -80,6 +80,8 @@ public:
   std::atomic<unsigned> resolves{};
   bool failed{};
   bool invalidRevision{};
+  bool remapping{};
+  std::uint64_t dataRevision{1};
   std::string_view first{"before\n"};
   std::string_view last{"after\nlast\n"};
   std::optional<ModelResource> linkResource;
@@ -92,6 +94,10 @@ public:
     return true;
   }
 
+  bool remapsAnchors() const noexcept override {
+    return remapping;
+  }
+
   std::expected<MixedReadResult, SourceError> read(const MixedReadCommand &command, MixedSliceBuilder &builder,
                                                    std::stop_token stop) override {
     ++reads;
@@ -102,7 +108,7 @@ public:
     if (failed) {
       return std::unexpected(SourceError::IO_ERROR);
     }
-    if (invalidRevision || command.revision.dataRevision != 1) {
+    if (invalidRevision || command.revision.dataRevision != dataRevision) {
       return std::unexpected(SourceError::REVISION_CHANGED);
     }
 
@@ -177,14 +183,17 @@ public:
       },
       anchor.position);
 
-    if (anchor.revision != revision) {
+    if (anchor.revision != revision && !remapping) {
       return std::unexpected(SourceError::REVISION_CHANGED);
     }
     if (!block.value || block.value > 3 || block.generation != 1) {
       return std::unexpected(SourceError::ROW_NOT_FOUND);
     }
 
-    return MixedAnchorResolution{anchor, {anchor.resource.identity, {block.value - 1, 0}}};
+    auto mapped = anchor;
+    mapped.revision = revision;
+
+    return MixedAnchorResolution{mapped, {anchor.resource.identity, {block.value - 1, 0}}};
   }
 };
 
@@ -213,10 +222,11 @@ struct Fixture {
   Node<MixedDocumentView> node;
   CellSize size{9, 6};
 
-  Fixture() {
+  explicit Fixture(bool remapping = false) {
     auto buffer = take(images.makeBuffer({4, 12}));
 
     provider = std::make_shared<Provider>(budget, take(std::move(buffer).seal()));
+    provider->remapping = remapping;
     source = take(MixedDocumentSource::create(provider, budget));
 
     ApplicationOptions options;
@@ -387,6 +397,125 @@ TEST_CASE("mixed view follows a typed text link with F6 and Enter") {
   CHECK(std::find(capture.text.begin(), capture.text.end(), "last") != capture.text.end());
   CHECK(f.provider->reads == reads);
   CHECK(f.provider->resolves == resolves);
+}
+
+TEST_CASE("mixed link facade preserves application history without source reads") {
+  Fixture f;
+  CHECK_FALSE(take(selectMixedDocumentLink(*f.scene, f.node)));
+  CHECK_FALSE(take(selectedMixedDocumentLink(f.app->tree(), f.node)));
+  CHECK(f.provider->reads == 0);
+
+  f.provider->linkResource = f.source->resource();
+  f.settle();
+  const auto origin = take(mixedDocumentViewStatus(f.app->tree(), f.node)).anchor;
+  REQUIRE(origin);
+  const auto before = f.provider->reads.load();
+  CHECK(take(selectMixedDocumentLink(*f.scene, f.node)));
+  const auto target = take(selectedMixedDocumentLink(f.app->tree(), f.node));
+  REQUIRE(target);
+  CHECK(target->resource == f.source->resource());
+  CHECK(f.provider->reads == before);
+
+  take(revealMixedDocument(*f.scene, f.node, *target));
+  f.settle();
+  CHECK(take(mixedDocumentViewStatus(f.app->tree(), f.node)).anchor == target);
+  take(revealMixedDocument(*f.scene, f.node, *origin));
+  f.settle();
+  CHECK(take(mixedDocumentViewStatus(f.app->tree(), f.node)).anchor == origin);
+
+  auto replacementProvider = std::make_shared<Provider>(f.budget, f.provider->image);
+  auto replacement = take(MixedDocumentSource::create(replacementProvider, f.budget));
+  take(setMixedDocumentModel(*f.scene, f.node, replacement));
+  CHECK_FALSE(take(selectedMixedDocumentLink(f.app->tree(), f.node)));
+  CHECK_FALSE(take(selectMixedDocumentLink(*f.scene, f.node, true)));
+  CHECK(replacementProvider->reads == 0);
+
+  take(f.scene->remove(f.node));
+  const auto missing = selectedMixedDocumentLink(f.app->tree(), f.node);
+  const auto selection = selectMixedDocumentLink(*f.scene, f.node);
+  REQUIRE_FALSE(missing);
+  REQUIRE_FALSE(selection);
+  CHECK(std::get<TreeError>(selection.error().cause) == missing.error());
+}
+
+TEST_CASE("mixed replacement retains the old owner without painting a different book") {
+  Fixture f;
+  f.settle();
+  const auto old = f.frame();
+  REQUIRE(old);
+  auto provider = std::make_shared<Provider>(f.budget, f.provider->image);
+  auto source = take(MixedDocumentSource::create(provider, f.budget));
+  take(setMixedDocumentModel(*f.scene, f.node, source));
+
+  Capture capture(*f.app->rasterGeometry());
+  take(f.app->tree().frame([&] {
+    take(f.app->tree().paint(f.node, capture));
+  }));
+
+  CHECK(f.frame() == old);
+  CHECK(capture.images == 0);
+  CHECK(std::find(capture.text.begin(), capture.text.end(), "before") == capture.text.end());
+  CHECK(provider->reads == 0);
+}
+
+TEST_CASE("mixed presentation revision preserves a proven remappable logical position") {
+  Fixture f(true);
+  f.settle();
+  take(scrollMixedDocument(*f.scene, f.node, 3));
+  f.settle();
+  const auto before = take(mixedDocumentViewStatus(f.app->tree(), f.node)).anchor;
+  REQUIRE(before);
+  REQUIRE(std::holds_alternative<MixedImagePosition>(before->position));
+  f.provider->dataRevision = 2;
+  take(setMixedDocumentModel(*f.scene, f.node, f.source, 2));
+  f.settle();
+  const auto after = take(mixedDocumentViewStatus(f.app->tree(), f.node)).anchor;
+  REQUIRE(after);
+  CHECK(after->revision == 2);
+  CHECK(after->position == before->position);
+  CHECK(f.provider->resolves > 0);
+}
+
+TEST_CASE("mixed queued scroll remains relative to a pending typed reveal") {
+  Fixture sequential;
+  sequential.settle();
+  const MixedAnchor first{sequential.source->resource(), 1, MixedImagePosition{{2, 1}, 0}};
+  take(revealMixedDocument(*sequential.scene, sequential.node, first));
+  sequential.settle();
+  take(scrollMixedDocument(*sequential.scene, sequential.node, 1));
+  sequential.settle();
+  const auto expected = take(mixedDocumentViewStatus(sequential.app->tree(), sequential.node)).anchor;
+  REQUIRE(expected);
+
+  Fixture combined;
+  combined.settle();
+  const MixedAnchor second{combined.source->resource(), 1, MixedImagePosition{{2, 1}, 0}};
+  take(revealMixedDocument(*combined.scene, combined.node, second));
+  take(scrollMixedDocument(*combined.scene, combined.node, 1));
+  combined.settle();
+  const auto actual = take(mixedDocumentViewStatus(combined.app->tree(), combined.node)).anchor;
+  REQUIRE(actual);
+  CHECK(actual->position == expected->position);
+}
+
+TEST_CASE("mixed text position survives a presentation revision and queued scroll") {
+  Fixture f(true);
+  f.provider->last = "line0\nline1\nline2\nline3\nline4\nline5\nline6\n";
+  f.settle();
+  const MixedAnchor mark{f.source->resource(), 1, MixedTextPosition{{3, 1}, 6}};
+  take(revealMixedDocument(*f.scene, f.node, mark));
+  f.settle();
+  CHECK(take(mixedDocumentViewStatus(f.app->tree(), f.node)).anchor == mark);
+
+  f.provider->dataRevision = 2;
+  take(setMixedDocumentModel(*f.scene, f.node, f.source, 2));
+  take(scrollMixedDocument(*f.scene, f.node, 1));
+  f.settle();
+  const auto after = take(mixedDocumentViewStatus(f.app->tree(), f.node)).anchor;
+  REQUIRE(after);
+  CHECK(after->revision == 2);
+  REQUIRE(std::holds_alternative<MixedTextPosition>(after->position));
+  CHECK(std::get<MixedTextPosition>(after->position) == MixedTextPosition{{3, 1}, 12});
 }
 
 TEST_CASE("mixed layout demand retires with its view") {
