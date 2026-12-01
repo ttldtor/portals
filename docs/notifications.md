@@ -6,7 +6,9 @@ Use notifications for short status messages while work continues. `ui::Notificat
 
 For a loaded scene, register a code-owned native factory with its semantic schema; the resource does not supply executable callbacks. See [resource registration](../include/portals/ui_scene_resource.hpp).
 
-![Resource-body example with a Save requested notification and Undo action](images/notification-guide.png)
+![Nord: pack a task, undo it, wait for expiry, compare severity and dismiss.](images/notifications-lifecycle-dark.gif)
+
+![Latte: the same notification lifecycle with light-theme accents.](images/notifications-lifecycle-light.gif)
 
 ## Styling reference {#notifications-styling-reference}
 
@@ -26,19 +28,51 @@ does not automatically move focus from an editor.
 
 ## A complete application
 
-The [resource-body example](examples/guide_toast_resource.cpp) loads the body from configuration while the notification center and actions remain in C++. Build `portals_docs_toast_resource` with tests enabled and run it in a terminal.
+The [packing checklist](examples/guide_toast.cpp) changes a real in-memory
+`ui::Model<bool>`. Its task row is a read-only label bound to that model. **Pack**
+sets it to true; the success notification offers **Undo**, which restores false.
+Expiry or dismissal removes the message while keeping the packed state. **Reset**
+clears both the task and the notification queue. The application performs no file
+writes or network requests.
 
-\include guide_toast_resource.cpp
+| Command | Visible result | Lifetime |
+| --- | --- | --- |
+| Pack / F2 | Pack the charger; success message with Undo | 4 seconds |
+| Pack again while already packed | Warning; the model remains true | 2.5 seconds |
+| Reminder / F3 | Passport reminder, warning severity | 4 seconds |
+| Tip / F4 | Cabin-bag advice, info severity | 4 seconds |
+| Send / F5 | Explicit offline-demo failure; nothing is sent | Until dismissed or reset |
+| F8 | Activate the latest eligible Undo action | While its notification exists |
+| F9 | Dismiss the latest notification | Does not undo the task |
+| Reset / F6 | Clear all messages and restore the pending task | Immediate |
 
-The button below records a save request and offers an application action. It does
-not write a file. F8 activates the latest eligible action, F9 dismisses a message
-and F10 exits. These keys are explicit application bindings.
+Tab and Shift+Tab move between application controls; notifications do not take
+keyboard focus. The Themes button selects Nord or Latte, and F10 quits. The GIFs
+show both a successful Undo and an expired message whose task remains packed,
+then all four severities and explicit dismissal. They rasterize finite native VT
+output with Cascadia Code.
 
 \include guide_toast.cpp
 
-Use the [installed-package setup](package.md) to build this source as an ordinary
-application linked to `portals::core`. The source-tree target is
-`portals_docs_toast`, available with `PORTALS_BUILD_TESTS=ON`.
+The complete `notificationTheme` helper adds four application severity accents
+to the selected built-in palette. `Toast.toast-action` adds bold underlining to
+the action; `Toast.toast-dismiss` emphasizes the close marker. These are explicit
+sample styles, not additional built-in theme presets. The normal part selectors
+and options are described above and below.
+
+Build this source with the [installed-package setup](package.md), linked to
+`portals::core`. The source-tree target is `portals_docs_toast`, available with
+`PORTALS_BUILD_TESTS=ON`.
+
+### Loading the body from a resource
+
+The [resource-body example](examples/guide_toast_resource.cpp) keeps the center
+and executable callbacks in C++ while loading its controls from configuration.
+Build `portals_docs_toast_resource` with tests enabled. This smaller program
+records a save request and offers an Undo request; it does not write a file.
+F8 activates its latest action, F9 dismisses a message and F10 exits.
+
+\include guide_toast_resource.cpp
 
 Notifications work without a dialog host. When the application also has dialogs,
 put the notification wrapper inside the host body:
