@@ -6,6 +6,7 @@
 #include <atomic>
 #include <cstdlib>
 #include <iostream>
+#include <limits>
 #include <string>
 #include <thread>
 
@@ -1080,6 +1081,86 @@ void emptyContinuationMustKeepParagraphFormat() {
     }
   }
 }
+
+void imageWidthPolicyAndFractionReflow() {
+  Fixture tiny;
+
+  tiny.book->blocks.push_back({{1, 1}, {}, tiny.image(120, 100)});
+  tiny.book->blocks.push_back({{2, 1}, "after"});
+  tiny.mount();
+  auto wide = tiny.intent({78, 8});
+
+  wide.geometry.units_per_cell = {10, 20};
+  auto original = project(tiny, wide);
+
+  check(original.frame && std::get<MixedProjectionImageRow>((*original.frame)->rows.front()).destination.width == 780 &&
+          std::get<MixedProjectionImageRow>((*original.frame)->rows.front()).horizontalOffset == 0 &&
+          std::get<MixedProjectionImageRow>((*original.frame)->rows.front()).totalRows == 33,
+        "default mixed image scaling or left placement changed");
+
+  MixedProjectionConfig config;
+
+  config.imageMaxWidth = 1280;
+  config.imageUpscale = false;
+  config.imageCentered = true;
+  auto natural = project(tiny, wide, config);
+
+  check(natural.frame && (*natural.frame)->rows.size() == 6 && (*natural.frame)->finalEnd &&
+          std::get<MixedProjectionImageRow>((*natural.frame)->rows.front()).destination.width == 120 &&
+          std::get<MixedProjectionImageRow>((*natural.frame)->rows.front()).destination.height == 100 &&
+          std::get<MixedProjectionImageRow>((*natural.frame)->rows.front()).horizontalOffset == 330 &&
+          std::get<MixedProjectionTextRow>((*natural.frame)->rows.back()).text.bytes() == "after",
+        "a tiny image was enlarged or displaced following text despite the natural-width policy");
+
+  auto uneven = tiny.intent({77, 8});
+
+  uneven.geometry.units_per_cell = {11, 20};
+  auto exact = project(tiny, uneven, config);
+
+  check(exact.frame && std::get<MixedProjectionImageRow>((*exact.frame)->rows.front()).horizontalOffset == 363,
+        "image centering rounded to whole cells instead of exact graphics units");
+
+  Fixture large;
+
+  large.book->blocks.push_back({{1, 1}, {}, large.image(2000, 1000)});
+  large.mount();
+  auto capped = large.intent({200, 3});
+
+  capped.geometry.units_per_cell = {10, 10};
+  auto first = project(large, capped, config);
+
+  check(first.frame && std::get<MixedProjectionImageRow>((*first.frame)->rows.front()).destination.width == 1280 &&
+          std::get<MixedProjectionImageRow>((*first.frame)->rows.front()).destination.height == 640 &&
+          std::get<MixedProjectionImageRow>((*first.frame)->rows.front()).horizontalOffset == 360 &&
+          std::get<MixedProjectionImageRow>((*first.frame)->rows.front()).totalRows == 64,
+        "a large image ignored its graphics-unit width cap or aspect ratio");
+
+  auto resized = large.intent({80, 3});
+
+  resized.geometry.units_per_cell = {10, 10};
+  resized.anchor =
+    MixedAnchor{large.source->resource(), 1, MixedImagePosition{{1, 1}, MixedImagePosition::IMAGE_END / 2}};
+  auto middle = project(large, resized, config);
+
+  check(middle.frame && std::get<MixedProjectionImageRow>((*middle.frame)->rows.front()).destination.width == 800 &&
+          std::get<MixedProjectionImageRow>((*middle.frame)->rows.front()).totalRows == 40 &&
+          std::get<MixedProjectionImageRow>((*middle.frame)->rows.front()).rowWithinImage == 20 &&
+          std::get<MixedProjectionImageRow>((*middle.frame)->rows.front()).horizontalOffset == 0,
+        "image width reflow lost the typed fractional reading position or used the old row count");
+
+  auto impossible = tiny.intent({1, 1});
+
+  impossible.geometry.units_per_cell = {std::numeric_limits<std::int32_t>::max(), 1};
+  auto overflow = project(tiny, impossible, config);
+
+  check(!overflow.frame && overflow.frame.error() == SourceError::PAGE_TOO_LARGE,
+        "image geometry overflow including the focus gutter reached publication");
+
+  config.imageMaxWidth = -1;
+  auto invalid = MixedProjectionWork::create(tiny.source, tiny.intent({8, 2}), config);
+
+  check(!invalid && invalid.error() == SourceError::INVALID_ARGUMENT, "negative image width policy was accepted");
+}
 } // namespace
 
 int main() {
@@ -1098,6 +1179,7 @@ int main() {
     paragraphAlignmentInsetsAndSpacing();
     preformattedTabsAndClusterStylePolicy();
     emptyContinuationMustKeepParagraphFormat();
+    imageWidthPolicyAndFractionReflow();
   } catch (const std::exception &error) {
     std::cerr << "projection fixture failed: " << error.what() << '\n';
     return EXIT_FAILURE;

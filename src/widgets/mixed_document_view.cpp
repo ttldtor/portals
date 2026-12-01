@@ -11,7 +11,7 @@ namespace portals {
 MixedDocumentView::MixedDocumentView(WidthPolicy width, MixedDocumentViewConfig config, ControlStyle style)
     : SizedWidget(DEFAULT_VIEWPORT_POLICY), state_(std::make_shared<detail::MixedViewState>()) {
   if (!config.maxFrameCells || !config.maxFrameBytes || !config.maxClusterBytes || !config.workBytes ||
-      config.maxPendingRows <= 0) {
+      config.maxPendingRows <= 0 || config.imageMaxWidth < 0) {
     throw std::invalid_argument("Invalid mixed document capacities");
   }
 
@@ -87,7 +87,9 @@ std::expected<void, TreeError> MixedDocumentView::paint(PaintContext &context) {
   const auto clip = CellRect::from({1, 0}, {state.size.width - 1, state.size.height});
   const auto &frame = *state.frame;
   const auto count = std::min(frame.rows.size(), static_cast<std::size_t>(state.size.height));
-  std::size_t linkIndex{};
+  detail::MixedLinkGroups links;
+  const auto selection =
+    frame.intent.request.revision.dataRevision == state.status.revision ? state.selectedLink : std::nullopt;
 
   for (std::size_t index = 0; index < count;) {
     const auto y = static_cast<std::int32_t>(index);
@@ -95,16 +97,15 @@ std::expected<void, TreeError> MixedDocumentView::paint(PaintContext &context) {
     if (const auto *text = std::get_if<detail::MixedProjectionTextRow>(&frame.rows[index])) {
       for (const auto &run : text->runs) {
         auto style = run.style == CellStyle{} ? body : run.style;
+        const auto linkIndex = links.visit(run.link);
 
         if (run.link) {
           style.underline = true;
 
-          if (state.focused && linkIndex == state.selectedLink) {
+          if (state.focused && linkIndex == selection) {
             style = computedStyle() ? computedStyle()->selected : state.style.focused;
             style.underline = true;
           }
-
-          ++linkIndex;
         }
 
         const RenderCommand command =
@@ -121,6 +122,8 @@ std::expected<void, TreeError> MixedDocumentView::paint(PaintContext &context) {
 
       continue;
     }
+
+    links.separate();
 
     const auto &image = std::get<detail::MixedProjectionImageRow>(frame.rows[index]);
     auto end = index + 1;
@@ -157,10 +160,16 @@ std::expected<void, TreeError> MixedDocumentView::paint(PaintContext &context) {
         return std::unexpected(TreeError::INVALID_GEOMETRY);
       }
 
+      const auto originX = static_cast<std::int64_t>(geometry.units_per_cell.width) + image.horizontalOffset;
+
+      if (originX > std::numeric_limits<std::int32_t>::max() || originX < 0) {
+        return std::unexpected(TreeError::INVALID_GEOMETRY);
+      }
+
       const auto imageClip = CellRect::from({1, y}, {state.size.width - 1, static_cast<std::int32_t>(end - index)});
       Canvas canvas(context, *imageClip);
       const auto submitted =
-        canvas.image(image.image, {geometry.units_per_cell.width, static_cast<std::int32_t>(originY),
+        canvas.image(image.image, {static_cast<std::int32_t>(originX), static_cast<std::int32_t>(originY),
                                    image.destination.width, image.destination.height});
 
       if (!submitted) {

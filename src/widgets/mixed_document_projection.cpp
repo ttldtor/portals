@@ -1165,12 +1165,26 @@ struct MixedProjectionWork::State {
       fail(SourceError::UNSUPPORTED);
     }
 
-    const auto width =
+    const auto viewportWidth =
       static_cast<std::uint64_t>(frame->intent.viewport.width) * static_cast<std::uint64_t>(metrics.width);
 
-    if (width > static_cast<std::uint64_t>(std::numeric_limits<std::int32_t>::max())) {
+    // Canvas also represents the focus gutter and the content clip in signed graphics coordinates.
+    if (viewportWidth + static_cast<std::uint64_t>(metrics.width) >
+        static_cast<std::uint64_t>(std::numeric_limits<std::int32_t>::max())) {
       fail(SourceError::PAGE_TOO_LARGE);
     }
+
+    auto width = viewportWidth;
+
+    if (config.imageMaxWidth) {
+      width = std::min(width, static_cast<std::uint64_t>(config.imageMaxWidth));
+    }
+
+    if (!config.imageUpscale) {
+      width = std::min(width, static_cast<std::uint64_t>(extent.width));
+    }
+
+    const auto left = config.imageCentered ? (viewportWidth - width) / 2 : 0;
 
     const auto height =
       (width * static_cast<std::uint64_t>(extent.height) + static_cast<std::uint64_t>(extent.width) - 1) /
@@ -1184,7 +1198,8 @@ struct MixedProjectionWork::State {
       (height + static_cast<std::uint64_t>(metrics.height) - 1) / static_cast<std::uint64_t>(metrics.height);
 
     image = MixedProjectionImageRow{
-      value.block, value.image, {static_cast<std::int32_t>(width), static_cast<std::int32_t>(height)}, 0, rows};
+      value.block, value.image, {static_cast<std::int32_t>(width), static_cast<std::int32_t>(height)},
+      0,           rows,        static_cast<std::int32_t>(left)};
   }
 
   void imageRow() {
@@ -1417,7 +1432,7 @@ MixedProjectionWork::create(std::shared_ptr<MixedDocumentSource> source, MixedPr
                             MixedProjectionConfig config) {
   try {
     if (!source || intent.viewport.width <= 0 || intent.viewport.height <= 0 || !config.maxFrameCells ||
-        !config.maxFrameBytes || !config.maxClusterBytes || !config.workBytes ||
+        !config.maxFrameBytes || !config.maxClusterBytes || !config.workBytes || config.imageMaxWidth < 0 ||
         intent.request.resource != source->resource() || !intent.request.revision.dataRevision ||
         !intent.request.generation || (intent.anchor && intent.absoluteTopRow) ||
         (intent.request.reveal && intent.absoluteTopRow) ||

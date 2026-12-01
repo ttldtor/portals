@@ -63,34 +63,42 @@ bool moveRows(MixedViewState &state, std::int64_t rows) noexcept {
 }
 
 std::size_t visibleLinks(const MixedViewState &state) noexcept {
-  std::size_t count{};
+  MixedLinkGroups groups;
 
   if (state.frame && state.source && state.frame->intent.request.resource == state.source->resource() &&
       state.frame->intent.request.revision.dataRevision == state.status.revision) {
     for (const auto &row : state.frame->rows) {
       if (const auto *text = std::get_if<MixedProjectionTextRow>(&row)) {
         for (const auto &run : text->runs) {
-          count += run.link.has_value();
+          (void)groups.visit(run.link);
         }
+      } else {
+        groups.separate();
       }
     }
   }
 
-  return count;
+  return groups.count;
 }
 
 std::optional<MixedAnchor> selectedLink(const MixedViewState &state) noexcept {
-  std::size_t index{};
+  if (!state.selectedLink) {
+    return {};
+  }
+
+  MixedLinkGroups groups;
 
   if (state.frame && state.source && state.frame->intent.request.resource == state.source->resource() &&
       state.frame->intent.request.revision.dataRevision == state.status.revision) {
     for (const auto &row : state.frame->rows) {
       if (const auto *text = std::get_if<MixedProjectionTextRow>(&row)) {
         for (const auto &run : text->runs) {
-          if (run.link && index++ == state.selectedLink) {
+          if (const auto index = groups.visit(run.link); index && *index == *state.selectedLink) {
             return run.link;
           }
         }
+      } else {
+        groups.separate();
       }
     }
   }
@@ -105,7 +113,13 @@ bool selectLink(MixedViewState &state, bool previous) noexcept {
     return false;
   }
 
-  state.selectedLink = previous ? (state.selectedLink + count - 1) % count : (state.selectedLink + 1) % count;
+  if (!state.selectedLink || *state.selectedLink >= count) {
+    state.selectedLink = previous ? count - 1 : 0;
+  } else {
+    state.selectedLink =
+      previous ? (*state.selectedLink ? *state.selectedLink - 1 : count - 1) : (*state.selectedLink + 1) % count;
+  }
+
   state.paintPending = true;
 
   return true;
@@ -495,7 +509,9 @@ public:
 
       auto prepared = MixedProjectionWork::create(state->source, intent,
                                                   {state->config.maxFrameCells, state->config.maxFrameBytes,
-                                                   state->config.maxClusterBytes, state->config.workBytes});
+                                                   state->config.maxClusterBytes, state->config.workBytes,
+                                                   state->config.imageMaxWidth, state->config.imageUpscale,
+                                                   state->config.imageCentered});
 
       if (!prepared) {
         fail(*state, prepared.error());
@@ -565,7 +581,7 @@ private:
             state->home = false;
             state->tail = false;
             state->reveal.reset();
-            state->selectedLink = 0;
+            state->selectedLink.reset();
             work_.reset();
             (void)app_.tree().invalidate(node_, Invalidation::PAINT);
           } else {

@@ -21,6 +21,9 @@ struct MixedDocumentViewConfig {
   std::size_t maxClusterBytes{4096};    ///< Maximum complete UTF-8 grapheme carry; larger clusters fail explicitly.
   std::size_t workBytes{64 * 1024};     ///< Maximum input/copy/row work admitted per worker quantum.
   std::int64_t maxPendingRows{4096};    ///< Saturating bound on queued relative navigation.
+  std::int32_t imageMaxWidth{};         ///< Maximum image width in graphics units; zero uses the viewport limit.
+  bool imageUpscale{true};              ///< Permit enlarging images to the configured width limit.
+  bool imageCentered{};                 ///< Center images within the content viewport, in exact graphics units.
 };
 
 /** @brief Owning observation; reading it performs no source I/O or navigation. */
@@ -76,12 +79,16 @@ std::expected<void, ManagedError> scrollMixedDocument(ManagedScene &scene, Node<
 /** @param scene Live UI owner. @param node Mounted view. @param previous Select in reverse visual order.
  * @return True when a visible link was selected, false when the committed current source has no links,
  * or a managed ownership/lifetime failure. Performs no source reads or navigation.
+ * No link is selected initially. First forward/backward selects the first/last visual target group.
+ * Adjacent equal targets share one group across wrap/style splits; unlinked runs and images separate groups.
+ * Each new committed frame clears selection; failed same-revision preparation preserves the last good selection.
  */
 std::expected<bool, ManagedError> selectMixedDocumentLink(ManagedScene &scene, Node<MixedDocumentView> node,
                                                           bool previous = false);
 /** @param tree UI owner. @param node Mounted view.
  * @return Selected typed target from the committed current-source frame, nullopt when absent/stale,
  * or the original tree failure. An application can save its current reading anchor before reveal.
+ * Enter without a selected target performs no mixed-document navigation.
  */
 std::expected<std::optional<MixedAnchor>, TreeError> selectedMixedDocumentLink(WidgetTree &tree,
                                                                                Node<MixedDocumentView> node);

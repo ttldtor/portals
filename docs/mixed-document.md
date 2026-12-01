@@ -49,6 +49,22 @@ observe the mounted node. `revealMixedDocument`, `scrollMixedDocument` and
 the scene's existing background executor. The replacement source must share the
 old budget root so that overlapping old and new storage remains bounded.
 
+Links start unselected: Enter does not follow a link until F6/Shift+F6 selects
+one. The first forward/backward selection chooses the first/last visual group.
+Adjacent text runs with the same complete typed target form one group across
+wrapping and style changes; unlinked text or an image separates occurrences.
+`selectMixedDocumentLink` and `selectedMixedDocumentLink` expose the same behavior
+without source reads. A new complete frame clears selection so an old visual
+index cannot activate a different target; failed same-revision preparation keeps
+the selection in the retained last-good frame.
+
+`MixedDocumentViewConfig::imageMaxWidth` caps image width in terminal graphics
+units; zero uses only the viewport limit. `imageUpscale=false` also limits width
+to the source image width, preserving small illustrations. `imageCentered=true`
+centers the result in exact graphics units within the content viewport. Defaults
+retain viewport-width scaling and left placement. Image aspect ratio, fractional
+reading anchors and full underlying image ownership are preserved across resize.
+
 \snippet mixed_document/main.cpp mixed-document-scene
 
 The optional graphics path uses the same raster context domain and captured

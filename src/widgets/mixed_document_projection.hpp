@@ -17,6 +17,9 @@ struct MixedProjectionConfig {
   std::size_t maxFrameBytes{64 * 1024};
   std::size_t maxClusterBytes{4096};
   std::size_t workBytes{64 * 1024};
+  std::int32_t imageMaxWidth{};
+  bool imageUpscale{true};
+  bool imageCentered{};
 };
 
 // Bound source copies and worst-case quadratic distinct-block validation before one synchronous load.
@@ -64,6 +67,7 @@ struct MixedProjectionImageRow {
   CanvasPixelSize destination;
   std::uint64_t rowWithinImage{};
   std::uint64_t totalRows{};
+  std::int32_t horizontalOffset{};
 };
 
 using MixedProjectionRow = std::variant<MixedProjectionTextRow, MixedProjectionImageRow>;

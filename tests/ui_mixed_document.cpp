@@ -85,6 +85,7 @@ public:
   std::string_view first{"before\n"};
   std::string_view last{"after\nlast\n"};
   std::optional<ModelResource> linkResource;
+  bool multipleLinks{};
 
   std::shared_ptr<SourceBudget> budget() const noexcept override {
     return root_;
@@ -145,13 +146,37 @@ public:
         break;
       }
 
-      std::array<MixedTextSpan, 1> link{};
+      std::array<MixedTextSpan, 4> link{};
       std::span<const MixedTextSpan> spans;
 
-      if (block == 0 && offset == 0 && count && linkResource) {
+      if (block == 0 && multipleLinks && linkResource) {
+        constexpr std::array<std::size_t, 5> BOUNDARIES{0, 4, 10, 14, 18};
+        std::size_t used{};
+
+        for (std::size_t index = 0; index != link.size(); ++index) {
+          const auto begin = std::max<std::size_t>(offset, BOUNDARIES[index]);
+          const auto end = std::min<std::size_t>(offset + count, BOUNDARIES[index + 1]);
+
+          if (begin < end) {
+            auto &span = link[used++];
+
+            span.begin = begin - offset;
+            span.end = end - offset;
+            span.style.foreground = RgbColor{17, 53, 91};
+            span.style.bold = index == 1;
+            span.link = MixedAnchor{*linkResource, command.revision.dataRevision,
+                                    MixedTextPosition{{3, 1},
+                                                      index < 2    ? 0u
+                                                      : index == 2 ? 6u
+                                                                   : 7u}};
+          }
+        }
+
+        spans = std::span(link.data(), used);
+      } else if (block == 0 && offset == 0 && count && linkResource) {
         link[0].end = count;
         link[0].link = MixedAnchor{*linkResource, command.revision.dataRevision, MixedTextPosition{{3, 1}, 0}};
-        spans = link;
+        spans = std::span(link.data(), 1);
       }
 
       auto result =
@@ -222,7 +247,7 @@ struct Fixture {
   Node<MixedDocumentView> node;
   CellSize size{9, 6};
 
-  explicit Fixture(bool remapping = false) {
+  explicit Fixture(bool remapping = false, MixedDocumentViewConfig config = {}, CanvasPixelSize metrics = {1, 2}) {
     auto buffer = take(images.makeBuffer({4, 12}));
 
     provider = std::make_shared<Provider>(budget, take(std::move(buffer).seal()));
@@ -234,14 +259,14 @@ struct Fixture {
     options.backgroundExecutor = &executor;
     options.raster.emplace();
     options.raster->renderer = std::make_shared<Renderer>();
-    options.raster->writer.geometry = {{1, 2}, 1, RasterGeometryProvenance::EXPLICIT_OVERRIDE, images.domainId()};
+    options.raster->writer.geometry = {metrics, 1, RasterGeometryProvenance::EXPLICIT_OVERRIDE, images.domainId()};
     options.raster->writer.profile = options.raster->renderer->profile();
     options.raster->writer.limits.max_output_bytes = options.terminal.max_output_bytes;
     options.raster->writer.output_capacity_bytes = options.terminal.max_output_bytes;
     app = take(Application::create(options));
     scene = take(ManagedScene::create(*app));
-    take(
-      ui::mount(*scene, ui::vbox(ui::mixedDocument(reference, source).flex(1), ui::button(other, "Other").onClick([] {
+    take(ui::mount(
+      *scene, ui::vbox(ui::mixedDocument(reference, source, 1, config).flex(1), ui::button(other, "Other").onClick([] {
       }))));
     node = reference.node();
     take(scene->focus(node));
@@ -320,11 +345,16 @@ public:
   RasterPaintGeometry metrics;
   std::size_t images{};
   std::vector<std::string> text;
+  std::vector<CellStyle> textStyles;
+  std::vector<CanvasPixelRect> destinations;
+  std::vector<CanvasPixelRect> clips;
+  std::vector<CellRect> cellClips;
 
   std::expected<void, TreeError> submit(std::span<const RenderCommand> commands) override {
     for (const auto &command : commands) {
       if (const auto *run = std::get_if<TextCommand>(&command)) {
         text.emplace_back(run->text.bytes());
+        textStyles.push_back(run->style);
       }
     }
 
@@ -341,6 +371,9 @@ public:
 
   std::expected<void, RasterError> submit(RasterCommand command) override {
     CHECK(command.image.valid());
+    destinations.push_back(command.destination);
+    clips.push_back(command.clip);
+    cellClips.push_back(command.cell_clip);
     ++images;
 
     return {};
@@ -367,6 +400,48 @@ TEST_CASE("mixed view mounts cold and paints only committed text/image state") {
   CHECK(capture.images == 1);
   CHECK(std::find(capture.text.begin(), capture.text.end(), ">") != capture.text.end());
   CHECK(f.provider->reads == reads);
+}
+
+TEST_CASE("mixed image view policy reaches projection and centers Canvas placement without moving its clip twice") {
+  MixedDocumentViewConfig config;
+  std::int32_t width = 4;
+  std::int32_t left = 13;
+
+  config.imageUpscale = false;
+  config.imageCentered = true;
+  SUBCASE("natural width") {
+  }
+  SUBCASE("graphics-unit width cap") {
+    config.imageMaxWidth = width = 2;
+    left = 14;
+  }
+
+  Fixture f(false, config, {3, 2});
+
+  f.size = {9, 10};
+  f.settle();
+  const auto reads = f.provider->reads.load();
+  Capture capture(*f.app->rasterGeometry());
+
+  take(f.app->tree().frame([&] {
+    take(f.app->tree().paint(f.node, capture));
+  }));
+  REQUIRE(capture.destinations.size() == 1);
+  CHECK(capture.destinations.front() == CanvasPixelRect{left, 2, width, width * 3});
+  CHECK(capture.clips.front() == capture.destinations.front());
+  CHECK(capture.cellClips.front().origin() == CellPoint{1, 1});
+  CHECK(capture.cellClips.front().size().width == 8);
+  CHECK(f.provider->reads == reads);
+
+  f.size.width = 13;
+  f.settle();
+  Capture resized(*f.app->rasterGeometry());
+
+  take(f.app->tree().frame([&] {
+    take(f.app->tree().paint(f.node, resized));
+  }));
+  REQUIRE(resized.destinations.size() == 1);
+  CHECK(resized.destinations.front() == CanvasPixelRect{left + 6, 2, width, width * 3});
 }
 
 TEST_CASE("mixed view follows a typed text link with F6 and Enter") {
@@ -397,6 +472,107 @@ TEST_CASE("mixed view follows a typed text link with F6 and Enter") {
   CHECK(std::find(capture.text.begin(), capture.text.end(), "last") != capture.text.end());
   CHECK(f.provider->reads == reads);
   CHECK(f.provider->resolves == resolves);
+}
+
+TEST_CASE("mixed links start unselected and navigate typed targets across wrapped style runs") {
+  Fixture f;
+
+  f.size = {9, 10};
+  f.provider->first = "AAAAaAAAaaBBBBCCCC";
+  f.provider->multipleLinks = true;
+  f.provider->linkResource = f.source->resource();
+  f.settle();
+  REQUIRE(f.frame());
+  const auto origin = take(mixedDocumentViewStatus(f.app->tree(), f.node)).anchor;
+  const auto reads = f.provider->reads.load();
+  const auto target = [&](std::uint64_t offset) {
+    return MixedAnchor{f.source->resource(), 1, MixedTextPosition{{3, 1}, offset}};
+  };
+
+  CHECK_FALSE(take(selectedMixedDocumentLink(f.app->tree(), f.node)));
+
+  SUBCASE("Enter before selection never follows an implicit first link") {
+    f.input(KeyEvent{.key = InputKey::ENTER});
+    f.settle();
+    CHECK(take(mixedDocumentViewStatus(f.app->tree(), f.node)).anchor == origin);
+    CHECK(f.provider->resolves == 0);
+    CHECK(f.provider->reads == reads);
+  }
+  SUBCASE("forward visits each adjacent typed target once and highlights the entire selection") {
+    f.input(KeyEvent{.key = InputKey::F6});
+    CHECK(take(selectedMixedDocumentLink(f.app->tree(), f.node)) == target(0));
+
+    CellStyle selected;
+
+    take(f.app->tree().read(f.node, [&](const MixedDocumentView &view) {
+      selected =
+        view.computedStyle() ? view.computedStyle()->selected : detail::MixedViewAccess::state(view).style.focused;
+      selected.underline = true;
+    }));
+
+    Capture capture(*f.app->rasterGeometry());
+
+    take(f.app->tree().frame([&] {
+      take(f.app->tree().paint(f.node, capture));
+    }));
+    CHECK(std::count(capture.textStyles.begin(), capture.textStyles.end(), selected) == 3);
+
+    f.input(KeyEvent{.key = InputKey::F6});
+    CHECK(take(selectedMixedDocumentLink(f.app->tree(), f.node)) == target(6));
+    f.input(KeyEvent{.key = InputKey::F6});
+    CHECK(take(selectedMixedDocumentLink(f.app->tree(), f.node)) == target(7));
+    f.input(KeyEvent{.key = InputKey::F6});
+    CHECK(take(selectedMixedDocumentLink(f.app->tree(), f.node)) == target(0));
+    CHECK(f.provider->reads == reads);
+  }
+  SUBCASE("backward begins with the last target and skips its wrapped continuation") {
+    f.input(KeyEvent{.key = InputKey::F6, .modifiers = {.shift = true}});
+    CHECK(take(selectedMixedDocumentLink(f.app->tree(), f.node)) == target(7));
+    f.input(KeyEvent{.key = InputKey::F6, .modifiers = {.shift = true}});
+    CHECK(take(selectedMixedDocumentLink(f.app->tree(), f.node)) == target(6));
+    f.input(KeyEvent{.key = InputKey::F6, .modifiers = {.shift = true}});
+    CHECK(take(selectedMixedDocumentLink(f.app->tree(), f.node)) == target(0));
+    CHECK(f.provider->reads == reads);
+  }
+}
+
+TEST_CASE("mixed link selection belongs to its committed frame and survives only failed replacement") {
+  Fixture f;
+
+  f.size = {9, 10};
+  f.provider->first = "AAAAaAAAaaBBBBCCCC";
+  f.provider->multipleLinks = true;
+  f.provider->linkResource = f.source->resource();
+  f.settle();
+  take(selectMixedDocumentLink(*f.scene, f.node));
+  take(selectMixedDocumentLink(*f.scene, f.node));
+  const auto selected = take(selectedMixedDocumentLink(f.app->tree(), f.node));
+
+  REQUIRE(selected);
+  CHECK(std::get<MixedTextPosition>(selected->position).byteOffset == 6);
+  const auto oldFrame = f.frame();
+
+  SUBCASE("same-revision preparation failure preserves the selected last-good target") {
+    f.provider->failed = true;
+    take(scrollMixedDocument(*f.scene, f.node, 1));
+    f.settle();
+    CHECK(f.frame() == oldFrame);
+    CHECK(take(mixedDocumentViewStatus(f.app->tree(), f.node)).error == SourceError::IO_ERROR);
+    CHECK(take(selectedMixedDocumentLink(f.app->tree(), f.node)) == selected);
+  }
+  SUBCASE("a new complete viewport clears selection and Enter cannot activate a shifted index") {
+    take(scrollMixedDocument(*f.scene, f.node, 1));
+    f.settle();
+    CHECK(f.frame() != oldFrame);
+    CHECK_FALSE(take(selectedMixedDocumentLink(f.app->tree(), f.node)));
+    const auto origin = take(mixedDocumentViewStatus(f.app->tree(), f.node)).anchor;
+    const auto resolves = f.provider->resolves.load();
+
+    f.input(KeyEvent{.key = InputKey::ENTER});
+    f.settle();
+    CHECK(take(mixedDocumentViewStatus(f.app->tree(), f.node)).anchor == origin);
+    CHECK(f.provider->resolves == resolves);
+  }
 }
 
 TEST_CASE("mixed link facade preserves application history without source reads") {

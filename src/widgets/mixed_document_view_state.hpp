@@ -10,6 +10,34 @@ struct SceneActivity;
 }
 
 namespace portals::detail {
+/** @brief Allocation-free cursor over linked runs of one pinned immutable frame.
+ * Equal adjacent targets share one ordinal across wrapping/style splits. Unlinked runs
+ * and images break adjacency. The borrowed previous target never escapes this stack cursor.
+ */
+struct MixedLinkGroups {
+  const MixedAnchor *previous{};
+  std::size_t count{};
+
+  std::optional<std::size_t> visit(const std::optional<MixedAnchor> &target) noexcept {
+    if (!target) {
+      separate();
+      return {};
+    }
+
+    if (!previous || *previous != *target) {
+      ++count;
+    }
+
+    previous = &*target;
+
+    return count - 1;
+  }
+
+  void separate() noexcept {
+    previous = nullptr;
+  }
+};
+
 struct MixedViewState {
   SourceCredit credit;
   WidthPolicy width;
@@ -28,7 +56,7 @@ struct MixedViewState {
   std::optional<MixedAnchor> reveal;
   bool home{};
   bool tail{};
-  std::size_t selectedLink{};
+  std::optional<std::size_t> selectedLink;
   bool paintPending{};
 };
 
