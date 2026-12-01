@@ -8,11 +8,73 @@
 #include <algorithm>
 #include <atomic>
 #include <limits>
+#include <stdexcept>
 #include <thread>
 #include <variant>
 
 namespace portals {
 namespace {
+// A widget may emit panel shadows during paint(), not only during paintShadow().
+// This stack adapter borrows the sink and forwards commands owning their tile.
+class TexturedShadowPaint final : public PaintContext {
+public:
+  TexturedShadowPaint(PaintContext &sink, std::shared_ptr<const PreparedTexturedShadow> paint)
+      : sink_(sink), paint_(std::move(paint)) {
+  }
+
+  std::expected<void, TreeError> submit(std::span<const RenderCommand> commands) override {
+    if (!paint_) {
+      return sink_.submit(commands);
+    }
+
+    try {
+      for (const auto &command : commands) {
+        const auto *shadow = std::get_if<ShadowCommand>(&command);
+
+        if (!shadow) {
+          const auto forwarded = sink_.submit(std::span(&command, 1));
+
+          if (!forwarded) {
+            return forwarded;
+          }
+
+          continue;
+        }
+
+        auto paint = paint_;
+        auto appearance = paint->appearance;
+
+        appearance.mode = shadow->mode;
+        appearance.color = shadow->color;
+        appearance.opacity = shadow->opacity;
+
+        if (appearance != paint->appearance || shadow->z != paint->z) {
+          paint = std::make_shared<const PreparedTexturedShadow>(appearance, paint->source, paint->tile, shadow->z,
+                                                                 paint->selection);
+        }
+
+        const RenderCommand textured =
+          TexturedShadowCommand{shadow->area, shadow->clip, shadow->occluder, std::move(paint)};
+        const auto forwarded = sink_.submit(std::span(&textured, 1));
+
+        if (!forwarded) {
+          return forwarded;
+        }
+      }
+
+      return {};
+    } catch (const std::bad_alloc &) {
+      return std::unexpected(TreeError::NO_MEMORY);
+    } catch (const std::length_error &) {
+      return std::unexpected(TreeError::NO_MEMORY);
+    }
+  }
+
+private:
+  PaintContext &sink_;
+  std::shared_ptr<const PreparedTexturedShadow> paint_;
+};
+
 constexpr std::size_t MAXIMUM_TREE_DEPTH = 256;
 
 std::atomic<std::uint64_t> next_session{1};
@@ -1487,12 +1549,14 @@ std::expected<void, TreeError> WidgetTree::paint(Node<Widget> node, PaintContext
   std::expected<void, TreeError> result;
 
   try {
+    TexturedShadowPaint paint(context, presentation ? presentation->texturedShadow() : nullptr);
+
     if (hasShadow) {
-      result = (*record)->widget->paintShadow(context, *CellRect::from({}, (*record)->geometry.local.size()), *shadow);
+      result = (*record)->widget->paintShadow(paint, *CellRect::from({}, (*record)->geometry.local.size()), *shadow);
     }
 
     if (result && !(*record)->geometry.clip.empty()) {
-      result = (*record)->widget->paint(context);
+      result = (*record)->widget->paint(paint);
     }
   } catch (...) {
     result = std::unexpected(TreeError::CALLBACK_FAILED);

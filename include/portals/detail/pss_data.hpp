@@ -133,10 +133,11 @@ enum class PssProperty {
   SHADOW_OFFSET_Y,                         ///< Signed vertical cell offset.
   SHADOW_COLOR,                            ///< RGB tint or solid background.
   SHADOW_OPACITY,                          ///< Inclusive overlay percentage 0..100.
+  SHADOW_TEXTURE,                          ///< Runtime atomic Unicode/ASCII texture source.
 };
 
 /** @brief Number of supported PSS v0 properties. */
-inline constexpr std::size_t PSS_PROPERTY_COUNT = static_cast<std::size_t>(PssProperty::SHADOW_OPACITY) + 1;
+inline constexpr std::size_t PSS_PROPERTY_COUNT = static_cast<std::size_t>(PssProperty::SHADOW_TEXTURE) + 1;
 /** @brief Scalar-only prefix retained by compile-time PSS descriptors. */
 inline constexpr std::size_t PSS_SCALAR_PROPERTY_COUNT = static_cast<std::size_t>(PssProperty::GLYPH_FALLBACK) + 1;
 /** @brief Marker for an absent effective declaration occurrence. */

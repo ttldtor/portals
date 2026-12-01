@@ -165,17 +165,38 @@ private:
   std::shared_ptr<const void> participation_;
 };
 
-/** @brief Sparse state-independent decoration request; absent leaves preserve lower-priority values. */
-struct ShadowDeclarations {
+/** @brief Literal scalar-only shadow leaves retained by compile-time style descriptions. */
+struct ShadowAppearanceDeclarations {
   std::optional<ShadowMode> mode;      ///< NONE explicitly disables a lower-priority effect.
   std::optional<std::int32_t> offsetX; ///< Signed columns; does not change allocation.
   std::optional<std::int32_t> offsetY; ///< Signed rows; does not change allocation.
   std::optional<RgbColor> color;       ///< Tint or solid background.
   std::optional<std::uint8_t> opacity; ///< Inclusive 0..100 overlay percentage.
 
-  /** @return Whether every leaf is omitted. */
+  /** @return Whether every scalar leaf is omitted. */
   constexpr bool empty() const noexcept {
     return !mode && !offsetX && !offsetY && !color && !opacity;
+  }
+
+  /** @param other Scalar request to compare. @return Equal leaves, including presence. */
+  constexpr bool operator==(const ShadowAppearanceDeclarations &other) const = default;
+};
+
+/** @brief Scoped runtime decoration request, including an optional owning texture.
+ * Native StyleRule uses declarations.shadow for these scalar leaves and its separate
+ * shadowTexture extension for owning rows; the compile-time scalar prefix stays literal.
+ */
+struct ShadowDeclarations {
+  std::optional<ShadowMode> mode;       ///< NONE explicitly disables a lower-priority effect.
+  std::optional<std::int32_t> offsetX;  ///< Signed columns; does not change allocation.
+  std::optional<std::int32_t> offsetY;  ///< Signed rows; does not change allocation.
+  std::optional<RgbColor> color;        ///< Tint or solid background.
+  std::optional<std::uint8_t> opacity;  ///< Inclusive 0..100 overlay percentage.
+  std::optional<ShadowTexture> texture; ///< Atomic Unicode/ASCII tile; empty source clears a lower texture.
+
+  /** @return Whether every leaf is omitted. */
+  bool empty() const noexcept {
+    return !mode && !offsetX && !offsetY && !color && !opacity && !texture;
   }
 
   /** @param other Sparse request to compare. @return Equal leaves, including presence. */
@@ -211,7 +232,7 @@ struct StyleDeclarations {
   StylePaintDeclarations sliderThumb{};          ///< Slider position indicator overrides.
   std::optional<GlyphProfile> glyphProfile{};    ///< Named base beneath independent patterns and literal sources.
   std::optional<GlyphFallback> glyphFallback{};  ///< Explicit portable one-cell admission fallback.
-  ShadowDeclarations shadow{};                   ///< Optional decoration, independent of frame paint.
+  ShadowAppearanceDeclarations shadow{};         ///< Optional decoration, independent of frame paint.
 
   /** @param other Owning value to compare.
    * @return Whether all typed fields are equal.
@@ -233,12 +254,13 @@ struct StyleRule {
   /// @endcond
   std::shared_ptr<const StyleSizing> sizing; ///< Optional immutable runtime sizing; shared ownership, never a view.
   std::shared_ptr<const std::vector<StyleRolePatch>> roles; ///< Optional cold immutable semantic declarations.
+  std::optional<ShadowTexture> shadowTexture; ///< Runtime atomic tile source; empty value clears the texture.
 
   /** @param other Owning value to compare.
    * @return Whether all typed fields are equal.
    */
   bool operator==(const StyleRule &other) const {
-    return selector == other.selector && declarations == other.declarations &&
+    return selector == other.selector && declarations == other.declarations && shadowTexture == other.shadowTexture &&
            ((!scrollbarGlyphs && !other.scrollbarGlyphs) ||
             (scrollbarGlyphs && other.scrollbarGlyphs &&
              detail::equalScrollbarGlyphs(*scrollbarGlyphs, *other.scrollbarGlyphs))) &&
@@ -403,8 +425,10 @@ public:
   /** @param tree Borrowed UI owner, required to outlive the engine.
    * @param maxBindings Positive registry budget; default matches the tree's default capacity.
    * @param roleLimits Explicit opt-in counts; coherence is checked before role registration.
+   * @param widthPolicy Captured terminal width policy for immutable texture preparation.
    */
-  explicit StyleEngine(WidgetTree &tree, std::size_t maxBindings = 4096, StyleRoleLimits roleLimits = {});
+  explicit StyleEngine(WidgetTree &tree, std::size_t maxBindings = 4096, StyleRoleLimits roleLimits = {},
+                       WidthPolicy widthPolicy = {});
   StyleEngine(const StyleEngine &) = delete;
   StyleEngine &operator=(const StyleEngine &) = delete;
 
@@ -616,6 +640,7 @@ private:
   StyleSheet sheet_;
   std::vector<Binding> bindings_ = std::vector<Binding>(0);
   StyleRoleLimits roleLimits_;
+  WidthPolicy widthPolicy_;
   std::shared_ptr<const RoleRegistry> roleRegistrations_;
   std::uint64_t revision_{};
   std::shared_ptr<const void> lifetime_ = std::make_shared<const char>(char{});

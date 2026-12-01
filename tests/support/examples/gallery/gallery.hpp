@@ -88,7 +88,8 @@ public:
 
             result.area = *area;
 
-            if constexpr (std::same_as<std::decay_t<decltype(value)>, ShadowCommand>) {
+            if constexpr (std::same_as<std::decay_t<decltype(value)>, ShadowCommand> ||
+                          std::same_as<std::remove_cvref_t<decltype(value)>, TexturedShadowCommand>) {
               auto occluder = value.occluder.translated(geometry_.surface.origin());
 
               if (!occluder) {

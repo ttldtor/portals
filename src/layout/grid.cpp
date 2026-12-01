@@ -1336,7 +1336,8 @@ std::expected<void, TreeError> Grid::paint(PaintContext &context) {
             const auto clipped = value.area.intersection(value.clip).size();
             const auto cells = static_cast<std::uint64_t>(clipped.width) * static_cast<std::uint64_t>(clipped.height);
 
-            if constexpr (std::same_as<std::remove_cvref_t<decltype(value)>, ShadowCommand>) {
+            if constexpr (std::same_as<std::remove_cvref_t<decltype(value)>, ShadowCommand> ||
+                          std::same_as<std::remove_cvref_t<decltype(value)>, TexturedShadowCommand>) {
               return 2 * cells;
             }
 

@@ -72,6 +72,24 @@ public:
 
   std::expected<void, PssError> declaration(PssProperty property, detail::PssValue value, PssLocation location) {
     std::shared_ptr<const detail::ScrollbarGlyphLiteral> glyph;
+    if (property == PssProperty::SHADOW_TEXTURE) {
+      auto texture = detail::parsePssShadowTexture(value.pattern, value.glyph, location);
+      if (!texture) {
+        return std::unexpected(texture.error());
+      }
+      current_.shadowTexture = *texture;
+      if (!value.glyph.empty()) {
+        auto admitted = charge(sizeof(detail::ScrollbarGlyphLiteral) + value.glyph.size(), location);
+        if (!admitted) {
+          return admitted;
+        }
+        if (!sourceName_ && !document.sourceName.empty()) {
+          sourceName_ = std::make_shared<const std::string>(document.sourceName);
+        }
+        glyph = std::make_shared<const detail::ScrollbarGlyphLiteral>(
+          detail::ScrollbarGlyphLiteral{std::string(value.glyph), sourceName_, location.line, location.column});
+      }
+    }
     if (detail::pssGlyphProperty(property)) {
       auto admitted = charge(sizeof(detail::ScrollbarGlyphLiteral) + value.glyph.size(), location);
       if (!admitted) {
@@ -164,6 +182,13 @@ public:
   std::expected<void, PssError> endRule() {
     if (sizing_) {
       current_.sizing = std::make_shared<const StyleSizing>(*sizing_);
+    }
+
+    if (current_.shadowTexture && !detail::chargePssShadowTexture(*current_.shadowTexture, [&](std::size_t bytes) {
+          return charge(bytes, origin_.selector).has_value();
+        })) {
+      return std::unexpected(detail::pssError(PssErrorCode::DOCUMENT_LIMIT, origin_.selector,
+                                              "PSS typed texture rows exceed document budget"));
     }
 
     document.sheet.rules.push_back(current_);

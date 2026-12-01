@@ -5,6 +5,7 @@
 
 #include <portals/cell_buffer.hpp>
 #include <portals/shadow.hpp>
+#include <portals/textured_shadow.hpp>
 
 #include <cstddef>
 #include <cstdint>
@@ -65,8 +66,20 @@ struct ShadowCommand {
   std::int32_t z{};                     ///< Ascending stable paint order, shared with ordinary commands.
 };
 
+/** @brief Policy-prepared patterned shadow with independently clipped owning geometry.
+ * Holes preserve underlying cells. OVERLAY tints existing whole graphemes;
+ * SOLID writes one-cell texture glyphs in the shadow color, preserving background.
+ * The tile phase is anchored to area.origin(), before clipping.
+ */
+struct TexturedShadowCommand {
+  CellRect area;                                       ///< Full shifted caster; never rebase this origin when clipping.
+  CellRect clip;                                       ///< Ancestor clip.
+  CellRect occluder;                                   ///< Excluded caster.
+  std::shared_ptr<const PreparedTexturedShadow> paint; ///< Immutable owning appearance and tile.
+};
+
 /** @brief Owning shadow geometry, or a synchronous text/fill command. */
-using RenderCommand = std::variant<TextCommand, FillCommand, ShadowCommand>;
+using RenderCommand = std::variant<TextCommand, FillCommand, ShadowCommand, TexturedShadowCommand>;
 
 /** @brief Owning full-frame resource caps; over-limit scenes fail without truncation. */
 struct RenderLimits {

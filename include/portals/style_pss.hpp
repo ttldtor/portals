@@ -825,6 +825,8 @@ constexpr bool pssPropertyPresent(PssProperty property, const StyleDeclarations 
     return value.shadow.color.has_value();
   case PssProperty::SHADOW_OPACITY:
     return value.shadow.opacity.has_value();
+  case PssProperty::SHADOW_TEXTURE:
+    return false;
   case PssProperty::MIN_WIDTH:
     return value.minWidth.has_value();
   case PssProperty::WIDTH:
@@ -1200,6 +1202,8 @@ constexpr PssValue pssScalar(PssProperty property, const StyleDeclarations &valu
     break;
   case PssProperty::SHADOW_OPACITY:
     result.width = *value.shadow.opacity;
+    break;
+  case PssProperty::SHADOW_TEXTURE:
     break;
   case PssProperty::MIN_WIDTH:
     result.width = *value.minWidth;

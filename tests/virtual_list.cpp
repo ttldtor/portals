@@ -180,7 +180,8 @@ struct SurfaceSink : PaintContext {
           } else {
             result.area = take(command.area.translated(geometry.surface.origin()));
 
-            if constexpr (std::same_as<std::remove_cvref_t<decltype(command)>, ShadowCommand>) {
+            if constexpr (std::same_as<std::remove_cvref_t<decltype(command)>, ShadowCommand> ||
+                          std::same_as<std::remove_cvref_t<decltype(command)>, TexturedShadowCommand>) {
               result.occluder = take(command.occluder.translated(geometry.surface.origin()));
             }
           }
@@ -197,7 +198,8 @@ struct SurfaceSink : PaintContext {
 void selectedMatchEmphasis() {
   VirtualListOptions options;
   const RowId id{1, 1};
-  auto prepared = std::make_shared<detail::PreparedListText>(take(GraphemeText::from("\xe7\x95\x8c" "x")));
+  auto prepared = std::make_shared<detail::PreparedListText>(take(GraphemeText::from("\xe7\x95\x8c"
+                                                                                     "x")));
 
   prepared->runs.push_back({take(GraphemeText::from("\xe7\x95\x8c")), 0, true});
   prepared->runs.push_back({take(GraphemeText::from("x")), 2, false});
@@ -217,8 +219,7 @@ void selectedMatchEmphasis() {
   const auto continuation = take(frame.at({1, 0}));
   const auto suffix = take(frame.at({2, 0}));
 
-  check(lead.cell.kind == CellKind::LEAD && lead.cell.columns == 2 &&
-          continuation.cell.kind == CellKind::CONTINUATION,
+  check(lead.cell.kind == CellKind::LEAD && lead.cell.columns == 2 && continuation.cell.kind == CellKind::CONTINUATION,
         "selected match retains the whole wide grapheme");
   check(lead.glyph == continuation.glyph && lead.style == continuation.style,
         "selected wide match paints both cells with the same glyph and style");

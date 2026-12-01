@@ -222,7 +222,8 @@ public:
           } else {
             result.area = take(value.area.translated(geometry.surface.origin()));
 
-            if constexpr (std::same_as<std::remove_cvref_t<decltype(value)>, ShadowCommand>) {
+            if constexpr (std::same_as<std::remove_cvref_t<decltype(value)>, ShadowCommand> ||
+                          std::same_as<std::remove_cvref_t<decltype(value)>, TexturedShadowCommand>) {
               result.occluder = take(value.occluder.translated(geometry.surface.origin()));
               result.clip = take(value.clip.translated(geometry.surface.origin())).intersection(decorationClip);
             }

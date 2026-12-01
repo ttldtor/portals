@@ -27,8 +27,8 @@ int main() {
       ui::label("Document desk | shadows follow the control, not its frame"),
       ui::hbox(
         ui::button(file, "File", [=] { commands.open(file); }).fitWidth(),
-        ui::spacer(),
-        ui::button("Themes", [themes] { return themes.open(); }).fitWidth()).height(3),
+        ui::spacing(3),
+        ui::button("Themes", [themes] { return themes.open(); }).fitWidth()).fitWidth().height(3),
       ui::hbox(
         ui::label(preview, "A note without a frame").width(28).height(4),
         ui::spacing(5),
@@ -37,7 +37,7 @@ int main() {
           ui::label("Revenue  125,000"),
           ui::label("Profit    43,000"))
           .framed("rounded", "Document").width(30).height(5)).height(7),
-      ui::label(status, "Open File, then Export. Shadows preserve the text underneath."),
+      ui::label(status, "Open File > Export. Overlay keeps text; solid covers it."),
       ui::label("F2: File | F10: quit")),
     ui::popupMenu(commands, {
       ui::menuItem(save, U's'),

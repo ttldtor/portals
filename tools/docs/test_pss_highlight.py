@@ -98,6 +98,35 @@ class PssHighlightTests(unittest.TestCase):
                 self.assertIn('<span class="keyword">' + mode + '</span>', result)
                 self.assertIn('<span class="stringliteral">#Aa01Ff</span>', result)
 
+    def test_shadow_texture_presets_and_custom_maps_preserve_text(self):
+        values = ('none', 'light', 'medium', 'dense', 'dots', 'checkerboard',
+                  'slash', 'backslash', '\"░ ", \" ░\" / \". ", \" .\"',
+                  '"╱ ", " ╲" / "/ ", " \\\\"')
+        for value in values:
+            with self.subTest(value=value):
+                original = fragment('#note { shadow-texture: ' + value + '; }')
+                result = self.assert_preserved(original)
+                self.assertIn('fragment pss-colors', result)
+                self.assertIn('<span class="keyword">shadow-texture</span>', result)
+
+    def test_quoted_texture_comment_markers_preserve_text(self):
+        source = '#note { shadow-texture: "/*x*/"; }'
+        result = self.assert_preserved(fragment(source))
+        self.assertIn('fragment pss-colors', result)
+
+    def test_glyph_properties_reject_texture_row_lists(self):
+        original = fragment('ScrollArea { scrollbar-vertical-thumb-glyph: "a", "b"; }')
+        self.assertEqual(color_pss(original), original)
+
+    def test_invalid_shadow_texture_syntax_and_states_stay_plain(self):
+        values = ('unknown', '\"x\",', '\"x\" /', '\"x\" / / \"x\"', "'x'")
+        for value in values:
+            with self.subTest(value=value):
+                original = fragment('#note { shadow-texture: ' + value + '; }')
+                self.assertEqual(color_pss(original), original)
+        original = fragment('Button:focused { shadow-texture: dots; }')
+        self.assertEqual(color_pss(original), original)
+
     def test_shadow_invalid_values_and_state_dependent_requests_stay_plain(self):
         invalid = ('shadow: glow;', 'shadow-radius: 2;', 'shadow-color: #fff;',
                    'shadow-offset-x: 2147483648;', 'shadow-offset-y: -2147483649;',
