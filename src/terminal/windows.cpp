@@ -137,6 +137,7 @@ struct TerminalSession::Impl {
   std::string output_bytes;
   std::size_t output_offset{};
   HANDLE writer{};
+  HANDLE input_timer{};
   DWORD written{};
   DWORD write_error{};
 
@@ -147,6 +148,35 @@ struct TerminalSession::Impl {
 
   ~Impl() {
     (void)restore();
+  }
+
+  DWORD waitInput(TerminalDeadline deadline) noexcept {
+    if (!input_timer) {
+      return WaitForSingleObject(input, waitTime(deadline, options.wait_cadence));
+    }
+
+    const auto now = std::chrono::steady_clock::now();
+    const auto due = std::min(deadline, now + options.wait_cadence);
+
+    if (due <= now) {
+      return WAIT_TIMEOUT;
+    }
+
+    // A relative timer uses 100-nanosecond units. Both the caller deadline and
+    // cancellation polling cadence bound this wait; input can wake it sooner.
+    using TimerTick = std::chrono::duration<LONGLONG, std::ratio<1, 10000000>>;
+    LARGE_INTEGER relative;
+
+    relative.QuadPart = -std::max<LONGLONG>(1, std::chrono::ceil<TimerTick>(due - now).count());
+
+    if (!SetWaitableTimer(input_timer, &relative, 0, nullptr, nullptr, FALSE)) {
+      return WAIT_FAILED;
+    }
+
+    const HANDLE handles[]{input, input_timer};
+    const auto result = WaitForMultipleObjects(2, handles, FALSE, INFINITE);
+
+    return result == WAIT_OBJECT_0 + 1 ? WAIT_TIMEOUT : result;
   }
 
   // The worker borrows Impl and its immutable batch until its thread handle signals.
@@ -213,6 +243,11 @@ struct TerminalSession::Impl {
 
     if (input != INVALID_HANDLE_VALUE) {
       remember(CloseHandle(input));
+    }
+
+    if (input_timer) {
+      remember(CloseHandle(input_timer));
+      input_timer = nullptr;
     }
 
     page_changed = output_changed = input_changed = false;
@@ -375,6 +410,15 @@ std::expected<TerminalSession, TerminalError> TerminalSession::open(NativeTermin
       !DuplicateHandle(GetCurrentProcess(), output, GetCurrentProcess(), &state->output, 0, FALSE,
                        DUPLICATE_SAME_ACCESS)) {
     return rollback(systemError());
+  }
+
+  if (options.high_resolution_input_wait) {
+    state->input_timer =
+      CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_MODIFY_STATE | SYNCHRONIZE);
+
+    if (!state->input_timer) {
+      return rollback(systemError());
+    }
   }
 
   const DWORD input_mode = (state->input_mode | ENABLE_EXTENDED_FLAGS | ENABLE_WINDOW_INPUT | ENABLE_MOUSE_INPUT |
@@ -566,7 +610,7 @@ TerminalRead TerminalSession::read(TerminalDeadline deadline, std::stop_token st
 
       sample_dimensions = true;
 
-      const DWORD waited = WaitForSingleObject(state.input, waitTime(deadline, state.options.wait_cadence));
+      const DWORD waited = state.waitInput(deadline);
 
       if (waited == WAIT_FAILED) {
         return fail(systemError());

@@ -1,5 +1,12 @@
 # Terminal session
 
+For short Windows input deadlines, `TerminalOptions::high_resolution_input_wait`
+opts into an owned high-resolution waitable timer (Windows 10 version 1803+).
+The default remains false. Input and timer share one bounded wait; input can wake
+it early. Timer creation errors are explicit, and close/rollback releases the
+handle. POSIX ignores this option. It does not change system timer resolution or
+guarantee real-time scheduling. See [CreateWaitableTimerExW](https://learn.microsoft.com/windows/win32/api/synchapi/nf-synchapi-createwaitabletimerexw).
+
 [Русская версия](ru/terminal.md)
 
 `<portals/terminal.hpp>` provides a move-only Windows/POSIX terminal session.

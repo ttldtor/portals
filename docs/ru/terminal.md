@@ -1,5 +1,13 @@
 # Терминальная сессия {#terminal-ru}
 
+`TerminalOptions::high_resolution_input_wait` включает точное ожидание короткого
+срока ввода Windows через принадлежащий сессии waitable timer (Windows 10 1803+).
+По умолчанию опция выключена. Ввод и таймер участвуют в одном ограниченном ожидании;
+ввод может разбудить его раньше. Ошибка создания возвращается явно, закрытие и
+rollback освобождают handle. POSIX игнорирует опцию. Она не меняет системную
+точность таймера и не гарантирует планирование реального времени. См.
+[CreateWaitableTimerExW](https://learn.microsoft.com/windows/win32/api/synchapi/nf-synchapi-createwaitabletimerexw).
+
 [Подробная английская версия](../terminal.md)
 
 Согласование графики через того же владельца описано в [руководстве SIXEL](sixel.md).

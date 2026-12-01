@@ -1,5 +1,6 @@
 // Copyright (c) 2026 ttldtor.
 // SPDX-License-Identifier: BSL-1.0
+#include "../src/render/work_lease.hpp"
 #include "support/vt_oracle.hpp"
 #include <portals/sixel.hpp>
 
@@ -583,8 +584,12 @@ void invalidCommandsAndProfiles() {
   check(fixture.renderer->profile() == PROFILE, "factory preserves exact caller-owned profile values");
 }
 
-void limitsAndLifetimes() {
+void limitsAndLifetimes(std::size_t reservation = 1) {
   Fixture fixture;
+  SixelRendererOptions options;
+
+  options.work_reservation_units = reservation;
+  fixture.renderer = require(createSixelRenderer(PROFILE, options));
   const auto command = fixture.command(fixture.image({12, 9}), {3, 5, 12, 9}, {3, 5, 12, 9});
 
   for (int kind = 0; kind < 3; ++kind) {
@@ -694,12 +699,166 @@ void concurrentPreparation() {
         "all concurrent preparation leases return their shared charges");
 }
 
-void realMixedTransactions(bool opaqueUpdates) {
+void workReservationAccounting() {
+  Fixture fixture;
+  auto options = SixelRendererOptions{};
+
+  options.work_reservation_units = 4096;
+
+  auto batched = require(createSixelRenderer(PROFILE, options));
+
+  for (const RasterExtent size : {RasterExtent{1, 1}, RasterExtent{7, 7}, RasterExtent{13, 5}}) {
+    const auto command =
+      fixture.command(fixture.image(size), {0, 0, size.width, size.height}, {0, 0, size.width, size.height});
+    const auto remainingWork = [](RasterPreparation &preparation) {
+      std::size_t remaining{};
+
+      for (std::size_t bit = 1024 * 1024; bit != 0; bit >>= 1) {
+        if (preparation.spend(bit)) {
+          remaining += bit;
+        }
+      }
+
+      return remaining;
+    };
+    const auto measure = [&](const auto &renderer, bool reject_encoded = false) {
+      RasterPreparationLimits limits;
+
+      limits.max_work = 1024 * 1024;
+
+      if (reject_encoded) {
+        limits.max_encoded_bytes = 1;
+      }
+
+      RasterPreparation preparation(limits);
+      const auto result = renderer->prepare(command, preparation, {});
+
+      check(reject_encoded ? !result && result.error().kind == SceneWriterErrorKind::RESOURCE_LIMIT
+                           : result.has_value(),
+            "work reservation accounting fixture failed at an unexpected boundary");
+
+      return limits.max_work - remainingWork(preparation);
+    };
+    const auto exact = measure(fixture.renderer);
+
+    check(measure(batched) == exact, "unused work credits escaped provider return or changed exact work cost");
+    check(measure(fixture.renderer, true) == measure(batched, true),
+          "work credits escaped a failed encoded allocation");
+    std::array<std::size_t, 2> failed_remainders{};
+    std::size_t renderer_index{};
+
+    for (const auto &renderer : {fixture.renderer, batched}) {
+      RasterPreparationLimits limits;
+
+      limits.max_work = exact;
+
+      RasterPreparation enough(limits);
+
+      check(renderer->prepare(command, enough, {}).has_value(),
+            "work reservation rejected a budget that exactly fits the frame");
+
+      limits.max_work = exact - 1;
+
+      RasterPreparation short_budget(limits);
+      const auto failed = renderer->prepare(command, short_budget, {});
+
+      check(!failed && failed.error().kind == SceneWriterErrorKind::WORK_LIMIT,
+            "work reservations bypassed the exact exhausted frame budget");
+      failed_remainders[renderer_index++] = remainingWork(short_budget);
+    }
+
+    check(failed_remainders[0] == failed_remainders[1], "work credits escaped a failed work reservation");
+  }
+
+  for (const auto invalid : {std::size_t{0}, std::size_t{4097}}) {
+    options.work_reservation_units = invalid;
+
+    const auto result = createSixelRenderer(PROFILE, options);
+
+    check(!result && result.error().kind == SceneWriterErrorKind::INVALID_ARGUMENT,
+          "SIXEL accepted an invalid work reservation bound");
+  }
+}
+
+void workLeaseBoundaries() {
+  static_assert(!std::is_copy_constructible_v<detail::RasterWorkLease>);
+  static_assert(!std::is_move_constructible_v<detail::RasterWorkLease>);
+  RasterPreparationLimits limits;
+
+  limits.max_work = 5000;
+
+  RasterPreparation preparation(limits);
+
+  {
+    detail::RasterWorkLease lease(preparation, 4096);
+
+    check(lease.spend(1).has_value(), "work lease acquires credits");
+    check(!preparation.spend(1000), "live work credits were not included in shared admission");
+    lease.release();
+    lease.release();
+  }
+
+  check(preparation.spend(4999).has_value() && !preparation.spend(1),
+        "work lease release lost consumed work, leaked credits or refunded twice");
+
+  RasterPreparation destructor_budget(limits);
+
+  {
+    detail::RasterWorkLease lease(destructor_budget, 4096);
+
+    check(lease.spend(1).has_value(), "destructor work lease reservation");
+  }
+
+  check(destructor_budget.spend(4999).has_value() && !destructor_budget.spend(1),
+        "work lease destructor failed to return precisely the unused credits");
+
+  limits.max_work = 3;
+
+  RasterPreparation near_limit(limits);
+  detail::RasterWorkLease near_lease(near_limit, 4096);
+
+  check(near_lease.spend(2).has_value() && !near_lease.spend(2) && near_limit.spend(1).has_value(),
+        "near-limit work fallback rejected valid work or consumed a failed reservation");
+
+  limits.max_work = 5000;
+
+  for (const bool zero_probe : {false, true}) {
+    std::stop_source stop;
+    RasterPreparation cancelled(limits, stop.get_token());
+    detail::RasterWorkLease lease(cancelled, 4096);
+
+    check(lease.spend(1).has_value(), "cancelled lease has outstanding credits");
+    stop.request_stop();
+
+    if (zero_probe) {
+      const auto stopped = lease.spend(0);
+
+      check(!stopped && stopped.error().kind == SceneWriterErrorKind::CANCELLED,
+            "zero-work probe ignored batch cancellation with outstanding credits");
+    } else {
+      std::size_t accepted{};
+      auto result = lease.spend(1);
+
+      while (result && accepted < 4096) {
+        ++accepted;
+        result = lease.spend(1);
+      }
+
+      check(!result && result.error().kind == SceneWriterErrorKind::CANCELLED && accepted < 4096,
+            "work credits delayed batch cancellation beyond 4096 logical units");
+    }
+  }
+}
+
+void realMixedTransactions(bool opaqueUpdates, std::size_t reservation = 1) {
   Fixture fixture;
   auto profile = PROFILE;
 
   profile.opaque_raster_updates = opaqueUpdates;
-  fixture.renderer = require(createSixelRenderer(profile));
+  SixelRendererOptions rendererOptions;
+
+  rendererOptions.work_reservation_units = reservation;
+  fixture.renderer = require(createSixelRenderer(profile, rendererOptions));
 
   const RasterPaintGeometry geometry{
     {2, 5}, 4, RasterGeometryProvenance::EXPLICIT_OVERRIDE, fixture.resources.domainId()};
@@ -822,9 +981,14 @@ int main() {
     unscaledSourceSelection();
     invalidCommandsAndProfiles();
     limitsAndLifetimes();
+    limitsAndLifetimes(4096);
     concurrentPreparation();
+    workReservationAccounting();
+    workLeaseBoundaries();
     realMixedTransactions(false);
     realMixedTransactions(true);
+    realMixedTransactions(false, 4096);
+    realMixedTransactions(true, 4096);
   } catch (const std::exception &error) {
     std::cerr << error.what() << '\n';
 

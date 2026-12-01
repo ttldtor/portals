@@ -39,6 +39,14 @@ host changes cannot be detected.
 
 ## Install and consume the component
 
+`SixelRendererOptions::work_reservation_units` defaults to 1 for exact work
+admission on every operation. Sequential providers may opt into reservations up
+to 4096 units to reduce accounting overhead. Unused credits temporarily occupy
+the same preparation's work budget and are returned before encoded allocation
+and on every exit. Independent preparations keep independent work caps; a shared
+resident domain does not merge those caps. Cancellation checkpoints remain at
+most 4096 logical units apart.
+
 Enable `PORTALS_ENABLE_SIXEL` in the SDK producer. Installed applications use:
 
 ```cmake

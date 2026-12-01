@@ -4,12 +4,16 @@
 #include <portals/scene_writer.hpp>
 
 #include <algorithm>
+#include <array>
+#include <atomic>
+#include <barrier>
 #include <cstdlib>
 #include <iostream>
 #include <limits>
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -772,9 +776,57 @@ void additionalProviderCancellation() {
 
   check(active.has_value(), "additional token does not permanently cancel the preparation batch");
 }
+
+void sharedWorkAdmission() {
+  constexpr std::size_t WORKERS = 4;
+  constexpr std::size_t ATTEMPTS = 2000;
+  constexpr std::size_t UNITS = 7;
+  constexpr std::size_t ADMISSIONS = 3500;
+  constexpr std::size_t REMAINDER = 3;
+  RasterPreparationLimits limits;
+
+  limits.max_work = ADMISSIONS * UNITS + REMAINDER;
+
+  RasterPreparation preparation(limits);
+  std::barrier start(static_cast<std::ptrdiff_t>(WORKERS));
+  std::atomic<std::size_t> admitted{};
+  std::atomic<bool> wrong_error{};
+  std::array<std::thread, WORKERS> workers;
+
+  for (auto &worker : workers) {
+    worker = std::thread([&] {
+      start.arrive_and_wait();
+
+      for (std::size_t attempt = 0; attempt < ATTEMPTS; ++attempt) {
+        const auto result = preparation.spend(UNITS);
+
+        if (result) {
+          ++admitted;
+        } else if (result.error().kind != SceneWriterErrorKind::WORK_LIMIT) {
+          wrong_error = true;
+        }
+      }
+    });
+  }
+
+  for (auto &worker : workers) {
+    worker.join();
+  }
+
+  check(admitted == ADMISSIONS && !wrong_error, "shared preparation work admission exceeded or lost its exact cap");
+  check(preparation.spend(REMAINDER).has_value(), "failed work reservations consumed the final remainder");
+
+  const auto exhausted = preparation.spend(1);
+  const auto overflowing = preparation.spend(std::numeric_limits<std::size_t>::max());
+
+  check(!exhausted && exhausted.error().kind == SceneWriterErrorKind::WORK_LIMIT && !overflowing &&
+          overflowing.error().kind == SceneWriterErrorKind::WORK_LIMIT && preparation.spend(0).has_value(),
+        "exhausted work admission wrapped, overran or rejected a zero-work cancellation probe");
+}
 } // namespace
 
 int main() {
+  sharedWorkAdmission();
   qualifiedOpaqueUpdates();
   lateBaselineAndDamage();
   neighborAndLegacyCleanup();

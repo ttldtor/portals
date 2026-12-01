@@ -1,5 +1,6 @@
 // Copyright (c) 2026 ttldtor.
 // SPDX-License-Identifier: BSL-1.0
+#include "work_lease.hpp"
 #include <portals/sixel.hpp>
 
 #include <algorithm>
@@ -9,8 +10,10 @@
 #include <limits>
 #include <new>
 #include <string_view>
+#include <utility>
 
 namespace portals {
+
 namespace {
 constexpr std::uint32_t COLOR_COUNT = 256;
 // Windows Terminal clamps numeric SIXEL parameters, including repeats and extents.
@@ -32,7 +35,8 @@ constexpr std::size_t COLUMN_WORK =
 
 class Work {
 public:
-  Work(RasterPreparation &preparation, std::stop_token stop) noexcept : preparation_(preparation), stop_(stop) {
+  Work(RasterPreparation &preparation, std::stop_token stop, std::size_t reservation) noexcept
+      : lease_(preparation, reservation), stop_(stop) {
   }
 
   void spend(std::size_t count) {
@@ -42,7 +46,7 @@ public:
       }
 
       const auto chunk = std::min(count, MAX_WORK_CHUNK);
-      const auto result = preparation_.spend(chunk);
+      const auto result = lease_.spend(chunk);
 
       if (!result) {
         throw result.error();
@@ -52,8 +56,12 @@ public:
     } while (count != 0);
   }
 
+  void release() noexcept {
+    lease_.release();
+  }
+
 private:
-  RasterPreparation &preparation_;
+  detail::RasterWorkLease lease_;
   std::stop_token stop_;
 };
 
@@ -429,7 +437,7 @@ public:
   std::expected<RasterPayload, SceneWriterError> prepare(const RasterCommand &command, RasterPreparation &preparation,
                                                          std::stop_token stop) override {
     try {
-      Work work(preparation, stop);
+      Work work(preparation, stop, options_.work_reservation_units);
 
       work.spend(0);
 
@@ -444,6 +452,7 @@ public:
       Bytes measurement(work);
 
       Pass(command, geometry, nodes, work, measurement).encode();
+      work.release();
 
       auto encoded = preparation.allocateEncoded(measurement.size(), stop);
 
@@ -455,6 +464,7 @@ public:
 
       Pass(command, geometry, nodes, work, output).encode();
       work.spend(0);
+      work.release();
 
       if (output.size() != measurement.size()) {
         fail(SceneWriterErrorKind::PREPARATION_FAILED);
@@ -478,7 +488,8 @@ private:
 
 std::expected<std::shared_ptr<RasterRenderer>, SceneWriterError>
 createSixelRenderer(RasterWriterProfile qualifiedProfile, SixelRendererOptions options) {
-  if (options.max_encoded_extent.width <= 0 || options.max_encoded_extent.height <= 0 ||
+  if (options.work_reservation_units == 0 || options.work_reservation_units > MAX_WORK_CHUNK ||
+      options.max_encoded_extent.width <= 0 || options.max_encoded_extent.height <= 0 ||
       options.max_encoded_extent.width > MAX_SIXEL_PARAMETER ||
       options.max_encoded_extent.height > MAX_SIXEL_PARAMETER) {
     return std::unexpected(SceneWriterError{SceneWriterErrorKind::INVALID_ARGUMENT});

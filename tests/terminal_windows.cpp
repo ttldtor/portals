@@ -287,6 +287,7 @@ DWORD inputCase(HANDLE resultPipe) {
 
   options.max_input_events = 2;
   options.windows_input.max_paste_bytes = 64;
+  options.high_resolution_input_wait = true;
 
   auto opened = TerminalSession::open(native.handles(), options);
 
@@ -600,7 +601,11 @@ DWORD inputCase(HANDLE resultPipe) {
   native.checkRestored();
 
   try {
-    auto exceptional = TerminalSession::open(native.handles());
+    TerminalOptions precise;
+
+    precise.high_resolution_input_wait = true;
+
+    auto exceptional = TerminalSession::open(native.handles(), precise);
 
     require(exceptional.has_value(), "exception path open");
     throw std::runtime_error("caught fixture error");

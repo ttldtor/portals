@@ -7,6 +7,7 @@
 #include "output_progress.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <charconv>
 #include <limits>
 #include <mutex>
@@ -31,8 +32,7 @@ struct RasterPreparationDomainState {
 struct RasterPreparationState {
   std::shared_ptr<RasterPreparationDomainState> domain;
   std::stop_token stop;
-  std::mutex mutex;
-  std::size_t work{};
+  std::atomic<std::size_t> work{};
   std::size_t metadata{};
 
   ~RasterPreparationState() {
@@ -562,15 +562,32 @@ std::expected<void, SceneWriterError> RasterPreparation::spend(std::size_t units
     return std::unexpected(error(SceneWriterErrorKind::CANCELLED));
   }
 
-  const std::lock_guard lock(state_->mutex);
+  auto used = state_->work.load(std::memory_order_relaxed);
+  const auto limit = state_->domain->limits.max_work;
 
-  if (units > state_->domain->limits.max_work - state_->work) {
-    return std::unexpected(error(SceneWriterErrorKind::WORK_LIMIT));
+  // Work admission publishes no image/storage state. The checked CAS preserves
+  // the exact shared cap without a mutex on every encoder node and token.
+  while (true) {
+    if (units > limit - used) {
+      return std::unexpected(error(SceneWriterErrorKind::WORK_LIMIT));
+    }
+
+    if (units == 0 || state_->work.compare_exchange_weak(used, used + units, std::memory_order_relaxed)) {
+      break;
+    }
+
+    if (state_->stop.stop_requested()) {
+      return std::unexpected(error(SceneWriterErrorKind::CANCELLED));
+    }
   }
 
-  state_->work += units;
-
   return {};
+}
+
+void RasterPreparation::refundWork(std::size_t units) noexcept {
+  if (units != 0) {
+    state_->work.fetch_sub(units, std::memory_order_relaxed);
+  }
 }
 
 std::expected<RasterPreparationBuffer, SceneWriterError> RasterPreparation::allocate(std::size_t bytes, bool encoded,

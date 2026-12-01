@@ -74,6 +74,7 @@ struct RasterPreparationLimits {
 namespace detail {
 struct RasterPreparationDomainState;
 struct RasterPreparationState;
+class RasterWorkLease;
 struct RasterPreparationStorage;
 struct PreparedSceneOutputState;
 struct SceneFrameWriterState;
@@ -230,6 +231,9 @@ public:
   [[nodiscard]] std::expected<void, SceneWriterError> spend(std::size_t units) noexcept;
 
 private:
+  friend class detail::RasterWorkLease;
+  // Only an owning internal lease may return its unused, successfully reserved work.
+  void refundWork(std::size_t units) noexcept;
   friend std::expected<PreparedSceneOutput, SceneWriterError>
   prepareSceneOutput(PreparedScene &&, std::shared_ptr<RasterRenderer>, RasterPreparationDomain, std::stop_token);
   std::expected<RasterPreparationBuffer, SceneWriterError> allocate(std::size_t bytes, bool encoded,

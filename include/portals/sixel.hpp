@@ -9,13 +9,20 @@ namespace portals {
 struct SixelRendererOptions {
   /** @brief Maximum DCS extent in 1..65535 units, including transparent prefix from the screen origin. */
   CanvasPixelSize max_encoded_extent{1920, 1080};
+  /** @brief Preferred work reservation in 1..4096 units; 1 retains exact per-call admission.
+   * Larger values reduce accounting overhead for sequential use of one preparation.
+   * Live unused credits temporarily reduce that preparation's shared availability;
+   * they are returned before encoded allocation and on every provider exit.
+   * Cancellation is still checked at most 4096 logical work units apart.
+   */
+  std::size_t work_reservation_units{1};
 };
 
 /** @brief Create an optional RGB332 SIXEL provider without terminal I/O or detection.
  * @param qualifiedProfile Explicit host qualification, including nonzero identity/revision
  * and the writer's three required erase/padding guarantees plus screen_origin=true.
  * Identity does not detect a host; the output owner must establish the qualified screen-origin mode.
- * @param options Encoded extent cap in 1..65535 units per axis; preparation services separately bound memory,
+ * @param options Encoded extent cap and optional work reservation size; preparation services separately bound memory,
  * encoded bytes and work. Large/high-entropy images can exceed their default work cap.
  * @return Shared, concurrently usable renderer, or INVALID_ARGUMENT, UNSUPPORTED_PROFILE
  * or ALLOCATION_FAILURE. No terminal state changes on success or failure.

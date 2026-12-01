@@ -53,6 +53,11 @@ struct TerminalOptions {
   std::size_t max_output_bytes{1024 * 1024};  ///< Positive maximum size of one owned output batch.
   std::chrono::milliseconds wait_cadence{10}; ///< Positive maximum individual poll interval.
   InputOptions windows_input{};               ///< Windows VT decoder limits/timeouts; unused on POSIX.
+  /** @brief Opt into precise Windows input deadlines using an owned high-resolution timer.
+   * Requires Windows 10 version 1803 or later; creation failures are explicit.
+   * Ignored on POSIX. Does not change system timer resolution or promise real-time scheduling.
+   */
+  bool high_resolution_input_wait{};
 };
 
 /** @brief Terminal failure classification; native_code provides platform detail. */
