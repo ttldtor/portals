@@ -288,6 +288,17 @@ void builtinFallbackAndPolicy() {
 
     check((*unicode)->size() == (*ascii)->size(), "builtin maps retain dimensions");
 
+    if (source.builtin() == ShadowTexturePattern::DOTS) {
+      const auto size = (*unicode)->size();
+
+      for (std::size_t y = 0; y < static_cast<std::size_t>(size.height); ++y) {
+        for (std::size_t x = 0; x < static_cast<std::size_t>(size.width); ++x) {
+          check((*unicode)->graphemeIndex(x, y).has_value() && (*ascii)->graphemeIndex(x, y).has_value(),
+                "dotted grain has no empty-cell gaps in either map");
+        }
+      }
+    }
+
     for (const unsigned char byte : (*ascii)->text().bytes()) {
       check(byte <= 0x7f, "ASCII profile emits only ASCII");
     }
