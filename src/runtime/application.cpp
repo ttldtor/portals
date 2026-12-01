@@ -1767,7 +1767,9 @@ void ApplicationScene::stop(Application &) {
 Application::Application(std::unique_ptr<State> state) : state_(std::move(state)) {
 }
 
-Application::State::State(ApplicationOptions policy, SchedulerClock time) : options(std::move(policy)), clock(time) {
+Application::State::State(ApplicationOptions policy, SchedulerClock time)
+    : options(std::move(policy)), clock(time), streams(0), preparingStreams(0), pendingStreams(0) {
+  // Count constructors let Debug iterator-proxy allocation reach create()'s checked OOM boundary.
 }
 
 Application::State::~State() = default;
