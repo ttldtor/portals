@@ -80,7 +80,7 @@ int main() {
       ui::notifications(notices,
         ui::vbox(ui::label("Messages appear here without taking keyboard focus."), ui::spacing(9))
           .height(12).framed("rounded", "Notifications"),
-        {.maxVisible = 4, .maximumWidth = 70}),
+        {.maxVisible = 4, .maximumWidth = 70, .textResolver = {}}),
       ui::label("F8: Undo | F9: dismiss latest | Tab/Shift+Tab: controls | F10: quit"),
       ui::label("No network requests or file writes. Reset clears messages and the task."))
         .maxWidth(82).fitHeight(),
