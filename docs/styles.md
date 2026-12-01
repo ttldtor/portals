@@ -501,6 +501,12 @@ Use a texture to draw a repeated cell pattern instead of a plain shadow:
 
 The built-in `ShadowTexture` factories are `light`, `medium`, `dense`, `dots`,
 `checkerboard`, `slash` and `backslash`. Each supplies Unicode and ASCII forms.
+`light`, `medium` and `dense` repeat `░`, `▒` and `▓` without gaps between
+cells; their ASCII forms repeat `.`, `:` and `#`. These continuous patterns
+provide three shade densities. `dots` and `checkerboard` leave transparent
+cells, while `slash` and `backslash` repeat diagonal strokes. Custom rows can
+provide finer grain, for example `"⢕⡪", "⡪⢕" / ":;", ";:"`.
+
 The normal `glyph-profile: ascii` selection chooses the ASCII form. Other
 profiles try the Unicode tile, then ASCII if the captured width policy rejects
 its one-cell glyphs. Textures provide these two maps, without an additional

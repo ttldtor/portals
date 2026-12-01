@@ -241,11 +241,11 @@ void fillBuiltinRows(std::vector<std::string> &output, ShadowTexturePattern patt
 
   switch (pattern) {
   case ShadowTexturePattern::LIGHT:
-    fillRows(output, ascii ? Rows{". ", " ."} : Rows{"░ ", " ░"});
+    fillRows(output, ascii ? Rows{"."} : Rows{"░"});
 
     return;
   case ShadowTexturePattern::MEDIUM:
-    fillRows(output, ascii ? Rows{"::", ": "} : Rows{"▒▒", "▒ "});
+    fillRows(output, ascii ? Rows{":"} : Rows{"▒"});
 
     return;
   case ShadowTexturePattern::DENSE:
