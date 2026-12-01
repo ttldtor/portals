@@ -503,9 +503,12 @@ The built-in `ShadowTexture` factories are `light`, `medium`, `dense`, `dots`,
 `checkerboard`, `slash` and `backslash`. Each supplies Unicode and ASCII forms.
 `light`, `medium` and `dense` repeat `░`, `▒` and `▓` without gaps between
 cells; their ASCII forms repeat `.`, `:` and `#`. These continuous patterns
-provide three shade densities. `dots` and `checkerboard` leave transparent
-cells, while `slash` and `backslash` repeat diagonal strokes. Custom rows can
-provide finer grain, for example `"⢕⡪", "⡪⢕" / ":;", ";:"`.
+provide three shade densities. `dots` repeats fine Braille grain (`⢕⡪`, `⡪⢕`),
+with `:;`, `;:` as its ASCII map; neither form leaves empty-cell gaps.
+`checkerboard` alternates selected and transparent cells. `slash` and `backslash`
+repeat diagonal strokes. Custom rows can provide another pattern, for example
+`"╳" / "x"`. Fully selected patterns have the same overlay mask; their different
+glyph shapes are visible in solid mode.
 
 The normal `glyph-profile: ascii` selection chooses the ASCII form. Other
 profiles try the Unicode tile, then ASCII if the captured width policy rejects

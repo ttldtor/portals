@@ -17,10 +17,10 @@ namespace portals {
 /** @brief Built-in cell masks; CUSTOM owns caller-supplied rows. */
 enum class ShadowTexturePattern {
   NONE,         ///< Keep the ordinary untextured shadow.
-  LIGHT,        ///< Sparse light-shade mask.
+  LIGHT,        ///< Continuous light-shade tile.
   MEDIUM,       ///< Medium-shade mask.
   DENSE,        ///< Fully selected dense-shade tile.
-  DOTS,         ///< Sparse dotted mask.
+  DOTS,         ///< Fine dotted grain without transparent gaps.
   CHECKERBOARD, ///< Alternating selected cells.
   SLASH,        ///< Forward diagonal glyph.
   BACKSLASH,    ///< Backward diagonal glyph.
@@ -88,13 +88,13 @@ public:
   ShadowTexture(ShadowTexture &&other) noexcept;
   /** @param other Source to transfer; self-move is unchanged. @return This source. */
   ShadowTexture &operator=(ShadowTexture &&other) noexcept;
-  /** @return Sparse shade mask with portable ASCII fallback. */
+  /** @return Continuous light-shade tile with portable ASCII fallback. */
   [[nodiscard]] static ShadowTexture light() noexcept;
   /** @return Medium shade mask with portable ASCII fallback. */
   [[nodiscard]] static ShadowTexture medium() noexcept;
   /** @return Dense shade tile with portable ASCII fallback. */
   [[nodiscard]] static ShadowTexture dense() noexcept;
-  /** @return Sparse dotted tile with portable ASCII fallback. */
+  /** @return Fine dotted grain without transparent gaps, with portable ASCII fallback. */
   [[nodiscard]] static ShadowTexture dots() noexcept;
   /** @return Alternating selected and transparent cells. */
   [[nodiscard]] static ShadowTexture checkerboard() noexcept;

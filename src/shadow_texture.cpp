@@ -253,7 +253,7 @@ void fillBuiltinRows(std::vector<std::string> &output, ShadowTexturePattern patt
 
     return;
   case ShadowTexturePattern::DOTS:
-    fillRows(output, ascii ? Rows{". ", "  "} : Rows{"· ", "  "});
+    fillRows(output, ascii ? Rows{":;", ";:"} : Rows{"⢕⡪", "⡪⢕"});
 
     return;
   case ShadowTexturePattern::CHECKERBOARD:
