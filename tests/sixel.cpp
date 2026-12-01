@@ -238,6 +238,7 @@ public:
   std::vector<int> pixels;
   std::size_t submissions{};
   std::size_t images{};
+  std::size_t cell_writes{};
   std::string last_batch;
 
 private:
@@ -295,14 +296,26 @@ private:
         continue;
       }
 
-      if (bytes.front() >= ' ' && bytes.front() <= '~') {
-        const auto cursor = cells.snapshot().cursor;
+      if (static_cast<unsigned char>(bytes.front()) >= ' ') {
+        const auto length = bytes.find_first_of("\x1b\r\n\t");
+        const auto printable = bytes.substr(0, length);
+        const auto text = require(GraphemeText::from(printable));
 
-        for (int y = 0; y < 5; ++y) {
-          for (int x = 0; x < 2; ++x) {
-            pixels.at(static_cast<std::size_t>((cursor.y * 5 + y) * 24 + cursor.x * 2 + x)) = -1;
+        for (const auto &grapheme : text.graphemes()) {
+          ++cell_writes;
+          const auto cursor = cells.snapshot().cursor;
+
+          for (int y = 0; y < 5; ++y) {
+            for (int x = 0; x < grapheme.cells * 2; ++x) {
+              pixels.at(static_cast<std::size_t>((cursor.y * 5 + y) * 24 + cursor.x * 2 + x)) = -1;
+            }
           }
+
+          cells.feed(printable.substr(grapheme.byte_begin, grapheme.byte_end - grapheme.byte_begin));
         }
+
+        bytes.remove_prefix(printable.size());
+        continue;
       }
 
       cells.feed(bytes.substr(0, 1));
@@ -440,6 +453,38 @@ void semanticFrames() {
                               return pixel == 0;
                             }),
         "RGB black is opaque color zero rather than transparent background");
+}
+
+void unscaledSourceSelection() {
+  Fixture fixture;
+  constexpr RasterExtent EXTENT{11, 13};
+  constexpr std::size_t SOURCE_STRIDE = 40;
+  const auto original = fixture.image(EXTENT);
+  std::vector<std::uint8_t> padded(SOURCE_STRIDE * EXTENT.height, 255);
+
+  for (int y = 0; y < EXTENT.height; ++y) {
+    std::copy_n(original.pixels().data() + static_cast<std::size_t>(y) * original.stride(), EXTENT.width * 3,
+                padded.data() + static_cast<std::size_t>(y) * SOURCE_STRIDE);
+  }
+
+  auto image = require(fixture.resources.copyRgb({EXTENT, SOURCE_STRIDE, padded}));
+
+  std::ranges::fill(padded, 0);
+
+  auto command = fixture.command(image, {-2, 1, 7, 8}, {0, 3, 5, 6});
+
+  command.source = {2, 3, 7, 8};
+
+  const auto payload = fixture.encode(command);
+
+  comparePixels(command, SixelOracle(payload.bytes()));
+
+  for (const auto width : {1, 2, 3, 4, 10}) {
+    const auto run = fixture.command(fixture.image({width, 7}, true), {0, 0, width, 7}, {0, 0, width, 7});
+    const auto encoded = fixture.encode(run);
+
+    comparePixels(run, SixelOracle(encoded.bytes()));
+  }
 }
 
 void invalidCommandsAndProfiles() {
@@ -649,8 +694,13 @@ void concurrentPreparation() {
         "all concurrent preparation leases return their shared charges");
 }
 
-void realMixedTransactions() {
+void realMixedTransactions(bool opaqueUpdates) {
   Fixture fixture;
+  auto profile = PROFILE;
+
+  profile.opaque_raster_updates = opaqueUpdates;
+  fixture.renderer = require(createSixelRenderer(profile));
+
   const RasterPaintGeometry geometry{
     {2, 5}, 4, RasterGeometryProvenance::EXPLICIT_OVERRIDE, fixture.resources.domainId()};
   const SceneStamp stamp{1, 1, 1, PROFILE.capability_revision, PROFILE.identity};
@@ -671,12 +721,12 @@ void realMixedTransactions() {
 
   options.geometry = geometry;
   options.preparation = domain;
-  options.profile = PROFILE;
+  options.profile = profile;
   options.output_capacity_bytes = options.limits.max_output_bytes;
 
   SceneFrameWriter writer(output, options);
 
-  auto prepared = [&](RasterImage first) {
+  auto prepared = [&](RasterImage first, std::string_view overlay = "T") {
     auto scene = require(SceneFrame::from({12, 3}, {}, geometry, stamp));
 
     require(scene.submit(RasterCommand{first, {0, 0, 6, 6}, {0, 0, 6, 6}, {0, 0, 6, 6}, viewport, geometry}));
@@ -684,7 +734,7 @@ void realMixedTransactions() {
     // the viewport bottom. Real host scrolling is a separate physical smoke.
     require(scene.submit(RasterCommand{black, {0, 0, 4, 7}, {14, 8, 4, 7}, {14, 8, 4, 7}, viewport, geometry}));
 
-    const auto label = require(GraphemeText::from("T"));
+    const auto label = require(GraphemeText::from(overlay));
     const RenderCommand text = TextCommand{{1, 0}, label, viewport, {}, 2};
 
     require(scene.submit(std::span(&text, 1)));
@@ -720,11 +770,15 @@ void realMixedTransactions() {
   check(writer.flush(TerminalDeadline::max()).status == TerminalStatus::PROGRESS && output.images >= 2,
         "one writer emits two independently placed real SIXEL image regions");
   compare(224);
+  const auto cellWrites = output.cell_writes;
+
   require(writer.submit(prepared(blue), stamp));
 
   check(writer.flush(TerminalDeadline::max()).status == TerminalStatus::PROGRESS,
         "image-only change produces a completed real mixed repaint");
   compare(3);
+  check(opaqueUpdates ? output.cell_writes == cellWrites : output.cell_writes > cellWrites,
+        "qualified opaque updates omit cell erasure while the conservative profile retains it");
 
   const auto submissions = output.submissions;
 
@@ -732,6 +786,19 @@ void realMixedTransactions() {
   static_cast<void>(writer.flush(TerminalDeadline::max()));
 
   check(output.submissions == submissions, "unchanged mixed scene needs no additional terminal transaction");
+
+  // Changing occlusion changes the final fragments, even when the image is identical.
+  require(writer.submit(prepared(blue, "界"), stamp));
+  static_cast<void>(writer.flush(TerminalDeadline::max()));
+  check(output.pixels[4] == -1 && output.cells.snapshot().cells[1].glyph == "界",
+        "wide overlay clears both covered cell boxes");
+  require(writer.submit(prepared(blue, ""), stamp));
+  static_cast<void>(writer.flush(TerminalDeadline::max()));
+  check(output.pixels[2] == 3 && output.pixels[4] == 3,
+        "removing the overlay restores the newly exposed image fragments");
+  require(writer.submit(prepared(blue), stamp));
+  static_cast<void>(writer.flush(TerminalDeadline::max()));
+  compare(3);
 
   auto cells = require(CellBuffer::from({12, 3}, {}));
   const auto label = require(GraphemeText::from("L"));
@@ -752,10 +819,12 @@ void realMixedTransactions() {
 int main() {
   try {
     semanticFrames();
+    unscaledSourceSelection();
     invalidCommandsAndProfiles();
     limitsAndLifetimes();
     concurrentPreparation();
-    realMixedTransactions();
+    realMixedTransactions(false);
+    realMixedTransactions(true);
   } catch (const std::exception &error) {
     std::cerr << error.what() << '\n';
 

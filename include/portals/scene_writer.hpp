@@ -21,6 +21,13 @@ struct RasterWriterProfile {
   bool transparent_subcell_padding{};  ///< Qualified payload padding never paints outside a requested clip.
   bool screen_clear_erases_graphics{}; ///< Qualified full-screen clear removes old graphics after viewport changes.
   bool screen_origin{}; ///< Payload uses absolute screen coordinates; otherwise it starts at the clip's cell cursor.
+  /** @brief Opt-in qualification for opaque updates without preliminary cell erasure.
+   * Each payload must paint every pixel of its final clip opaquely, replacing prior graphics there;
+   * transparent positioning/padding must leave everything outside the clip untouched.
+   * Palette or auxiliary state changes must not recolor retained pixels outside that clip.
+   * False retains conservative cell-row cleanup. This is not an atomic-presentation guarantee.
+   */
+  bool opaque_raster_updates{};
 
   /** @brief Compare the complete immutable qualification.
    * @param other Profile to compare.

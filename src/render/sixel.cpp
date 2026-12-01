@@ -19,6 +19,8 @@ constexpr std::uint32_t BAND_HEIGHT = 6;
 constexpr std::uint32_t NO_NODE = std::numeric_limits<std::uint32_t>::max();
 constexpr std::size_t NODE_BYTES = 2 * sizeof(std::uint32_t) + sizeof(std::uint8_t);
 constexpr std::size_t MAX_WORK_CHUNK = 4096;
+constexpr std::size_t REPEAT_TOKEN_CAPACITY = 2 + std::numeric_limits<std::uint32_t>::digits10 + 1;
+constexpr std::size_t PALETTE_ENTRY_CAPACITY = 32;
 // A column visits at most six RGB texels and six sparse nodes. The small fixed
 // grouping arrays are included conservatively, independently of actual colors.
 constexpr std::size_t COLUMN_WORK =
@@ -155,14 +157,21 @@ public:
   }
 
   void run(char value, std::uint32_t count) {
+    if (count == 0) {
+      return;
+    }
+
+    std::array<char, REPEAT_TOKEN_CAPACITY> buffer;
+
     if (count >= 4) {
-      character('!');
-      number(count);
-      character(value);
+      buffer[0] = '!';
+      const auto converted = std::to_chars(buffer.data() + 1, buffer.data() + buffer.size() - 1, count);
+
+      *converted.ptr = value;
+      append({buffer.data(), static_cast<std::size_t>(converted.ptr + 1 - buffer.data())});
     } else {
-      for (std::uint32_t index = 0; index < count; ++index) {
-        character(value);
-      }
+      std::fill_n(buffer.data(), count, value);
+      append({buffer.data(), count});
     }
   }
 
@@ -220,7 +229,10 @@ private:
 class Pass {
 public:
   Pass(const RasterCommand &command, Geometry geometry, Nodes nodes, Work &work, Bytes &output) noexcept
-      : command_(command), geometry_(geometry), nodes_(nodes), work_(work), output_(output) {
+      : command_(command), geometry_(geometry), nodes_(nodes), work_(work), output_(output),
+        pixels_(command.image.pixels()), stride_(command.image.stride()),
+        unscaled_(command.source.width == command.destination.width &&
+                  command.source.height == command.destination.height) {
   }
 
   void encode() {
@@ -247,28 +259,39 @@ public:
 private:
   void palette() {
     for (std::uint32_t color = 0; color < COLOR_COUNT; ++color) {
-      output_.character('#');
-      output_.number(color);
-      output_.append(";2;");
-      output_.number(((color >> 5) & 7) * 100 / 7);
-      output_.character(';');
-      output_.number(((color >> 2) & 7) * 100 / 7);
-      output_.character(';');
-      output_.number((color & 3) * 100 / 3);
+      // One complete entry replaces many tiny ledger reservations. Formatting
+      // uses bounded local storage; append reserves before writing the payload.
+      std::array<char, PALETTE_ENTRY_CAPACITY> entry;
+      auto *end = entry.data();
+      const auto number = [&](std::uint32_t value) {
+        end = std::to_chars(end, entry.data() + entry.size(), value).ptr;
+      };
+
+      *end++ = '#';
+      number(color);
+      *end++ = ';';
+      *end++ = '2';
+      *end++ = ';';
+      number(((color >> 5) & 7) * 100 / 7);
+      *end++ = ';';
+      number(((color >> 2) & 7) * 100 / 7);
+      *end++ = ';';
+      number((color & 3) * 100 / 3);
+      output_.append({entry.data(), static_cast<std::size_t>(end - entry.data())});
     }
   }
 
   std::uint8_t sample(std::uint32_t x, std::uint32_t y) const noexcept {
     const auto local_x = static_cast<std::int64_t>(command_.clip.x) + x - geometry_.left - command_.destination.x;
     const auto local_y = static_cast<std::int64_t>(command_.clip.y) + y - geometry_.top - command_.destination.y;
-    const auto source_x = command_.source.x + local_x * command_.source.width / command_.destination.width;
-    const auto source_y = command_.source.y + local_y * command_.source.height / command_.destination.height;
-    const auto offset =
-      static_cast<std::size_t>(source_y) * command_.image.stride() + static_cast<std::size_t>(source_x) * 3;
-    const auto pixels = command_.image.pixels();
+    const auto source_x =
+      command_.source.x + (unscaled_ ? local_x : local_x * command_.source.width / command_.destination.width);
+    const auto source_y =
+      command_.source.y + (unscaled_ ? local_y : local_y * command_.source.height / command_.destination.height);
+    const auto offset = static_cast<std::size_t>(source_y) * stride_ + static_cast<std::size_t>(source_x) * 3;
 
-    return static_cast<std::uint8_t>((pixels[offset] & 0xe0) | ((pixels[offset + 1] & 0xe0) >> 3) |
-                                     (pixels[offset + 2] >> 6));
+    return static_cast<std::uint8_t>((pixels_[offset] & 0xe0) | ((pixels_[offset + 1] & 0xe0) >> 3) |
+                                     (pixels_[offset + 2] >> 6));
   }
 
   void build(std::uint32_t top) {
@@ -385,6 +408,10 @@ private:
   Nodes nodes_;
   Work &work_;
   Bytes &output_;
+  // Borrowed only for this synchronous pass; command_ retains the image lease.
+  std::span<const std::uint8_t> pixels_;
+  std::size_t stride_;
+  bool unscaled_;
   std::array<std::uint32_t, COLOR_COUNT> head_;
   std::array<std::uint32_t, COLOR_COUNT> tail_;
 };

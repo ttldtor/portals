@@ -140,9 +140,9 @@ bool sameGeometry(RasterPaintGeometry left, RasterPaintGeometry right) noexcept 
          left.provenance == right.provenance && left.resource_domain == right.resource_domain;
 }
 
-bool sameRaster(const RasterCommand &left, const RasterCommand &right) noexcept {
-  return left.image.id() == right.image.id() && left.source == right.source && left.destination == right.destination &&
-         left.clip == right.clip && left.cell_clip == right.cell_clip && sameGeometry(left.geometry, right.geometry);
+bool sameRasterLayout(const RasterCommand &left, const RasterCommand &right) noexcept {
+  return left.source == right.source && left.destination == right.destination && left.clip == right.clip &&
+         left.cell_clip == right.cell_clip && sameGeometry(left.geometry, right.geometry);
 }
 
 class TransactionWork {
@@ -258,7 +258,7 @@ SceneWriterError diffFailure(detail::SceneDiffError failure) noexcept {
 }
 
 void appendGraphics(TransactionBytes &out, TransactionWork &work, std::span<const std::uint8_t> rows,
-                    const detail::PreparedSceneOutputState *next) {
+                    const detail::PreparedSceneOutputState *next, bool repaint_rasters) {
   if (!next) {
     return;
   }
@@ -269,7 +269,7 @@ void appendGraphics(TransactionBytes &out, TransactionWork &work, std::span<cons
   for (std::size_t i = 0; i < new_rasters.size(); ++i) {
     work.spend(rows.size());
 
-    if (!touchesRows(rows, new_rasters[i])) {
+    if (!repaint_rasters && !touchesRows(rows, new_rasters[i])) {
       continue;
     }
 
@@ -327,14 +327,19 @@ std::expected<std::string, SceneWriterError> transaction(detail::SceneFrameWrite
       }
     }
 
-    bool same_rasters = old_rasters.size() == new_rasters.size();
+    bool same_layout = old_rasters.size() == new_rasters.size();
+    bool same_rasters = same_layout;
 
-    for (std::size_t i = 0; same_rasters && i < old_rasters.size(); ++i) {
+    for (std::size_t i = 0; same_layout && i < old_rasters.size(); ++i) {
       work.spend(1);
-      same_rasters = sameRaster(old_rasters[i], new_rasters[i]);
+      same_layout = sameRasterLayout(old_rasters[i], new_rasters[i]);
+      same_rasters = same_rasters && same_layout && old_rasters[i].image.id() == new_rasters[i].image.id();
     }
 
-    if (!same_rasters) {
+    const bool opaque_updates = !full && next && next->profile.opaque_raster_updates && same_layout;
+    const bool repaint_rasters = opaque_updates && !same_rasters;
+
+    if (!same_rasters && !opaque_updates) {
       for (const auto &raster : old_rasters) {
         work.spend(rows.size());
         markRasterRows(rows, raster);
@@ -356,7 +361,7 @@ std::expected<std::string, SceneWriterError> transaction(detail::SceneFrameWrite
 
     TransactionBytes measure(cap, work, *measured);
 
-    appendGraphics(measure, work, rows, next);
+    appendGraphics(measure, work, rows, next, repaint_rasters);
 
     if (measure.size() == 0) {
       return std::string("");
@@ -389,7 +394,7 @@ std::expected<std::string, SceneWriterError> transaction(detail::SceneFrameWrite
 
     TransactionBytes emitted(cap, work, *written, std::span<char>(output.data(), output.size()));
 
-    appendGraphics(emitted, work, rows, next);
+    appendGraphics(emitted, work, rows, next, repaint_rasters);
 
     if (emitted.size() != measure.size()) {
       return std::unexpected(error(SceneWriterErrorKind::PREPARATION_FAILED));

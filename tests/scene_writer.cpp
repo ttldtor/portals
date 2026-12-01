@@ -90,6 +90,7 @@ public:
       }
 
       if (byte >= ' ' && byte <= '~') {
+        ++cell_writes;
         const auto cursor = cells.snapshot().cursor;
 
         rectangle(cursor.x * 2, cursor.y * 3, 2, 3, 0);
@@ -104,6 +105,7 @@ public:
   }
 
   test_support::VtOracle cells;
+  std::size_t cell_writes{};
 
 private:
   void rectangle(int x, int y, int width, int height, int color) {
@@ -211,7 +213,7 @@ public:
   }
 
   RasterWriterProfile profile() const noexcept override {
-    return {7, 9, true, true, true};
+    return {7, 9, true, true, true, false, opaque_updates};
   }
 
   std::expected<RasterPayload, SceneWriterError> prepare(const RasterCommand &command, RasterPreparation &preparation,
@@ -249,6 +251,7 @@ public:
 
   int calls{};
   bool throws{};
+  bool opaque_updates{};
   std::stop_source *request_stop{};
   RasterContext *resources_at_destruction{};
   RasterPreparationDomain domain_at_destruction;
@@ -332,6 +335,71 @@ struct Fixture {
     return std::move(*result);
   }
 };
+
+void qualifiedOpaqueUpdates() {
+  for (const bool qualified : {false, true}) {
+    Fixture fixture;
+    Output output;
+
+    fixture.renderer->opaque_updates = qualified;
+
+    SceneFrameWriter writer(output, fixture.options());
+
+    check(writer.submit(fixture.output(0, 1, 'a', true), fixture.stamp).has_value(), "accept opaque update baseline");
+    static_cast<void>(writer.flush(TerminalDeadline::max()));
+    output.oracle.cell_writes = 0;
+
+    check(writer.submit(fixture.output(0, 2, 'a', true), fixture.stamp).has_value(), "accept stable-footprint content");
+
+    if (qualified) {
+      output.limit = 1;
+
+      for (int step = 0; step < 512; ++step) {
+        const auto result = writer.flush(TerminalDeadline::max());
+
+        check(output.oracle.at(4, 0) != 0 && output.oracle.at(10, 0) == 8,
+              "opaque update exposed an erased image or neighbor during partial output");
+
+        if (step == 0) {
+          auto newer = fixture.output(0, 9, 'a', true);
+          const auto busy = writer.submit(std::move(newer), fixture.stamp);
+
+          check(!busy && busy.error().kind == SceneWriterErrorKind::PENDING && newer.valid(),
+                "opaque update consumed a newer scene before its pending suffix completed");
+        }
+
+        if (result.status == TerminalStatus::PROGRESS) {
+          break;
+        }
+      }
+
+      check(output.oracle.cell_writes == 0, "qualified same-footprint update rewrote unchanged cell rows");
+    } else {
+      static_cast<void>(writer.flush(TerminalDeadline::max()));
+      check(output.oracle.cell_writes > 0, "unqualified provider lost conservative row cleanup");
+    }
+
+    check(output.oracle.at(4, 0) == 2, "opaque content update did not reach the writer");
+    output.limit = std::numeric_limits<std::size_t>::max();
+    output.oracle.cell_writes = 0;
+
+    check(writer.submit(fixture.output(0, 3, 'b', true), fixture.stamp).has_value(), "accept text and image update");
+    static_cast<void>(writer.flush(TerminalDeadline::max()));
+    check(output.oracle.cell_writes > 0 && output.oracle.at(4, 0) == 3 && output.oracle.at(10, 0) == 8 &&
+            output.oracle.cells.snapshot().cells[0].glyph == "b",
+          "changed text did not erase/repaint its row and neighboring graphics");
+
+    check(writer.submit(fixture.output(1, 4, 'b', true), fixture.stamp).has_value(), "accept moved opaque image");
+    static_cast<void>(writer.flush(TerminalDeadline::max()));
+    check(output.oracle.at(4, 0) == 0 && output.oracle.at(4, 3) == 4 && output.oracle.at(10, 0) == 8,
+          "qualified update left an old extent after movement");
+
+    check(writer.submit(fixture.output(-1, 0, 'b', false), fixture.stamp).has_value(), "accept removed opaque images");
+    static_cast<void>(writer.flush(TerminalDeadline::max()));
+    check(output.oracle.at(4, 3) == 0 && output.oracle.at(10, 0) == 0,
+          "qualified update left stale pixels after image removal");
+  }
+}
 
 void lateBaselineAndDamage() {
   Fixture fixture;
@@ -707,6 +775,7 @@ void additionalProviderCancellation() {
 } // namespace
 
 int main() {
+  qualifiedOpaqueUpdates();
   lateBaselineAndDamage();
   neighborAndLegacyCleanup();
   staleAndPreparationFailures();

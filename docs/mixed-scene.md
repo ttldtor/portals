@@ -103,6 +103,14 @@ byte transmission and does not acknowledge physical display.
 
 ## Opt into Application
 
+`RasterWriterProfile::opaque_raster_updates` defaults to false. A host may opt in
+only when each payload replaces every pixel of its final clip opaquely and leaves
+all pixels outside it unchanged, including transparent positioning/padding and
+palette side effects. With unchanged final fragment layout, a new image then
+needs no preliminary cell-row erase. Changed cells, moved or removed fragments,
+and viewport changes keep conservative cleanup and neighboring-image repaint.
+This qualification does not promise atomic presentation by the terminal.
+
 `ApplicationOptions::raster` selects mixed collection and `SceneFrameWriter`.
 Supply `ApplicationRasterOptions` with an owning renderer, qualified writer
 profile, positive geometry and the accepted `RasterContext` domain. Set
