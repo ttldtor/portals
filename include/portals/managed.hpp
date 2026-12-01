@@ -1984,6 +1984,17 @@ public:
    */
   std::expected<ApplicationStats, ManagedError> run(ApplicationTerminal &terminal, std::stop_token stop = {});
 
+  /** @param delegate Borrowed decorator for this scene's existing Application; it must forward the managed
+   * lifecycle/input/preparation hooks and capability queries. Both owners must survive this synchronous call.
+   * @param terminal Borrowed existing transport, required to outlive run.
+   * @param stop Optional cooperative cancellation.
+   * @return Runner statistics or complete managed, runner/restoration and cleanup error.
+   * Uses the same runtime/input/writer and owner, reentry and active-session guards as run(terminal, stop).
+   * A decorator must use this entry point to retain managed callback failures that stop the runtime.
+   */
+  std::expected<ApplicationStats, ManagedError> run(ApplicationScene &delegate, ApplicationTerminal &terminal,
+                                                    std::stop_token stop = {});
+
   /** @param terminal Ready-only transport borrowed until terminal step or destruction.
    * @param stop Cooperative cancellation sampled by each ready operation.
    * @return Success or complete managed start failure. UI-only and single-use.
