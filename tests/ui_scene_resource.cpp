@@ -7124,7 +7124,11 @@ TEST_CASE("loaded HEX settings remain sparse and preserve Chart mode vocabulary"
       return std::nullopt;
     });
   }));
-  REQUIRE(ui::mount(**scene, ui::resource("scene { Plot { mode=CANDLES } }", chartOptions)));
+  for (const auto mode : {"CANDLES", "BARS", "OHLC"}) {
+    const auto source = "scene { Plot { mode=" + std::string(mode) + " chartGlyphSet=BLOCKS } }";
+
+    REQUIRE(ui::mount(**scene, ui::resource(source, chartOptions)));
+  }
   REQUIRE((*scene)->close());
 }
 

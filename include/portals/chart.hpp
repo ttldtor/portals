@@ -4,9 +4,12 @@
 #include <array>
 #include <cmath>
 #include <functional>
+#include <initializer_list>
+#include <memory>
 #include <portals/canvas.hpp>
 #include <portals/layout.hpp>
 #include <portals/model.hpp>
+#include <string>
 #include <vector>
 
 namespace portals {
@@ -47,19 +50,50 @@ struct ChartRange {
 };
 /** @brief Retained chart rendering mode. */
 enum class ChartMode {
-  LINE,   ///< Join consecutive finite closes, leaving gaps disconnected.
-  CANDLES ///< Draw high-low wick and open-close body in each occupied column.
+  LINE,    ///< Join consecutive finite closes, leaving gaps disconnected.
+  CANDLES, ///< Draw high-low wick and open-close body in each occupied bucket.
+  BARS,    ///< Fill between zero and close; direction colors follow the sign of close.
+  OHLC     ///< Draw a high-low stem, left open tick and right close tick.
 };
 
 /** @brief Candle brushes; Unicode falls back to ASCII when the width policy requires wide symbols. */
 enum class ChartGlyphSet {
-  ASCII,      ///< Portable vertical bar and hash brushes.
-  BOX_DRAWING ///< Thin wick, filled block body and horizontal doji, each exactly one cell.
+  ASCII,       ///< Portable vertical bar and hash brushes.
+  BOX_DRAWING, ///< Thin wick, filled block body and horizontal doji, each exactly one cell.
+  BLOCKS       ///< Heavy stem and ticks with a shaded body; ASCII under ambiguous-wide policy.
+};
+
+/** @brief Explicit precision; CELL preserves existing rendering. */
+enum class ChartResolution {
+  CELL,   ///< Whole-cell primitives for every brush profile.
+  SUBCELL ///< Half-row candles/bars and 2x4 Braille lines with built-in narrow Unicode profiles.
+};
+
+/** @brief Additional ready-value projection from the same immutable model rows.
+ * Projectors run only during preparation and must not retain row borrows or compute unbounded history.
+ * @tparam T Immutable domain row shared with the main plot.
+ */
+template <class T> struct ChartTrace {
+  std::function<std::optional<double>(const T &)> value; ///< Owning projector; nullopt breaks its line.
+  CellStyle style{}; ///< Explicit line color and emphasis; unset background inherits the plot.
+};
+
+/** @brief Optional complete one-cell brush profile, copied into prepared presentation storage.
+ * Every string must contain exactly one grapheme occupying one terminal cell under width_policy.
+ * Do not mutate through another alias concurrently with preparation. Later external changes do
+ * not alter an already prepared frame; paint never reads this profile.
+ */
+struct ChartBrushes {
+  std::string line{"*"}; ///< Isolated points and connected close segments.
+  std::string wick{"|"}; ///< Candle wick and OHLC high-low stem.
+  std::string body{"#"}; ///< Candle bodies and zero-based bars.
+  std::string doji{"#"}; ///< Candle body whose open and close occupy the same screen row.
+  std::string tick{"-"}; ///< Left open and right close OHLC ticks.
 };
 
 /** @brief Owning chart settings, validated during preparation. */
 struct ChartOptions {
-  ChartMode mode{ChartMode::LINE}; ///< Render closes or OHLC candles.
+  ChartMode mode{ChartMode::LINE}; ///< Render closes, candles, zero-based bars or OHLC ticks.
 
   std::optional<ChartRange> y_range; ///< Explicit finite scale, or automatic visible-only scale.
   CellStyle background;              ///< Clear the complete local viewport with this style.
@@ -68,7 +102,13 @@ struct ChartOptions {
   CellStyle falling{RgbColor{230, 90, 90}, {}, false, false, false}; ///< Close < open candle style.
   WidthPolicy width_policy;                      ///< Captured text policy; frame renderer must use the same policy.
   ChartGlyphSet glyph_set{ChartGlyphSet::ASCII}; ///< Candle appearance; ASCII preserves the portable default.
-  std::int32_t candle_gap{};                     ///< Nonnegative empty columns between candles; ignored in LINE mode.
+  std::int32_t candle_gap{}; ///< Nonnegative empty columns between non-line buckets; ignored in LINE mode.
+  std::int32_t column_width{
+    1}; ///< Positive bucket width; OHLC uses at least three cells; LINE uses it as point spacing.
+  std::shared_ptr<const ChartBrushes>
+    brushes{}; ///< Optional custom profile; null uses glyph_set, no profile allocation.
+  ChartResolution resolution{ChartResolution::CELL}; ///< Fine rendering falls back for ASCII/custom/wide profiles.
+  std::size_t max_prepared_cells{262144}; ///< Positive cap on viewport cells times primary-plus-trace layers.
 };
 
 /// @cond INTERNAL
@@ -78,13 +118,55 @@ struct ChartGlyphs {
   GraphemeText wick;
   GraphemeText body;
   GraphemeText doji;
+  GraphemeText tick;
 };
 
-std::expected<ChartGlyphs, TreeError> chartGlyphs(WidthPolicy policy, ChartGlyphSet symbols = ChartGlyphSet::ASCII);
+struct ChartTraceValues {
+  CellStyle style;
+  std::vector<std::optional<double>> values = std::vector<std::optional<double>>(0);
+};
+
+struct ChartPlotCell {
+  CellPoint position;
+  std::size_t glyph;
+  CellStyle style;
+};
+
+struct ChartPlot {
+  std::vector<GraphemeText> glyphs = std::vector<GraphemeText>(std::initializer_list<GraphemeText>{});
+  std::vector<ChartPlotCell> cells = std::vector<ChartPlotCell>(0);
+
+  ChartPlot() = default;
+
+  // MSVC Debug vector move construction allocates a proxy despite being noexcept.
+  // Construct fallible empty storage first, then transfer ownership without allocation.
+  ChartPlot(ChartPlot &&other) : ChartPlot() {
+    glyphs.swap(other.glyphs);
+    cells.swap(other.cells);
+  }
+
+  ChartPlot(const ChartPlot &) = default;
+  ChartPlot &operator=(const ChartPlot &) = default;
+  ChartPlot &operator=(ChartPlot &&) = default;
+};
+
+std::expected<ChartPlot, TreeError> prepareChartPlot(CellSize viewport, const ChartOptions &options,
+                                                     std::span<const std::optional<Ohlc>> samples,
+                                                     const ChartGlyphs &glyphs,
+                                                     std::span<const ChartTraceValues> traces,
+                                                     std::span<const CellStyle> primaryStyles = {});
+std::expected<void, TreeError> paintChartPlot(PaintContext &context, CellSize viewport, CellStyle background,
+                                              const ChartPlot &plot);
+
+std::expected<ChartGlyphs, TreeError> chartGlyphs(WidthPolicy policy, ChartGlyphSet symbols = ChartGlyphSet::ASCII,
+                                                  const ChartBrushes *brushes = nullptr);
+std::int64_t chartColumnWidth(const ChartOptions &options) noexcept;
+std::int64_t chartStride(const ChartOptions &options) noexcept;
 bool validOhlc(const Ohlc &value) noexcept;
 bool validChartOptions(ChartOptions options) noexcept;
 std::expected<void, TreeError> paintChart(PaintContext &context, CellSize viewport, ChartOptions options,
-                                          std::span<const std::optional<Ohlc>> samples, const ChartGlyphs &glyphs);
+                                          std::span<const std::optional<Ohlc>> samples, const ChartGlyphs &glyphs,
+                                          std::span<const CellStyle> primaryStyles = {});
 } // namespace detail
 
 /// @endcond
@@ -121,10 +203,20 @@ public:
    * @param accessor Owning callable returning an OHLC value, or nullopt to break the line.
    * @param options Owning mode, scale and paint settings; invalid values fail preparation.
    * @param policy Owning viewport constraints; explicit policies retain their modes and bounds.
+   * @param traces Additional owning projectors from the same rows; evaluated only during preparation.
+   * @param color Optional primary-style projection, evaluated only during preparation.
    */
   Chart(ModelConsumer<T> consumer, std::function<std::optional<Ohlc>(const T &)> accessor, ChartOptions options = {},
-        SizePolicy policy = DEFAULT_VIEWPORT_POLICY)
+        SizePolicy policy = DEFAULT_VIEWPORT_POLICY, std::vector<ChartTrace<T>> traces = std::vector<ChartTrace<T>>(0),
+        std::function<CellStyle(const T &)> color = {})
       : SizedWidget(policy), consumer_(std::move(consumer)), accessor_(std::move(accessor)), options_(options) {
+    if (!traces.empty() || color) {
+      auto projections = std::make_unique<Projections>();
+
+      projections->traces.swap(traces);
+      projections->color = std::move(color);
+      projections_ = std::move(projections);
+    }
   }
 
   /** @brief Cancel outstanding work on UI without waiting. */
@@ -191,6 +283,10 @@ public:
       }
     }
 
+    if (prepared_->plot) {
+      return detail::paintChartPlot(context, arranged_, options.background, *prepared_->plot);
+    }
+
     return detail::paintChart(context, arranged_, options, prepared_->samples, prepared_->glyphs);
   }
 
@@ -208,6 +304,15 @@ private:
   friend std::expected<std::optional<ModelRequest<U>>, TreeError>
   prepareChart(WidgetTree &, Node<Chart<U>>, const ModelFrame<U> &, CellSize, std::uint64_t);
 
+  struct Projections {
+    std::vector<ChartTrace<T>> traces = std::vector<ChartTrace<T>>(0);
+    std::function<CellStyle(const T &)> color;
+  };
+
+  std::span<const ChartTrace<T>> traceProjections() const noexcept {
+    return projections_ ? std::span<const ChartTrace<T>>(projections_->traces) : std::span<const ChartTrace<T>>{};
+  }
+
   struct Prepared {
     Prepared(const ModelFrame<T> &pin, ModelRange<T> rows, CellSize size, RowRange visible, detail::ChartGlyphs symbols)
         : frame(pin), range(std::move(rows)), viewport(size), interval(visible), glyphs(std::move(symbols)) {
@@ -221,7 +326,55 @@ private:
     detail::ChartGlyphs glyphs;
     // The count constructor may throw; MSVC Debug's noexcept default constructor can allocate a proxy.
     std::vector<std::optional<Ohlc>> samples = std::vector<std::optional<Ohlc>>(0);
+    std::unique_ptr<detail::ChartPlot> plot;
   };
+
+  std::expected<void, TreeError> stagePlot(Prepared &next) {
+    if (options_.resolution == ChartResolution::CELL && !projections_) {
+      return {};
+    }
+
+    std::vector<detail::ChartTraceValues> projected(0);
+    std::vector<CellStyle> colors(0);
+
+    projected.reserve(traceProjections().size());
+
+    for (const auto &trace : traceProjections()) {
+      // Reserved in-place entries avoid allocating MSVC Debug vector moves.
+      auto &values = projected.emplace_back();
+
+      values.style = trace.style;
+      values.values.reserve(next.range.rows().size());
+
+      for (const auto &row : next.range.rows()) {
+        auto value = trace.value(row.value);
+
+        if (value && !std::isfinite(*value)) {
+          value.reset();
+        }
+
+        values.values.push_back(value);
+      }
+    }
+
+    if (projections_ && projections_->color) {
+      colors.reserve(next.range.rows().size());
+
+      for (const auto &row : next.range.rows()) {
+        colors.push_back(projections_->color(row.value));
+      }
+    }
+
+    auto plot = detail::prepareChartPlot(next.viewport, options_, next.samples, next.glyphs, projected, colors);
+
+    if (!plot) {
+      return std::unexpected(plot.error());
+    }
+
+    next.plot = std::make_unique<detail::ChartPlot>(std::move(*plot));
+
+    return {};
+  }
 
   std::expected<std::optional<ModelRequest<T>>, TreeError> prepare(const ModelFrame<T> &frame, CellSize viewport,
                                                                    std::uint64_t first) {
@@ -252,9 +405,25 @@ private:
       return std::unexpected(TreeError::INVALID_ARGUMENT);
     }
 
+    for (const auto &trace : traceProjections()) {
+      if (!trace.value) {
+        return std::unexpected(TreeError::INVALID_ARGUMENT);
+      }
+    }
+
+    if ((options_.resolution == ChartResolution::SUBCELL || projections_) && viewport.width > 0 &&
+        viewport.height > 0) {
+      const auto maximumLayers = options_.max_prepared_cells / static_cast<std::size_t>(viewport.width) /
+                                 static_cast<std::size_t>(viewport.height);
+
+      if (traceProjections().size() >= maximumLayers) {
+        return std::unexpected(TreeError::INVALID_ARGUMENT);
+      }
+    }
+
     first = std::min(first, frame.rowCount());
 
-    const auto stride = options_.mode == ChartMode::CANDLES ? std::int64_t{options_.candle_gap} + 1 : 1;
+    const auto stride = detail::chartStride(options_);
     const auto columns = (std::int64_t{viewport.width} + stride - 1) / stride;
     const RowRange interval{
       first,
@@ -283,7 +452,7 @@ private:
         }
       }
 
-      auto glyphs = detail::chartGlyphs(options_.width_policy, options_.glyph_set);
+      auto glyphs = detail::chartGlyphs(options_.width_policy, options_.glyph_set, options_.brushes.get());
 
       if (!glyphs) {
         return std::unexpected(glyphs.error());
@@ -301,6 +470,12 @@ private:
         }
 
         next->samples.push_back(sample);
+      }
+
+      auto plotted = stagePlot(*next);
+
+      if (!plotted) {
+        return std::unexpected(plotted.error());
       }
 
       std::optional<ModelRequest<T>> dispatch;
@@ -339,6 +514,7 @@ private:
   ModelConsumer<T> consumer_;
   std::function<std::optional<Ohlc>(const T &)> accessor_;
   ChartOptions options_;
+  std::unique_ptr<Projections> projections_;
   ModelRequest<T> request_;
   std::unique_ptr<Prepared> prepared_;
   CellSize arranged_;

@@ -1870,13 +1870,17 @@ public:
    * @param prepared Optional view override after preparation; empty uses model-owned preparation.
    * Pending work without either callback is rejected with INVALID_ARGUMENT.
    * @param policy Owning viewport constraints; explicit policies remain authoritative.
+   * @param traces Optional owning additional ready-value projectors from this model.
+   * @param color Optional primary-style projector, invoked only during preparation.
    * @return Observing node or typed mount/bind error; chart adds no input binding.
    */
   template <class T>
   std::expected<Node<Chart<T>>, ManagedError>
   chart(Node<Widget> parent, ManagedModel<T> model, std::type_identity_t<ManagedChartAccessor<T>> accessor,
         ChartOptions options = {}, ManagedChartOrigin first = {},
-        std::type_identity_t<ManagedViewHandler<T>> prepared = {}, SizePolicy policy = DEFAULT_VIEWPORT_POLICY);
+        std::type_identity_t<ManagedViewHandler<T>> prepared = {}, SizePolicy policy = DEFAULT_VIEWPORT_POLICY,
+        std::vector<ChartTrace<T>> traces = std::vector<ChartTrace<T>>(0),
+        std::function<CellStyle(const T &)> color = {});
 
   /// @return True while a managed virtual view requires layout-driven preparation.
   /** @param parent Checked receiving parent in this scene.
