@@ -36,30 +36,7 @@ bool validDomain(TextMappingDomain domain) noexcept {
   return domain.first <= domain.last && (!domain.exactExtent || domain.last <= *domain.exactExtent);
 }
 
-void mapOffset(ModelPosition &position, TextSplice change, bool &nearest) noexcept {
-  if (position.offset < change.offset) {
-    return;
-  }
-
-  const auto end = change.offset + change.erased;
-
-  if (position.offset > end) {
-    position.offset = position.offset - change.erased + change.inserted;
-
-    return;
-  }
-
-  if (change.erased != 0 && position.offset == end) {
-    position.offset = change.offset + change.inserted;
-
-    return;
-  }
-
-  nearest = nearest || (position.offset > change.offset && position.offset < end);
-  position.offset = change.offset + (position.affinity == PositionAffinity::FORWARD ? change.inserted : 0);
-}
-
-template <class T> void appendBounded(std::vector<T> &values, T value, std::size_t capacity) noexcept {
+template <class Container, class T> void appendBounded(Container &values, T value, std::size_t capacity) noexcept {
   if (values.size() == capacity) {
     values.erase(values.begin());
   }
@@ -76,7 +53,7 @@ bool TextMappingCore::valid(ModelResource resource, TextMappingDomain domain, Te
 }
 
 std::expected<std::size_t, SourceError> TextMappingCore::storageBytes(TextAnchorOptions options) noexcept {
-  constexpr auto perChange = sizeof(ChangeNode) + sizeof(RevisionState) + sizeof(TextSplice);
+  constexpr auto perChange = sizeof(ChangeNode) + sizeof(RevisionState) + sizeof(std::uint64_t);
   constexpr auto overhead = sizeof(TextMappingCore) + sizeof(RevisionState) + MAPPING_ALLOCATION_ALLOWANCE;
 
   if (!options.maxChanges || options.maxChanges > (std::numeric_limits<std::size_t>::max() - overhead) / perChange) {
@@ -87,8 +64,9 @@ std::expected<std::size_t, SourceError> TextMappingCore::storageBytes(TextAnchor
 }
 
 TextMappingCore::TextMappingCore(ModelResource resource, TextMappingDomain domain, TextAnchorOptions options,
-                                 std::uint64_t revision, std::uint64_t contentState)
-    : resource_(resource), options_(options), nodes_(0), revisions_(0), forward_(0), largestState_(contentState) {
+                                 std::uint64_t revision, std::uint64_t contentState, std::pmr::memory_resource *storage)
+    : resource_(resource), options_(options), nodes_(0, storage), revisions_(0, storage), forward_(0, storage),
+      largestState_(contentState) {
   // Count construction stays inside the caller's fallible allocation boundary on MSVC Debug.
   nodes_.reserve(options.maxChanges);
   revisions_.reserve(options.maxChanges + 1);
@@ -106,13 +84,44 @@ void TextMappingCore::publish(std::uint64_t state, TextMappingDomain domain) noe
   appendBounded(revisions_, RevisionState{revision() + 1, state, domain}, options_.maxChanges + 1);
 }
 
-std::expected<void, SourceError> TextMappingCore::edit(TextSplice change, std::uint64_t contentState) noexcept {
-  const auto current = domain();
+TextMappingCore::TextMappingCore(const TextMappingCore &other, std::pmr::memory_resource *storage)
+    : TextMappingCore(other.resource_, other.domain(), other.options_, other.revision(), other.largestState_, storage) {
+  nodes_ = other.nodes_;
+  revisions_ = other.revisions_;
+}
 
-  if (change.offset < current.first || change.offset > current.last || change.erased > current.last - change.offset ||
-      change.inserted > MAX_OFFSET - (current.last - change.erased) ||
-      (current.exactExtent && change.inserted > MAX_OFFSET - (*current.exactExtent - change.erased)) ||
-      contentState <= largestState_) {
+std::expected<void, SourceError> TextMappingCore::edit(TextSplice change, std::uint64_t contentState) noexcept {
+  return edit(std::span<const TextSplice>(&change, 1), contentState);
+}
+
+std::expected<void, SourceError> TextMappingCore::edit(std::span<const TextSplice> changes,
+                                                       std::uint64_t contentState) noexcept {
+  const auto current = domain();
+  std::uint64_t erased{};
+  std::uint64_t inserted{};
+  std::uint64_t end = current.first;
+
+  if (changes.empty() || contentState <= largestState_) {
+    return std::unexpected(SourceError::INVALID_ARGUMENT);
+  }
+
+  if (changes.size() > options_.maxChanges) {
+    return std::unexpected(SourceError::WOULD_BLOCK);
+  }
+
+  for (const auto change : changes) {
+    if (change.offset < end || change.offset > current.last || change.erased > current.last - change.offset ||
+        change.erased > MAX_OFFSET - erased || change.inserted > MAX_OFFSET - inserted) {
+      return std::unexpected(SourceError::INVALID_ARGUMENT);
+    }
+
+    end = change.offset + change.erased;
+    erased += change.erased;
+    inserted += change.inserted;
+  }
+
+  if (inserted > MAX_OFFSET - (current.last - erased) ||
+      (current.exactExtent && inserted > MAX_OFFSET - (*current.exactExtent - erased))) {
     return std::unexpected(SourceError::INVALID_ARGUMENT);
   }
 
@@ -122,17 +131,194 @@ std::expected<void, SourceError> TextMappingCore::edit(TextSplice change, std::u
 
   auto next = current;
 
-  next.last = current.last - change.erased + change.inserted;
+  next.last = current.last - erased + inserted;
 
   if (next.exactExtent) {
-    next.exactExtent = *next.exactExtent - change.erased + change.inserted;
+    next.exactExtent = *next.exactExtent - erased + inserted;
   }
 
-  appendBounded(nodes_, ChangeNode{contentState, revisions_.back().state, change}, options_.maxChanges);
+  // A grouped edge is evicted whole; a retained half-batch cannot prove a map.
+  while (nodes_.size() + changes.size() > options_.maxChanges) {
+    const auto oldest = nodes_.front().state;
+    const auto last = std::find_if(nodes_.begin(), nodes_.end(), [oldest](const ChangeNode &node) {
+      return node.state != oldest;
+    });
+
+    nodes_.erase(nodes_.begin(), last);
+  }
+
+  const auto parent = revisions_.back().state;
+
+  for (const auto change : changes) {
+    nodes_.push_back({contentState, parent, change});
+  }
+
   largestState_ = contentState;
   publish(contentState, next);
 
   return {};
+}
+
+bool TextMappingCore::mapBatch(ModelPosition &position, std::uint64_t state, bool inverse,
+                               bool &nearest) const noexcept {
+  std::uint64_t base{};
+  std::uint64_t target{};
+  const auto original = position.offset;
+
+  for (const auto &edge : nodes_) {
+    if (edge.state != state) {
+      continue;
+    }
+
+    const auto &change = edge.change;
+    const auto unchanged = change.offset - base;
+
+    if (unchanged > MAX_OFFSET - target || change.inserted > MAX_OFFSET - target - unchanged) {
+      return false;
+    }
+
+    const auto mappedStart = target + unchanged;
+    const auto first = inverse ? mappedStart : change.offset;
+    const auto removed = inverse ? change.inserted : change.erased;
+    const auto added = inverse ? change.erased : change.inserted;
+    const auto destination = inverse ? change.offset : mappedStart;
+
+    if (original < first) {
+      position.offset = inverse ? base + (original - target) : target + (original - base);
+
+      return true;
+    }
+
+    if (original < first + removed || (original == first && !removed)) {
+      if (inverse && !removed && position.affinity == PositionAffinity::FORWARD) {
+        // Adjacent deletions become several insertions at one restored gap.
+        // Forward affinity follows all of them, including the final collocated edge.
+        base = change.offset + change.erased;
+        target = mappedStart + change.inserted;
+
+        continue;
+      }
+
+      nearest = nearest || (original > first && original < first + removed);
+      position.offset = destination + (position.affinity == PositionAffinity::FORWARD ? added : 0);
+
+      return true;
+    }
+
+    // At a shared adjacent edge, the next splice applies its declared affinity.
+    if (original == first && removed) {
+      position.offset = destination + (position.affinity == PositionAffinity::FORWARD ? added : 0);
+
+      return true;
+    }
+
+    base = change.offset + change.erased;
+    target = mappedStart + change.inserted;
+  }
+
+  if (inverse) {
+    if (original < target || original - target > MAX_OFFSET - base) {
+      return false;
+    }
+
+    position.offset = base + (original - target);
+  } else {
+    if (original < base || original - base > MAX_OFFSET - target) {
+      return false;
+    }
+
+    position.offset = target + (original - base);
+  }
+
+  return true;
+}
+
+std::expected<void, SourceError> TextMappingCore::extendDomain(std::uint64_t last,
+                                                               std::optional<std::uint64_t> extent) noexcept {
+  auto next = domain();
+
+  next.last = std::max(next.last, last);
+
+  if (extent) {
+    if (next.exactExtent && next.exactExtent != extent) {
+      return std::unexpected(SourceError::INVALID_ARGUMENT);
+    }
+
+    next.exactExtent = extent;
+  }
+
+  if (!validDomain(next)) {
+    return std::unexpected(SourceError::INVALID_ARGUMENT);
+  }
+
+  revisions_.back().domain = next;
+
+  return {};
+}
+
+std::expected<void, SourceError>
+TextMappingCore::canQualifyContentDomain(std::uint64_t content, std::uint64_t last,
+                                         std::optional<std::uint64_t> extent) const noexcept {
+  if (!content || content > largestState_) {
+    return std::unexpected(SourceError::INVALID_ARGUMENT);
+  }
+
+  for (const auto &known : revisions_) {
+    if (known.state != content) {
+      continue;
+    }
+
+    auto domain = known.domain;
+
+    domain.last = std::max(domain.last, last);
+
+    if (extent) {
+      if (domain.exactExtent && domain.exactExtent != extent) {
+        return std::unexpected(SourceError::INVALID_ARGUMENT);
+      }
+
+      domain.exactExtent = extent;
+    }
+
+    if (!validDomain(domain)) {
+      return std::unexpected(SourceError::INVALID_ARGUMENT);
+    }
+  }
+
+  return {};
+}
+
+std::expected<void, SourceError> TextMappingCore::qualifyContentDomain(std::uint64_t content, std::uint64_t last,
+                                                                       std::optional<std::uint64_t> extent) noexcept {
+  auto checked = canQualifyContentDomain(content, last, extent);
+
+  if (!checked) {
+    return checked;
+  }
+
+  // Merge knowledge into retained receipts only. Expired revisions stay expired;
+  // observing bytes never allocates a new revision or recreates an evicted edge.
+  for (auto &known : revisions_) {
+    if (known.state == content) {
+      known.domain.last = std::max(known.domain.last, last);
+
+      if (extent) {
+        known.domain.exactExtent = extent;
+      }
+    }
+  }
+
+  return {};
+}
+
+std::optional<TextMappingDomain> TextMappingCore::contentDomain(std::uint64_t content) const noexcept {
+  for (auto entry = revisions_.rbegin(); entry != revisions_.rend(); ++entry) {
+    if (entry->state == content) {
+      return entry->domain;
+    }
+  }
+
+  return std::nullopt;
 }
 
 std::expected<void, SourceError> TextMappingCore::traverse(std::uint64_t contentState,
@@ -146,7 +332,8 @@ std::expected<void, SourceError> TextMappingCore::traverse(std::uint64_t content
   }
 
   for (const auto &known : revisions_) {
-    if (known.state == contentState && known.domain != target) {
+    if (known.state == contentState && known.domain.exactExtent && target.exactExtent &&
+        known.domain.exactExtent != target.exactExtent) {
       return std::unexpected(SourceError::INVALID_ARGUMENT);
     }
   }
@@ -215,16 +402,21 @@ std::expected<TextMappedPosition, SourceError> TextMappingCore::map(const ModelB
     }
 
     if (from > to) {
-      mapOffset(position, {edge->change.offset, edge->change.inserted, edge->change.erased}, nearest);
+      if (!mapBatch(position, from, true, nearest)) {
+        return reply;
+      }
+
       from = edge->parent;
     } else {
-      forward_.push_back(edge->change);
+      forward_.push_back(to);
       to = edge->parent;
     }
   }
 
   for (auto change = forward_.rbegin(); change != forward_.rend(); ++change) {
-    mapOffset(position, *change, nearest);
+    if (!mapBatch(position, *change, false, nearest)) {
+      return reply;
+    }
   }
 
   position.revision = revision();

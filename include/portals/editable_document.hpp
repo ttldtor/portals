@@ -5,6 +5,7 @@
 #include <portals/document_source.hpp>
 #include <portals/model_position.hpp>
 #include <portals/text.hpp>
+#include <portals/text_document.hpp>
 
 #include <cstddef>
 #include <cstdint>
@@ -13,6 +14,7 @@
 #include <optional>
 #include <span>
 #include <stop_token>
+#include <string_view>
 
 namespace portals {
 /** @brief Exact local document version; independent of the backing provider revision. */
@@ -37,13 +39,14 @@ struct EditableDocumentSelection {
 
 /** @brief Owning scalar observation; retains neither the model nor its source pages. */
 struct EditableDocumentObservation {
-  EditableDocumentVersion version;            ///< Authoritative local identity, lineage and revision.
-  std::uint64_t contentState{};               ///< Nonzero logical content token; independent of publication order.
-  std::optional<std::uint64_t> byteExtent;    ///< Exact local extent, or unknown without scanning.
-  EditableDocumentSelection selection;        ///< Selection belonging to this local version.
-  bool canUndo{};                             ///< A retained history transition is available.
-  bool canRedo{};                             ///< A retained forward history transition is available.
-  bool dirty{};                               ///< Local content differs from its acknowledged baseline/savepoint.
+  EditableDocumentVersion version; ///< Authoritative local identity, lineage and revision.
+  std::uint64_t contentState{};    ///< Nonzero logical content token; independent of publication order.
+  std::optional<std::uint64_t>
+    byteExtent;                        ///< Exact representable local extent; absent while unknown or unrepresentable.
+  EditableDocumentSelection selection; ///< Selection belonging to this local version.
+  bool canUndo{};                      ///< A retained history transition is available.
+  bool canRedo{};                      ///< A retained forward history transition is available.
+  bool dirty{};                        ///< Local content differs from its acknowledged baseline/savepoint.
   std::optional<DocumentError> sourceFailure; ///< Observed backing failure; local metadata remains authoritative.
 };
 
@@ -100,11 +103,89 @@ private:
   std::unique_ptr<State> state_;
 };
 
+/** @brief One replacement in the same captured base revision as every other range. */
+struct EditableTextReplacement {
+  std::uint64_t first{}; ///< Inclusive UTF-8 byte edge; must be a complete grapheme boundary.
+  std::uint64_t last{};  ///< Exclusive UTF-8 byte edge, at or after first.
+  std::string_view text; ///< Borrowed input, copied into credited immutable storage by beginEdit().
+};
+
+/** @brief Refused local operation, with original source and Unicode diagnostics. */
+struct EditableDocumentError {
+  TextDocumentError code{TextDocumentError::INVALID_ARGUMENT}; ///< Domain cause when source is absent.
+  std::optional<DocumentError> source;   ///< Authoritative source/admission cause, including UNSUPPORTED and CANCELLED.
+  std::optional<TextErrorKind> textKind; ///< Detailed Unicode cause, when available.
+  std::uint64_t byteOffset{};            ///< Rejected edge or offending scalar in its relevant input.
+};
+
+/** @brief Whether an owned transaction has completed all fallible preparation. */
+enum class EditableDocumentPreparationState {
+  EMPTY,   ///< Default, moved-from or successfully committed owner.
+  PENDING, ///< More bounded worker work is required; no publication is possible yet.
+  READY    ///< Root, final joins, selection, history, maps and metadata are staged.
+};
+
+/** @brief One bounded preparation step; counts do not claim whole-document validation. */
+struct EditableDocumentPreparationProgress {
+  EditableDocumentPreparationState state{EditableDocumentPreparationState::PENDING}; ///< Current operation phase.
+  std::uint64_t examinedBytes{}; ///< Monotonic amount examined for this operation.
+  std::size_t bytesRead{};       ///< Source bytes read by this call, at most maxStepBytes.
+  std::size_t bytesProcessed{};  ///< Bytes processed by this call, independently bounded by maxStepBytes.
+};
+
+/** @brief Owning staged replacement or history traversal.
+ * Destruction abandons only this work. Input spans and strings are copied by beginEdit().
+ * Retained roots, storage and cancelled live work share the model's SourceBudget.
+ * The caller serializes this owner. Moves and destruction perform no provider I/O.
+ */
+class PreparedDocumentEdit {
+public:
+  PreparedDocumentEdit() noexcept; ///< Empty nonallocating owner.
+  ~PreparedDocumentEdit();         ///< Release staging storage before returning its credit.
+  /** @param other Owner to transfer without allocating. */
+  PreparedDocumentEdit(PreparedDocumentEdit &&other) noexcept;
+  /** @param other Owner replacing this staging. @return This owner; self-assignment is supported. */
+  PreparedDocumentEdit &operator=(PreparedDocumentEdit &&other) noexcept;
+  PreparedDocumentEdit(const PreparedDocumentEdit &) = delete;
+  PreparedDocumentEdit &operator=(const PreparedDocumentEdit &) = delete;
+
+  /** @return Current phase without I/O, allocation or a model lock. */
+  EditableDocumentPreparationState state() const noexcept;
+  /** @return Exact resource/lineage/revision captured at admission, or an empty version. */
+  EditableDocumentVersion baseVersion() const noexcept;
+
+private:
+  friend class EditableDocument;
+  struct State;
+  explicit PreparedDocumentEdit(std::unique_ptr<State> state) noexcept;
+  std::unique_ptr<State> state_;
+};
+
+/** @brief Scalar accepted result, safe to retain before fallible completion delivery. */
+struct EditableDocumentReceipt {
+  EditableDocumentVersion version;     ///< Authoritative local version after acceptance.
+  std::uint64_t contentState{};        ///< Logical content token; Undo/Redo restore earlier tokens.
+  EditableDocumentSelection selection; ///< Published final selection.
+  bool changed{};                      ///< Bytes changed; false for a proven equal-byte selection-only operation.
+};
+
 /** @brief Bounded worker windows and per-session position-proof retention, never document size. */
 struct EditableDocumentOptions {
   std::size_t maxReadBytes{64 * 1024}; ///< Positive maximum destination passed to one baseline read.
   /** @brief Positive scalar intent-cache capacity; additional sessions replace least-recently-used progress. */
   std::size_t maxPositionProofs{2};
+  /** @brief Journal retention/grouping; content-state tracking is always enabled for this model.
+   * The legacy trackContentStates flag is forced true. maxOperations counts whole Undo/Redo groups.
+   * maxBytes bounds logical payload cost: entry and token-pair objects, piece-vector capacity,
+   * and unique inserted-byte vector capacities in each before and after snapshot. Shared buffers
+   * can occur in several snapshots/groups in this conservative cost; untouched baseline bytes
+   * are absent. Finite history instead counts its owning string capacities.
+   * Arena/control-block bookkeeping, unused arena allowance, journal containers and mapping/work
+   * storage are excluded from this logical count. All actual implementation allocations remain
+   * charged exactly once to SourceBudget. Neither bound is a whole-process RSS limit.
+   */
+  TextHistoryOptions history;
+  TextAnchorOptions anchors; ///< Positive retained mapping-edge capacity, independent of document size.
 };
 
 /** @brief Local editable-document owner and internally serialized read-only byte bridge.
@@ -147,6 +228,93 @@ public:
    * never accepts a new baseline, rolls back a local publication or silently resets history.
    */
   std::expected<EditableDocumentObservation, DocumentError> observe(std::stop_token stop = {});
+
+  /** @param version Exact resource, lineage and revision; stale writes never follow navigation snaps.
+   * @param replacements Disjoint ranges in base coordinates, accepted in any order.
+   * Adjacent ranges stay distinct. Overlaps and duplicate insertion anchors reject the whole operation.
+   * @param selection Requested grapheme-boundary selection in the final text.
+   * @param kind Existing journal grouping category for the whole transaction.
+   * @param options Per-advance read, processing and cluster admission bounds.
+   * @param stop Cancellation before admission and callbacks; cancellation does not publish.
+   * @return Credited owning preparation or typed refusal. Input is copied before success.
+   * Bounded advanceEdit calls validate UTF-8, source edges and final joins.
+   * Finite ranges do not require EOF discovery. Without qualified nearby Unicode context,
+   * bounded prefix replay may be necessary to prove a boundary.
+   * EOF-relative append needs an independently proven end; no offset sentinel means append.
+   * Worker-only. Failed preparation cannot evict current history or reset save metadata.
+   */
+  std::expected<PreparedDocumentEdit, EditableDocumentError>
+  beginEdit(EditableDocumentVersion version, std::span<const EditableTextReplacement> replacements,
+            EditableDocumentSelection selection, TextHistoryKind kind = TextHistoryKind::PROGRAMMATIC,
+            EditableTextProofOptions options = {}, std::stop_token stop = {});
+
+  /** @param version Exact current resource, lineage and revision.
+   * @param options Per-advance source and proof bounds.
+   * @param stop Cooperative cancellation before acceptance.
+   * @return Owned Undo staging or EMPTY/typed refusal; current history is unchanged.
+   * Worker-only. Uses the same private journal and publication path as beginEdit.
+   */
+  std::expected<PreparedDocumentEdit, EditableDocumentError>
+  beginUndo(EditableDocumentVersion version, EditableTextProofOptions options = {}, std::stop_token stop = {});
+
+  /** @param version Exact current resource, lineage and revision.
+   * @param options Per-advance source and proof bounds.
+   * @param stop Cooperative cancellation before acceptance.
+   * @return Owned Redo staging or EMPTY/typed refusal; branching stays staged until acceptance.
+   * Worker-only. Uses the same private journal and publication path as beginEdit.
+   */
+  std::expected<PreparedDocumentEdit, EditableDocumentError>
+  beginRedo(EditableDocumentVersion version, EditableTextProofOptions options = {}, std::stop_token stop = {});
+
+  /** @param prepared Owned operation from this exact model, version and journal generation.
+   * @param stop Cooperative cancellation; live cancelled staging stays charged until destruction.
+   * @return Bounded PENDING/READY receipt or typed refusal; nothing is published.
+   * Worker-only. READY includes final-join and selection proofs, equality comparison,
+   * roots, mapping and history. No fixed halo certifies the untouched suffix.
+   */
+  std::expected<EditableDocumentPreparationProgress, EditableDocumentError> advanceEdit(PreparedDocumentEdit &prepared,
+                                                                                        std::stop_token stop = {});
+
+  /** @param prepared READY staging, consumed on success and unchanged on refusal.
+   * @param stop Cancellation before acceptance; later cancellation never rolls back acceptance.
+   * @return Scalar accepted result or typed refusal; all ranges publish in one local revision.
+   * Worker-only. Requalifies resource, lineage, revision, journal generation and provider token.
+   * Publication performs no allocation, provider/user callback or other fallible work.
+   * Retiring old credit may send an internal nonthrowing capacity wake.
+   * A later foreign write may make dependent reads fail, but cannot undo this receipt.
+   * Equal-byte operations may change selection without advancing revision/content or losing Redo.
+   * Observed file tokens do not promise strong physical snapshots. Undo/Redo may restore an
+   * already accepted root whose total became unrepresentable after late EOF discovery; its
+   * representable windows remain readable without claiming an exact total. New changed EDIT
+   * targets with a proven unrepresentable result are refused before publication.
+   */
+  std::expected<EditableDocumentReceipt, EditableDocumentError> commitEdit(PreparedDocumentEdit &&prepared,
+                                                                           std::stop_token stop = {}) noexcept;
+
+  /** @brief End typing/deletion grouping and invalidate all older staging.
+   * Byte revision is unchanged. Worker-only; performs no provider I/O or allocation.
+   */
+  void stopGrouping() noexcept;
+
+  /** @param target Nonempty borrowed destination, copied into credited owning storage.
+   * @param stop Cooperative worker cancellation before metadata capture.
+   * @return Existing content-qualified save ticket or typed refusal; no physical write.
+   * Export exactly the captured content before acknowledging a successful save.
+   * Metadata alone does not preserve unread bytes of a weak mutable backing provider.
+   */
+  std::expected<TextSaveTicket, EditableDocumentError> beginSave(std::string_view target, std::stop_token stop = {});
+
+  /** @param ticket Successful physical-write acknowledgement from this model/lineage.
+   * @return Success or stale/conflict refusal; only newer acknowledgements change the savepoint.
+   * Dirty compares content state, not publication revision. SaveAs preserves identity/history.
+   * Worker-only; no physical write, allocation or provider callback occurs.
+   */
+  std::expected<void, EditableDocumentError> acknowledgeSave(const TextSaveTicket &ticket) noexcept;
+
+  /** @return Owning acknowledged ticket, or an empty ticket before the first acknowledgement.
+   * Worker-only. Copying allocates nothing and retains its shared-root charge.
+   */
+  TextSaveTicket savepoint() const noexcept;
 
   /** @param version Exact resource, lineage and local revision; never nearest-retargeted.
    * @param first Inclusive requested UTF-8 byte edge.
@@ -203,6 +371,8 @@ public:
   /** @param stop Cooperative worker cancellation.
    * @return Current local revision/optional extent, or the exact backing/cancellation failure.
    * The returned revision belongs to this logical model, not to the underlying provider.
+   * An already accepted root may acquire an unrepresentable total after late baseline
+   * discovery. Its total remains absent here; bounded reads and history recovery stay available.
    */
   std::expected<ByteDocumentMetadata, DocumentError> metadata(std::stop_token stop) override;
 
@@ -210,6 +380,8 @@ public:
    * @return Local metadata with a proven extent when available, or exact typed failure.
    * A short or empty non-final source read does not prove a total. A source without discovery
    * support retains an unknown extent; no prefix scan or invented seek capability is added.
+   * POSITION_EXHAUSTED reports a known whole-root total that cannot fit uint64. This is not
+   * a source conflict: ordinary metadata, representable windows and Undo/Redo remain available.
    */
   std::expected<ByteDocumentMetadata, DocumentError> discoverExtent(std::stop_token stop) override;
 

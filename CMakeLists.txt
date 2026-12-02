@@ -69,6 +69,7 @@ target_sources(portals_core PRIVATE src/text_history.cpp src/text_transform.cpp 
 target_sources(portals_core PRIVATE src/models/text_document.cpp)
 target_sources(portals_core PRIVATE src/models/editable_document.cpp)
 target_sources(portals_core PRIVATE src/models/editable_document_text.cpp)
+target_sources(portals_core PRIVATE src/models/editable_document_transactions.cpp)
 
 target_sources(portals_core PRIVATE src/models/navigation_checkpoint.cpp)
 target_sources(portals_core PRIVATE src/secure_string.cpp)
@@ -942,6 +943,15 @@ if(PORTALS_BUILD_TESTS)
   portals_enable_warnings(portals_editable_document_text)
   add_test(NAME portals.editable-document-text COMMAND portals_editable_document_text)
   set_tests_properties(portals.editable-document-text PROPERTIES TIMEOUT 60)
+
+  add_executable(portals_editable_document_transactions
+    tests/editable_document_transactions.cpp
+    tests/editable_document_batch_mapping.cpp)
+  target_include_directories(portals_editable_document_transactions SYSTEM PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/vendor/doctest")
+  target_link_libraries(portals_editable_document_transactions PRIVATE portals::core)
+  portals_enable_warnings(portals_editable_document_transactions)
+  add_test(NAME portals.editable-document-transactions COMMAND portals_editable_document_transactions)
+  set_tests_properties(portals.editable-document-transactions PROPERTIES TIMEOUT 60)
 
   add_executable(portals_ui_text_document tests/ui_text_document.cpp)
   target_include_directories(portals_ui_text_document SYSTEM PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/vendor/doctest")

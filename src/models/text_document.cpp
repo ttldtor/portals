@@ -3,6 +3,7 @@
 #include <portals/text_document.hpp>
 
 #include "editable_document_text.hpp"
+#include "text_save_state.hpp"
 
 #include <algorithm>
 #include <limits>
@@ -117,14 +118,6 @@ std::uint64_t TextChangeMap::extent() const noexcept {
   // The legacy adapter always constructs/publishes exact domains; unknown totals never reach this API.
   return *state_->domain().exactExtent;
 }
-
-struct TextSaveTicket::State {
-  ModelResource resource;
-  std::uint64_t sequence{};
-  std::uint64_t revision{};
-  std::uint64_t contentState{};
-  std::string target = std::string(0, '\0');
-};
 
 std::string_view TextSaveTicket::target() const noexcept {
   return state_ ? std::string_view(state_->target) : std::string_view{};
