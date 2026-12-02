@@ -953,6 +953,27 @@ if(PORTALS_BUILD_TESTS)
   add_test(NAME portals.editable-document-transactions COMMAND portals_editable_document_transactions)
   set_tests_properties(portals.editable-document-transactions PROPERTIES TIMEOUT 60)
 
+  add_executable(portals_docs_editable_document
+    docs/examples/guide_editable_document.cpp docs/examples/editable_document/session.cpp)
+  target_link_libraries(portals_docs_editable_document PRIVATE portals::core)
+  portals_enable_warnings(portals_docs_editable_document)
+  set_target_properties(portals_docs_editable_document PROPERTIES OUTPUT_NAME editable-workbench)
+  add_custom_command(TARGET portals_docs_editable_document POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+      "${CMAKE_CURRENT_SOURCE_DIR}/docs/examples/editable_document/fixture.txt"
+      "$<TARGET_FILE_DIR:portals_docs_editable_document>/editable-baseline.txt"
+    VERBATIM)
+
+  add_executable(portals_guide_editable_document_tests
+    tests/guide_editable_document.cpp docs/examples/guide_editable_document.cpp
+    docs/examples/editable_document/session.cpp)
+  target_include_directories(portals_guide_editable_document_tests SYSTEM PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/vendor/doctest")
+  target_compile_definitions(portals_guide_editable_document_tests PRIVATE PORTALS_EDITABLE_GUIDE_NO_MAIN)
+  target_link_libraries(portals_guide_editable_document_tests PRIVATE portals::core)
+  portals_enable_warnings(portals_guide_editable_document_tests)
+  add_test(NAME portals.guide-editable-document COMMAND portals_guide_editable_document_tests)
+  set_tests_properties(portals.guide-editable-document PROPERTIES TIMEOUT 90)
+
   add_executable(portals_ui_text_document tests/ui_text_document.cpp)
   target_include_directories(portals_ui_text_document SYSTEM PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/vendor/doctest")
   target_link_libraries(portals_ui_text_document PRIVATE portals::core)
@@ -2137,6 +2158,7 @@ if(PORTALS_BUILD_DOCS)
   list(APPEND portals_documentation_inputs docs/editor-contracts.md docs/ru/editor-contracts.md)
   list(APPEND portals_documentation_inputs docs/log-view.md docs/ru/log-view.md)
   list(APPEND portals_documentation_inputs docs/document-view.md docs/ru/document-view.md)
+  list(APPEND portals_documentation_inputs docs/editable-document.md docs/ru/editable-document.md)
   list(APPEND portals_documentation_inputs docs/document-probe-reference.md docs/ru/document-probe-reference.md)
   list(APPEND portals_documentation_inputs docs/document-qualification.md docs/ru/document-qualification.md)
   list(APPEND portals_documentation_inputs docs/model-positions.md docs/ru/model-positions.md)

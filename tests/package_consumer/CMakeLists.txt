@@ -85,6 +85,36 @@ endif()
 add_test(NAME consumer.navigation-checkpoint COMMAND portals_navigation_checkpoint_consumer)
 set_tests_properties(consumer.navigation-checkpoint PROPERTIES TIMEOUT 30)
 
+add_executable(portals_editable_document_consumer editable_document.cpp editable_document_header.cpp)
+target_link_libraries(portals_editable_document_consumer PRIVATE portals::core)
+set_target_properties(portals_editable_document_consumer PROPERTIES CXX_EXTENSIONS OFF)
+if(WIN32)
+  target_sources(portals_editable_document_consumer PRIVATE no_dialogs.cpp)
+endif()
+if(MSVC)
+  target_compile_options(portals_editable_document_consumer PRIVATE /W4 /WX /utf-8)
+else()
+  target_compile_options(portals_editable_document_consumer PRIVATE -Wall -Wextra -Wpedantic -Werror)
+endif()
+add_test(NAME consumer.editable-document COMMAND portals_editable_document_consumer)
+set_tests_properties(consumer.editable-document PROPERTIES TIMEOUT 15)
+
+add_executable(portals_docs_editable_document_consumer
+  docs/examples/guide_editable_document.cpp docs/examples/editable_document/session.cpp)
+target_link_libraries(portals_docs_editable_document_consumer PRIVATE portals::core)
+set_target_properties(portals_docs_editable_document_consumer PROPERTIES CXX_EXTENSIONS OFF)
+if(WIN32)
+  target_sources(portals_docs_editable_document_consumer PRIVATE no_dialogs.cpp)
+  target_compile_options(portals_docs_editable_document_consumer PRIVATE /W4 /WX /utf-8)
+else()
+  target_compile_options(portals_docs_editable_document_consumer PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+add_custom_command(TARGET portals_docs_editable_document_consumer POST_BUILD
+  COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+    "${CMAKE_CURRENT_SOURCE_DIR}/docs/examples/editable_document/fixture.txt"
+    "$<TARGET_FILE_DIR:portals_docs_editable_document_consumer>/editable-baseline.txt"
+  VERBATIM)
+
 add_executable(portals_text_document_consumer text_document.cpp text_document_header.cpp)
 target_link_libraries(portals_text_document_consumer PRIVATE portals::core)
 set_target_properties(portals_text_document_consumer PROPERTIES CXX_EXTENSIONS OFF)

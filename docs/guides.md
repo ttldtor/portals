@@ -13,6 +13,7 @@ The [first application](first-application.md) develops a quick-note form in four
 | Task | Guide |
 |---|---|
 | Read a text document | [DocumentView](document-view.md) |
+| Edit a windowed document | [EditableDocument](editable-document.md) |
 | Select one resident option | [Radio groups](radio-group.md) |
 | Build an application step by step | [First application](first-application.md) |
 | Compose a scene | [Declarative UI](declarative-ui.md) |
