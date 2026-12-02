@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <future>
 #include <iostream>
+#include <optional>
 #include <portals/image_viewport_source.hpp>
 #include <portals/ui_image_viewport.hpp>
 #include <portals/ui_mount.hpp>
@@ -67,8 +68,9 @@ private:
 std::expected<void, ManagedError> mountImage(ManagedScene &scene, std::shared_ptr<ImageViewportSource> source,
                                              ui::Ref<ImageViewport> image) {
   // The host already owns native raster setup and the existing background executor.
-  auto mounted = ui::mount(
-    scene, ui::imageViewport(image, std::move(source), 1, {.initial = {.mode = ImageViewportMode::FIT_WIDTH}}).flex(1));
+  auto mounted = ui::mount(scene, ui::imageViewport(image, std::move(source), 1,
+                                                    {.initial = {.mode = ImageViewportMode::FIT_WIDTH, .pan = {}}})
+                                    .flex(1));
   if (!mounted)
     return std::unexpected(mounted.error());
   return {};
@@ -97,7 +99,8 @@ int main() {
                                1,
                                {30, 10},
                                {{8, 16}, 1, RasterGeometryProvenance::EXPLICIT_OVERRIDE, images->domainId()},
-                               {.mode = ImageViewportMode::FIT_WIDTH}};
+                               {.mode = ImageViewportMode::FIT_WIDTH, .pan = {}},
+                               std::nullopt};
   auto prepared = std::async(std::launch::async, [owner = *source, request] {
                     return owner->prepare(request);
                   }).get();
