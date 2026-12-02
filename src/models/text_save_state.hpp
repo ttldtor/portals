@@ -16,7 +16,7 @@ struct TextSaveTicket::State {
   std::pmr::string target;
 
   explicit State(std::shared_ptr<SourceArena> storage = {})
-      : arena(std::move(storage)), target(0, '\0', arena ? arena.get() : std::pmr::get_default_resource()) {
+      : arena(std::move(storage)), target(0, '\0', arena ? arena.get() : std::pmr::new_delete_resource()) {
   }
 };
 

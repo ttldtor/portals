@@ -837,6 +837,74 @@ TEST_CASE("transactions abandon and cancel only their own prepared storage") {
   });
 }
 
+TEST_CASE("transactions expose a terminal proof failure without promising pending work") {
+  worker([] {
+    Fixture fixture("\xf0\x9f\x87\xa6|\xf0\x9f\x87\xa7");
+    const auto before = observe(*fixture.document);
+    const std::array changes{EditableTextReplacement{4, 5, ""}};
+    auto prepared = prepare(*fixture.document, changes, {4, 4});
+
+    REQUIRE(prepared.state() == EditableDocumentPreparationState::PENDING);
+
+    const auto error = refusal(finish(*fixture.document, prepared));
+
+    REQUIRE(error.code == TextDocumentError::NOT_BOUNDARY);
+    CHECK_FALSE(error.source.has_value());
+    CHECK(prepared.state() != EditableDocumentPreparationState::PENDING);
+    CHECK(prepared.state() != EditableDocumentPreparationState::EMPTY);
+    CHECK(prepared.state() != EditableDocumentPreparationState::READY);
+    CHECK(prepared.state() == EditableDocumentPreparationState::FAILED);
+
+    const auto reads = fixture.baseline->calls;
+    const auto metadataCalls = fixture.baseline->metadataCalls;
+    const auto repeated = refusal(fixture.document->advanceEdit(prepared));
+
+    CHECK(repeated.code == error.code);
+    CHECK(repeated.textKind == error.textKind);
+    CHECK(repeated.byteOffset == error.byteOffset);
+    CHECK(prepared.state() == EditableDocumentPreparationState::FAILED);
+    CHECK(fixture.baseline->calls == reads);
+    CHECK(fixture.baseline->metadataCalls == metadataCalls);
+    sameState(observe(*fixture.document), before);
+    CHECK(readAll(*fixture.document) == fixture.baseline->bytes);
+  });
+}
+
+TEST_CASE("transactions resume pending preparation after cancellation before advance") {
+  worker([] {
+    Fixture fixture("abcdef");
+    const auto before = observe(*fixture.document);
+    const std::array changes{EditableTextReplacement{1, 2, "XYZ"}};
+    auto prepared = prepare(*fixture.document, changes, {4, 4});
+    const auto reads = fixture.baseline->calls;
+    const auto metadataCalls = fixture.baseline->metadataCalls;
+    std::stop_source cancelled;
+
+    REQUIRE(prepared.state() == EditableDocumentPreparationState::PENDING);
+    cancelled.request_stop();
+
+    const auto error = refusal(fixture.document->advanceEdit(prepared, cancelled.get_token()));
+
+    REQUIRE(error.source.has_value());
+    CHECK(error.source->code == SourceError::CANCELLED);
+    CHECK(prepared.state() == EditableDocumentPreparationState::PENDING);
+    CHECK(fixture.baseline->calls == reads);
+    CHECK(fixture.baseline->metadataCalls == metadataCalls);
+    sameState(observe(*fixture.document), before);
+
+    std::stop_source resumed;
+    const auto progress = take(fixture.document->advanceEdit(prepared, resumed.get_token()));
+
+    CHECK(progress.bytesRead <= STEP_BYTES);
+    CHECK(progress.bytesProcessed <= STEP_BYTES);
+    REQUIRE(finish(*fixture.document, prepared).has_value());
+    REQUIRE(prepared.state() == EditableDocumentPreparationState::READY);
+    REQUIRE(fixture.document->commitEdit(std::move(prepared)).has_value());
+    CHECK(prepared.state() == EditableDocumentPreparationState::EMPTY);
+    CHECK(readAll(*fixture.document) == "aXYZcdef");
+  });
+}
+
 TEST_CASE("transactions reject a final selection inside a newly joined regional-indicator pair") {
   worker([] {
     Fixture fixture("\xf0\x9f\x87\xa6|\xf0\x9f\x87\xa7");

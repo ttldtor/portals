@@ -177,3 +177,54 @@ TEST_CASE("batch bookmark mapping agrees with right-to-left single edits") {
     }
   }).get();
 }
+
+TEST_CASE("collocated insertion and replacement preserve bookmark affinities") {
+  std::async(std::launch::async, [] {
+    for (const std::size_t start : {0, 2}) {
+      CAPTURE(start);
+
+      const auto initialText = std::string(start, '_') + "abc";
+      auto budget = checked(SourceBudget::create({}));
+      auto provider = std::make_shared<MemoryDocumentProvider>(std::make_shared<const std::string>(initialText));
+      auto editable = checked(EditableDocument::create(provider, budget));
+      auto finite = checked(FiniteTextDocument::create(initialText));
+      const auto initial = checked(editable->observe());
+      std::vector<Marks> marks;
+
+      for (std::size_t offset = 0; offset <= initialText.size(); ++offset) {
+        for (const auto affinity : {PositionAffinity::FORWARD, PositionAffinity::BACKWARD}) {
+          auto mark = checked(ModelBookmark::create(
+            initial.version.resource, {PositionKind::TEXT, {}, offset, initial.version.revision, affinity}));
+
+          marks.push_back({std::move(mark), checked(finite->bookmark(offset, affinity))});
+        }
+      }
+
+      // A zero-width insertion and the following replacement share a legal base edge.
+      const std::array<EditableTextReplacement, 2> changes{{{start, start, "XY"}, {start, start + 1, "Z"}}};
+
+      finish(*editable, checked(editable->beginEdit(initial.version, changes, {0, 0}, TextHistoryKind::PROGRAMMATIC,
+                                                    {STEP_BYTES, 1024})));
+      checkedVoid(finite->replace(start, start + 1, "Z", TextHistoryKind::PROGRAMMATIC));
+      checkedVoid(finite->replace(start, start, "XY", TextHistoryKind::PROGRAMMATIC));
+      REQUIRE(finite->text().bytes() == std::string(start, '_') + "XYZbc");
+      compare(*editable, *finite, marks);
+
+      auto version = checked(editable->observe()).version;
+
+      finish(*editable, checked(editable->beginUndo(version, {STEP_BYTES, 1024})));
+      checkedVoid(finite->undo());
+      checkedVoid(finite->undo());
+      REQUIRE(finite->text().bytes() == initialText);
+      compare(*editable, *finite, marks);
+
+      version = checked(editable->observe()).version;
+
+      finish(*editable, checked(editable->beginRedo(version, {STEP_BYTES, 1024})));
+      checkedVoid(finite->redo());
+      checkedVoid(finite->redo());
+      REQUIRE(finite->text().bytes() == std::string(start, '_') + "XYZbc");
+      compare(*editable, *finite, marks);
+    }
+  }).get();
+}

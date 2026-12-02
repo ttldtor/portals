@@ -381,6 +381,10 @@ EditableDocumentPreparationState PreparedDocumentEdit::state() const noexcept {
     return EditableDocumentPreparationState::EMPTY;
   }
 
+  if (state_->work->phase == Work::Phase::FAILED) {
+    return EditableDocumentPreparationState::FAILED;
+  }
+
   return state_->work->phase == Work::Phase::READY ? EditableDocumentPreparationState::READY
                                                    : EditableDocumentPreparationState::PENDING;
 }

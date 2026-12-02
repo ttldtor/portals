@@ -25,7 +25,7 @@ public:
                     std::uint64_t contentState) noexcept;
   static std::expected<std::size_t, SourceError> storageBytes(TextAnchorOptions options) noexcept;
   TextMappingCore(ModelResource resource, TextMappingDomain domain, TextAnchorOptions options, std::uint64_t revision,
-                  std::uint64_t contentState, std::pmr::memory_resource *storage = std::pmr::get_default_resource());
+                  std::uint64_t contentState, std::pmr::memory_resource *storage = std::pmr::new_delete_resource());
   TextMappingCore(const TextMappingCore &other, std::pmr::memory_resource *storage);
   std::expected<void, SourceError> edit(TextSplice change, std::uint64_t contentState) noexcept;
   std::expected<void, SourceError> edit(std::span<const TextSplice> changes, std::uint64_t contentState) noexcept;

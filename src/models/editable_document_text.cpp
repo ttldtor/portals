@@ -53,14 +53,14 @@ bool TextMappingCore::valid(ModelResource resource, TextMappingDomain domain, Te
 }
 
 std::expected<std::size_t, SourceError> TextMappingCore::storageBytes(TextAnchorOptions options) noexcept {
-  constexpr auto perChange = sizeof(ChangeNode) + sizeof(RevisionState) + sizeof(std::uint64_t);
-  constexpr auto overhead = sizeof(TextMappingCore) + sizeof(RevisionState) + MAPPING_ALLOCATION_ALLOWANCE;
+  constexpr auto PER_CHANGE = sizeof(ChangeNode) + sizeof(RevisionState) + sizeof(std::uint64_t);
+  constexpr auto OVERHEAD = sizeof(TextMappingCore) + sizeof(RevisionState) + MAPPING_ALLOCATION_ALLOWANCE;
 
-  if (!options.maxChanges || options.maxChanges > (std::numeric_limits<std::size_t>::max() - overhead) / perChange) {
+  if (!options.maxChanges || options.maxChanges > (std::numeric_limits<std::size_t>::max() - OVERHEAD) / PER_CHANGE) {
     return std::unexpected(SourceError::INVALID_ARGUMENT);
   }
 
-  return overhead + perChange * options.maxChanges;
+  return OVERHEAD + PER_CHANGE * options.maxChanges;
 }
 
 TextMappingCore::TextMappingCore(ModelResource resource, TextMappingDomain domain, TextAnchorOptions options,
@@ -190,9 +190,9 @@ bool TextMappingCore::mapBatch(ModelPosition &position, std::uint64_t state, boo
     }
 
     if (original < first + removed || (original == first && !removed)) {
-      if (inverse && !removed && position.affinity == PositionAffinity::FORWARD) {
-        // Adjacent deletions become several insertions at one restored gap.
-        // Forward affinity follows all of them, including the final collocated edge.
+      if (!removed && position.affinity == PositionAffinity::FORWARD) {
+        // Forward affinity follows every insertion at a shared source edge.
+        // This also covers adjacent deletions restored as collocated inverse insertions.
         base = change.offset + change.erased;
         target = mappedStart + change.inserted;
 

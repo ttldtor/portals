@@ -122,7 +122,8 @@ struct EditableDocumentError {
 enum class EditableDocumentPreparationState {
   EMPTY,   ///< Default, moved-from or successfully committed owner.
   PENDING, ///< More bounded worker work is required; no publication is possible yet.
-  READY    ///< Root, final joins, selection, history, maps and metadata are staged.
+  READY,   ///< Root, final joins, selection, history, maps and metadata are staged.
+  FAILED   ///< Preparation cannot resume; its terminal error is retained until owner destruction.
 };
 
 /** @brief One bounded preparation step; counts do not claim whole-document validation. */
