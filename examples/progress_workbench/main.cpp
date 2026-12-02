@@ -1,6 +1,7 @@
 // Copyright (c) 2026 ttldtor.
 // SPDX-License-Identifier: BSL-1.0
 #include <portals/ui.hpp>
+#include <portals/ui_style.hpp>
 
 #include <format>
 
@@ -12,6 +13,10 @@ int main() {
   ui::Ref<FormField> workItem;
   ui::Ref<Label> status;
   ui::Ref<LogView> history;
+  ui::Ref<ThemeSelector> themes;
+  ui::FormFieldConfig workItemConfig;
+
+  workItemConfig.help = "Name the work you are tracking manually";
 
   auto record = [=](std::expected<void, ManagedError> changed, std::string_view action) {
     if (changed) {
@@ -22,10 +27,14 @@ int main() {
     return changed;
   };
 
+  // clang-format off
   auto scene = ui::scene(ui::vbox(
-    ui::label("Progress workbench | Tab moves focus | F10 closes"),
-    ui::formField(workItem, "Work item", "Review the change", {.help = "Name the work you are tracking manually"}),
-    ui::gauge(progress, .25).width(40),
+    ui::hbox(LinearOptions{.gap = 2, .padding = {}},
+      ui::button("Themes", [themes] { return themes.open(); }),
+      ui::label("Progress workbench | F10: quit")),
+    ui::formField(workItem, "Work item", "Review the change", workItemConfig),
+    ui::vbox(ui::label("Completed amount"), ui::gauge(progress, .25).width(40))
+      .framed("rounded", "Progress display"),
     ui::label("Each step is one eighth; exceeding 0..1 reports an error and ends this run"),
     ui::hbox(
       ui::button("Advance 1/8").onClick([=] {
@@ -41,9 +50,15 @@ int main() {
         return record(progress.value(1), "Marked complete");
       })),
     ui::label(status, "Started at one quarter"),
-    ui::logView(history, "Started at one quarter\n", {.limits = {.maxLines = 32}}).height(8)));
+    ui::logView(history, "Started at one quarter\n", {.limits = {.maxLines = 32}})
+      .height(5).framed("rounded", "Action history")).maxWidth(88),
+    ui::themeSelector(themes, {
+      {"nord", "Nord", nordTheme},
+      {"latte", "Latte", catppuccinLatteTheme}}));
 
   return scene
-    | ui::onKey(key::F10, ui::quit)
+    | ui::theme(nordTheme())
+    | ui::onKey("F10 | Ctrl+C", ui::quit)
     | ui::runApp();
+  // clang-format on
 }

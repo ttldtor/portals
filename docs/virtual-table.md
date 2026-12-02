@@ -4,7 +4,13 @@
 
 Use a virtual table for typed model rows with fixed-width columns and headings. Body rows default to one cell high with two overscan rows; limits default to 64 columns, 16384 prepared cells and 1 MiB of prepared text. Arrows, Home/End, left press and wheel navigate the view. A typed reference can expose the visible model below. A loaded configuration requires a typed factory with model and formatters supplied in C++; see [resource registration](../include/portals/ui_scene_resource.hpp).
 
-![Name column with three rows in the virtual-table example](images/virtual-table-guide.png)
+![The city list on the left and order table on the right switch models and remember their place.](images/view-models-guide.gif)
+
+The recording shows the [complete two-view scenario](view-models.md); the minimal program below displays three names.
+
+
+
+For linked views and source switching, see the [complete model workflows](model-workflows.md) and [switching models while remembering your place](view-models.md). The small example below isolates the basic row projection.
 
 ## Styling reference {#virtual-table-styling-reference}
 

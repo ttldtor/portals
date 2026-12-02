@@ -4,7 +4,13 @@
 
 Use a virtual list for a large typed model when only visible rows should be formatted. `VirtualListOptions` defaults to a one-cell row and two overscan rows. Arrows and Home/End navigate; left press selects and the wheel scrolls. A typed reference observes the scene-owned view. For a loaded configuration, register a typed factory; the model and formatter remain C++ captures. See [resource registration](../include/portals/ui_scene_resource.hpp).
 
-![Three rows Ada, Grace and Margaret in the virtual-list example](images/virtual-list-guide.png)
+![The city list on the left and order table on the right switch models and remember their place.](images/view-models-guide.gif)
+
+The recording shows the [complete two-view scenario](view-models.md); the minimal program below displays three names.
+
+
+
+For linked views and source switching, see the [complete model workflows](model-workflows.md) and [switching models while remembering your place](view-models.md). The small example below isolates the basic row projection.
 
 ## Styling reference {#virtual-list-styling-reference}
 

@@ -5,11 +5,13 @@
 Use Spinner for indeterminate work. The default is active `DOTS`, a 100 ms interval, forward direction, start alignment and an empty label; reduced motion is off. Its reference starts, stops or relabels the indicator, rather than receiving user input itself. See [Spinner options and API](../include/portals/spinner.hpp).
 
 
-![All twelve presets and an owning custom sequence animate together.](images/loading-indicator-presets.gif)
+![All twelve presets and a custom sequence in Nord.](images/loading-indicators-dark.gif)
 
-[Static preview](images/loading-indicator-presets.png).
+![The same animations in Latte.](images/loading-indicators-light.gif)
 
-The three framed groups show every built-in preset. Start and Stop control the custom sequence below them. The indicator signals ongoing work; use Gauge when the completed amount is known.
+[Static preview](images/loading-indicators-dark.png).
+
+Themes switches between Nord and Latte. The three framed groups show every built-in preset. Start and Stop control the custom sequence below them. The indicator signals ongoing work; use Gauge when the completed amount is known.
 
 ## Styling reference {#loading-indicators-styling-reference}
 
@@ -38,7 +40,7 @@ without keeping a scheduler token:
 
 \include{lineno} guide_loading_indicators.cpp
 
-Build `portals_docs_loading_indicators` with tests enabled. Use a terminal at least 72 columns wide and 12 rows high for the three-column
+Build `portals_docs_loading_indicators` with tests enabled. Use a terminal at least 72 columns wide and 13 rows high for the three-column
 gallery. Start is a no-op when already active. Stop cancels the pending tick; starting again keeps the current
 frame and waits one fresh interval. `Ref<Spinner>::start()`, `stop()` and
 `label(...)` are checked UI-thread commands. Their failures enter the ordinary
