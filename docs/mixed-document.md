@@ -49,6 +49,14 @@ observe the mounted node. `revealMixedDocument`, `scrollMixedDocument` and
 the scene's existing background executor. The replacement source must share the
 old budget root so that overlapping old and new storage remains bounded.
 
+Relative row requests accumulate up to `MixedDocumentViewConfig::maxPendingRows`,
+including the batch already being prepared. Further movement in the same direction
+can finish that batch before preparing the remainder, so continuous input does not
+continually restart the same work. A retreat or reversal can replace an obsolete
+target. Home, End, typed reveal and source changes establish a new navigation base;
+later relative requests apply to that base. Hidden or failed preparation does not
+consume uncommitted movement; a source failure waits for explicit retry.
+
 Links start unselected: Enter does not follow a link until F6/Shift+F6 selects
 one. The first forward/backward selection chooses the first/last visual group.
 Adjacent text runs with the same complete typed target form one group across

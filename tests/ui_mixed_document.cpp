@@ -674,6 +674,187 @@ TEST_CASE("mixed queued scroll remains relative to a pending typed reveal") {
   CHECK(actual->position == expected->position);
 }
 
+TEST_CASE("mixed wheel bursts keep visible progress while completions and input overlap") {
+  std::string text;
+  MixedDocumentViewConfig config;
+
+  SUBCASE("ordinary worker quantum") {
+  }
+
+  SUBCASE("projection spans multiple worker quanta") {
+    config.workBytes = 1024;
+  }
+
+  for (unsigned row = 0; row != 1000; ++row) {
+    text += "line\n";
+  }
+
+  Fixture f(false, config);
+
+  f.provider->last = text;
+  f.settle();
+  REQUIRE(take(mixedDocumentViewStatus(f.app->tree(), f.node)).firstRow == 0);
+
+  constexpr unsigned WHEEL_EVENTS = 80;
+  constexpr std::int64_t ROWS_PER_EVENT = 3;
+  std::uint64_t visibleProgress{};
+
+  for (unsigned event = 0; event != WHEEL_EVENTS; ++event) {
+    take(scrollMixedDocument(*f.scene, f.node, ROWS_PER_EVENT));
+    // A new input can arrive before the previous worker delivery is dispatched.
+    f.pump();
+    visibleProgress =
+      std::max(visibleProgress, take(mixedDocumentViewStatus(f.app->tree(), f.node)).firstRow.value_or(0));
+    f.executor.runOne();
+  }
+
+  CHECK(visibleProgress > 0);
+  f.settle(512);
+  const auto status = take(mixedDocumentViewStatus(f.app->tree(), f.node));
+
+  CHECK_FALSE(status.error);
+  CHECK_FALSE(status.preparing);
+  CHECK(status.firstRow == WHEEL_EVENTS * ROWS_PER_EVENT);
+}
+
+TEST_CASE("mixed pending scroll survives interrupted work without double application") {
+  std::string text;
+
+  for (unsigned row = 0; row != 100; ++row) {
+    text += "line\n";
+  }
+
+  Fixture f(false, {.maxPendingRows = 6});
+
+  f.provider->last = text;
+  f.settle();
+  take(scrollMixedDocument(*f.scene, f.node, 6));
+  f.pump();
+  take(scrollMixedDocument(*f.scene, f.node, -6));
+  take(scrollMixedDocument(*f.scene, f.node, 1));
+
+  SUBCASE("hide and resume") {
+    take(f.app->tree().setVisible(f.node, false));
+    f.pump();
+    f.executor.runOne();
+    take(f.app->tree().setVisible(f.node, true));
+  }
+
+  SUBCASE("resize keeps logical rows") {
+    ++f.size.width;
+  }
+
+  f.settle(128);
+  const auto status = take(mixedDocumentViewStatus(f.app->tree(), f.node));
+
+  CHECK_FALSE(status.error);
+  CHECK_FALSE(status.preparing);
+  CHECK(status.firstRow == 1);
+}
+
+TEST_CASE("mixed scroll failure retains later rows but waits for explicit retry") {
+  Fixture f;
+
+  f.settle();
+  take(scrollMixedDocument(*f.scene, f.node, 1));
+  f.pump();
+  take(scrollMixedDocument(*f.scene, f.node, 2));
+  f.provider->failed = true;
+  f.executor.runOne();
+  f.pump();
+  REQUIRE(take(mixedDocumentViewStatus(f.app->tree(), f.node)).error == SourceError::IO_ERROR);
+  const auto reads = f.provider->reads.load();
+
+  f.settle();
+  CHECK(f.provider->reads == reads);
+  f.provider->failed = false;
+  take(scrollMixedDocument(*f.scene, f.node, 0));
+  f.settle();
+  const auto status = take(mixedDocumentViewStatus(f.app->tree(), f.node));
+
+  CHECK_FALSE(status.error);
+  CHECK_FALSE(status.preparing);
+  CHECK(status.firstRow == 3);
+}
+
+TEST_CASE("mixed scroll cap includes the active batch and permits reversal") {
+  Fixture f(false, {.maxPendingRows = 6});
+
+  f.settle();
+  take(scrollMixedDocument(*f.scene, f.node, 3));
+  f.pump();
+  take(scrollMixedDocument(*f.scene, f.node, 6));
+  std::uint64_t expected = 6;
+
+  SUBCASE("saturated forward movement") {
+  }
+
+  SUBCASE("reverse the saturated target before completion") {
+    take(scrollMixedDocument(*f.scene, f.node, -5));
+    expected = 1;
+  }
+
+  f.settle();
+  CHECK(take(mixedDocumentViewStatus(f.app->tree(), f.node)).firstRow == expected);
+}
+
+TEST_CASE("mixed absolute navigation supersedes old work before later relative input") {
+  std::string text;
+
+  for (unsigned row = 0; row != 100; ++row) {
+    text += "line\n";
+  }
+
+  Fixture f;
+  Fixture reference;
+
+  f.provider->last = reference.provider->last = text;
+  f.settle();
+  reference.settle();
+  take(scrollMixedDocument(*f.scene, f.node, 4));
+  f.pump();
+
+  std::int64_t rows = 3;
+
+  SUBCASE("Home") {
+    f.input(KeyEvent{.key = InputKey::HOME});
+    reference.input(KeyEvent{.key = InputKey::HOME});
+  }
+
+  SUBCASE("End") {
+    f.input(KeyEvent{.key = InputKey::END});
+    reference.input(KeyEvent{.key = InputKey::END});
+    rows = -3;
+  }
+
+  SUBCASE("typed reveal") {
+    take(revealMixedDocument(*f.scene, f.node, {f.source->resource(), 1, MixedTextPosition{{3, 1}, 0}}));
+    take(revealMixedDocument(*reference.scene, reference.node,
+                             {reference.source->resource(), 1, MixedTextPosition{{3, 1}, 0}}));
+  }
+
+  SUBCASE("source replacement") {
+    auto replacement = std::make_shared<Provider>(f.budget, f.provider->image);
+
+    replacement->last = text;
+    take(setMixedDocumentModel(*f.scene, f.node, take(MixedDocumentSource::create(replacement, f.budget))));
+  }
+
+  reference.settle(128);
+  take(scrollMixedDocument(*reference.scene, reference.node, rows));
+  reference.settle(128);
+  take(scrollMixedDocument(*f.scene, f.node, rows));
+  f.settle(128);
+  const auto actual = take(mixedDocumentViewStatus(f.app->tree(), f.node));
+  const auto expected = take(mixedDocumentViewStatus(reference.app->tree(), reference.node));
+
+  CHECK_FALSE(actual.error);
+  CHECK_FALSE(actual.preparing);
+  REQUIRE(actual.anchor);
+  REQUIRE(expected.anchor);
+  CHECK(actual.anchor->position == expected.anchor->position);
+}
+
 TEST_CASE("mixed text position survives a presentation revision and queued scroll") {
   Fixture f(true);
   f.provider->last = "line0\nline1\nline2\nline3\nline4\nline5\nline6\n";

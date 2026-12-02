@@ -51,7 +51,10 @@ struct MixedViewState {
   std::shared_ptr<const MixedProjectionFrame> frame;
   std::shared_ptr<ui::detail::SceneActivity> activity;
   MixedDocumentViewStatus status;
+  // Every input wakes layout; only an absolute command supersedes its target.
   std::uint64_t serial{1};
+  std::uint64_t navigationSerial{1};
+  // Outstanding movement from the committed frame, including the active batch.
   std::int64_t rows{};
   std::optional<MixedAnchor> reveal;
   bool home{};

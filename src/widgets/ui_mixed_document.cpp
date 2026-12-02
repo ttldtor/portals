@@ -46,18 +46,31 @@ bool bump(MixedViewState &state) noexcept {
   return true;
 }
 
-bool moveRows(MixedViewState &state, std::int64_t rows) noexcept {
+bool bumpNavigation(MixedViewState &state) noexcept {
+  if (!bump(state)) {
+    return false;
+  }
+
+  state.navigationSerial = state.serial;
+
+  return true;
+}
+
+std::int64_t queuedRows(const MixedViewState &state, std::int64_t rows) noexcept {
   const auto cap = state.config.maxPendingRows;
   const auto delta = std::clamp(rows, -cap, cap);
-  const auto next = delta > 0 ? std::min(state.rows, cap - delta) + delta : std::max(state.rows, -cap - delta) + delta;
+
+  return delta > 0 ? std::min(state.rows, cap - delta) + delta : std::max(state.rows, -cap - delta) + delta;
+}
+
+bool moveRows(MixedViewState &state, std::int64_t rows) noexcept {
+  const auto next = queuedRows(state, rows);
 
   if (!bump(state)) {
     return false;
   }
 
   state.rows = next;
-  state.home = false;
-  state.tail = false;
 
   return true;
 }
@@ -194,7 +207,7 @@ EventReply mixedInput(MixedViewState &state, const RoutedEvent &event) {
     break;
   case InputKey::HOME:
   case InputKey::END:
-    if (bump(state)) {
+    if (bumpNavigation(state)) {
       state.home = key->key == InputKey::HOME;
       state.tail = !state.home;
       state.rows = 0;
@@ -207,7 +220,7 @@ EventReply mixedInput(MixedViewState &state, const RoutedEvent &event) {
     }
     break;
   case InputKey::ENTER:
-    if (const auto target = selectedLink(state); target && bump(state)) {
+    if (const auto target = selectedLink(state); target && bumpNavigation(state)) {
       state.reveal = target;
       state.rows = 0;
       state.home = false;
@@ -421,18 +434,28 @@ public:
         return;
       }
 
-      if (visible_ && !retry_ && serial_ == state->serial && viewport == viewport_ &&
-          sameGeometry(geometry, geometry_)) {
+      const bool sameTarget = visible_ && !retry_ && serial_ == state->navigationSerial && viewport == viewport_ &&
+                              sameGeometry(geometry, geometry_);
+      const bool retainsBatch = inFlightRows_ > 0   ? state->rows >= inFlightRows_
+                                : inFlightRows_ < 0 ? state->rows <= inFlightRows_
+                                                    : true;
+
+      if (sameTarget && retainsBatch && (!state->status.error || inputSerial_ == state->serial)) {
         applyCompletion(state);
 
-        return;
+        if (work_ || state->status.error || !state->rows) {
+          return;
+        }
       }
+
+      inFlightRows_ = 0;
 
       visible_ = true;
       retry_ = false;
       viewport_ = viewport;
       geometry_ = geometry;
-      serial_ = state->serial;
+      serial_ = state->navigationSerial;
+      inputSerial_ = state->serial;
 
       if (latest_) {
         latest_->cancel();
@@ -468,11 +491,12 @@ public:
         return;
       }
 
+      const auto requestedRows = state->rows;
       MixedProjectionIntent intent{.request = *request,
                                    .viewport = viewport,
                                    .width = state->width,
                                    .geometry = geometry,
-                                   .rowDelta = state->rows,
+                                   .rowDelta = requestedRows,
                                    .tail = state->tail};
 
       if (state->reveal) {
@@ -483,11 +507,11 @@ public:
                   state->source->remapsAnchors())) {
         intent.anchor = state->frame->firstAnchor;
 
-        if (state->rows && state->frame->globalTopRow &&
+        if (requestedRows && state->frame->globalTopRow &&
             state->frame->intent.request.revision.dataRevision == state->status.revision &&
             state->frame->intent.viewport == viewport && sameGeometry(state->frame->intent.geometry, geometry)) {
           const auto top = *state->frame->globalTopRow;
-          const auto delta = state->rows;
+          const auto delta = requestedRows;
           const auto magnitude =
             delta < 0 ? static_cast<std::uint64_t>(-(delta + 1)) + 1 : static_cast<std::uint64_t>(delta);
 
@@ -507,6 +531,15 @@ public:
         intent.rowDelta = 0;
       }
 
+      const auto admittedRows =
+        intent.tail || state->home || (!intent.anchor && !intent.absoluteTopRow && !intent.request.reveal)
+          ? std::int64_t{}
+          : requestedRows;
+
+      if (!admittedRows) {
+        intent.rowDelta = 0;
+      }
+
       auto prepared = MixedProjectionWork::create(state->source, intent,
                                                   {state->config.maxFrameCells, state->config.maxFrameBytes,
                                                    state->config.maxClusterBytes, state->config.workBytes,
@@ -520,6 +553,7 @@ public:
       }
 
       work_ = std::move(*prepared);
+      inFlightRows_ = admittedRows;
       state->status.preparing = true;
       state->status.error.reset();
       dispatch(*state);
@@ -543,6 +577,7 @@ private:
 
       work_.reset();
       completion_.reset();
+      inFlightRows_ = 0;
       state.status.preparing = false;
 
       if (generation_ != std::numeric_limits<std::uint64_t>::max()) {
@@ -558,7 +593,7 @@ private:
     if (completion_) {
       auto completed = std::exchange(completion_, {});
 
-      if (completed->generation == generation_ && serial_ == state->serial && visible_) {
+      if (completed->generation == generation_ && serial_ == state->navigationSerial && visible_) {
         if (completed->error) {
           fail(*state, *completed->error);
         } else if (completed->step.state == MixedProjectionState::MORE) {
@@ -576,8 +611,11 @@ private:
             state->status.firstRow = frame.globalTopRow;
             state->status.finalEnd = frame.finalEnd;
             state->status.error.reset();
-            state->status.preparing = false;
-            state->rows = 0;
+            // layoutPrepared accepts this batch only while it remains part of
+            // the bounded outstanding target. A reversal supersedes it instead.
+            state->rows -= inFlightRows_;
+            state->status.preparing = state->rows != 0;
+            inFlightRows_ = 0;
             state->home = false;
             state->tail = false;
             state->reveal.reset();
@@ -595,6 +633,8 @@ private:
   }
 
   void fail(MixedViewState &state, SourceError error) noexcept {
+    inFlightRows_ = 0;
+    inputSerial_ = state.serial;
     state.status.error = error;
     state.status.preparing = false;
 
@@ -659,7 +699,9 @@ private:
   RasterPaintGeometry geometry_;
   std::uint64_t generation_{};
   std::uint64_t serial_{};
+  std::uint64_t inputSerial_{};
   std::uint64_t observedSerial_{};
+  std::int64_t inFlightRows_{};
   bool visible_{};
   bool closed_{};
   bool retry_{};
@@ -795,7 +837,7 @@ std::expected<void, ManagedError> setMixedDocumentModel(ManagedScene &scene, Nod
       return;
     }
 
-    if (!detail::bump(state)) {
+    if (!detail::bumpNavigation(state)) {
       error = SourceError::IDENTITY_EXHAUSTED;
 
       return;
@@ -848,7 +890,7 @@ std::expected<void, ManagedError> revealMixedDocument(ManagedScene &scene, Node<
       return;
     }
 
-    if (detail::bump(state)) {
+    if (detail::bumpNavigation(state)) {
       state.reveal = anchor;
       state.rows = 0;
       state.home = false;
