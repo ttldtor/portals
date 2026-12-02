@@ -4,82 +4,74 @@
 
 Explore the controls below and follow a card to its guide. Some images show a composition of several controls; the linked guide explains the featured control or layout.
 
+Cards show the dark theme. Follow each guide for complete programs, light-theme variants of updated demonstrations and styling references.
+
 ## Input and selection
 
 \htmlonly
 <div class="widget-gallery-grid">
   <article class="widget-gallery-card"><h3><a href="md_docs_2line-edit.html">Single-line input — LineEdit</a></h3><a href="md_docs_2line-edit.html" tabindex="-1"><img loading="lazy" decoding="async" src="images/line-edit-guide.png" alt="LineEdit"></a><p>Edit a single line of text.</p></article>
-  <article class="widget-gallery-card"><h3><a href="button-guide.html">Button</a></h3><a href="button-guide.html" tabindex="-1"><img loading="lazy" decoding="async" src="images/first-application.png" alt="Save and Clear draft buttons in the quick-note form."></a><p>Save and Clear draft buttons in the quick-note form.</p></article>
-  <article class="widget-gallery-card"><h3><a href="choices.html">ComboBox and DropDown</a></h3><a href="choices.html" tabindex="-1"><img loading="lazy" decoding="async" src="images/choices.png" alt="Destination, delivery and palette choices"></a><p>Choose a row from a model.</p></article>
-  <article class="widget-gallery-card"><h3><a href="radio-group.html">RadioGroup</a></h3><a href="radio-group.html" tabindex="-1"><img loading="lazy" decoding="async" src="images/radio-group.png" alt="Radio group example"></a><p>Select one option.</p></article>
-  <article class="widget-gallery-card"><h3><a href="sliders.html">Sliders</a></h3><a href="sliders.html" tabindex="-1"><img loading="lazy" decoding="async" src="images/slider-skins-dark.png" alt="Volume slider"></a><p>Adjust a bounded numeric value.</p></article>
-  <article class="widget-gallery-card"><h3><a href="spin-boxes.html">Numeric editors</a></h3><a href="spin-boxes.html" tabindex="-1"><img loading="lazy" decoding="async" src="images/spin-boxes-dark.png" alt="Numeric editors in a dark theme"></a><p>Enter a bounded numeric value.</p></article>
-  <article class="widget-gallery-card"><h3><a href="switch-guide.html">Switch</a></h3><a href="switch-guide.html" tabindex="-1"><img loading="lazy" decoding="async" src="images/switch.png" alt="Boolean switch example"></a><p>Change a Boolean value.</p></article>
+  <article class="widget-gallery-card"><h3><a href="password-guide.html">Password</a></h3><a href="password-guide.html" tabindex="-1"><img loading="lazy" decoding="async" src="images/password-guide.png" alt="Password"></a><p>Enter a secret with masked characters.</p></article>
+  <article class="widget-gallery-card"><h3><a href="button-guide.html">Button</a></h3><a href="button-guide.html" tabindex="-1"><img loading="lazy" decoding="async" src="images/first-application.png" alt="Save and Clear draft buttons in the quick-note form."></a><p>Save or clear a draft with an explicit action.</p></article>
+  <article class="widget-gallery-card"><h3><a href="check-box-guide.html">CheckBox</a></h3><a href="check-box-guide.html" tabindex="-1"><img loading="lazy" decoding="async" src="images/check-box-guide.png" alt="CheckBox"></a><p>Choose independent on/off options.</p></article>
+  <article class="widget-gallery-card"><h3><a href="three-state-guide.html">ThreeState</a></h3><a href="three-state-guide.html" tabindex="-1"><img loading="lazy" decoding="async" src="images/three-state-guide.png" alt="ThreeState"></a><p>Represent checked, unchecked and mixed selections.</p></article>
+  <article class="widget-gallery-card"><h3><a href="switch-guide.html">Switch</a></h3><a href="switch-guide.html" tabindex="-1"><img loading="lazy" decoding="async" src="images/switch-settings-dark.gif" alt="Boolean switch example"></a><p>Turn a setting on or off immediately.</p></article>
+  <article class="widget-gallery-card"><h3><a href="radio-group.html">RadioGroup</a></h3><a href="radio-group.html" tabindex="-1"><img loading="lazy" decoding="async" src="images/radio-group.png" alt="Radio group example"></a><p>Choose one option from a group.</p></article>
+  <article class="widget-gallery-card"><h3><a href="choices.html">ComboBox and DropDown</a></h3><a href="choices.html" tabindex="-1"><img loading="lazy" decoding="async" src="images/choices.png" alt="Destination, delivery and palette choices"></a><p>Choose a city or delivery option from a model.</p></article>
+  <article class="widget-gallery-card"><h3><a href="sliders.html">Sliders</a></h3><a href="sliders.html" tabindex="-1"><img loading="lazy" decoding="async" src="images/slider-skins-dark.png" alt="Volume slider"></a><p>Adjust a bounded numeric value with a thumb.</p></article>
+  <article class="widget-gallery-card"><h3><a href="spin-boxes.html">Numeric editors</a></h3><a href="spin-boxes.html" tabindex="-1"><img loading="lazy" decoding="async" src="images/spin-boxes-dark.png" alt="Numeric editors in a dark theme"></a><p>Type a number or use the adjacent step buttons.</p></article>
+  <article class="widget-gallery-card"><h3><a href="form-fields.html">FormField</a></h3><a href="form-fields.html" tabindex="-1"><img loading="lazy" decoding="async" src="images/form-field-guide.png" alt="FormField"></a><p>Label and validate an editor, with help and errors.</p></article>
 </div>
 \endhtmlonly
 
-## Layout and scrolling
+## Data and documents
 
 \htmlonly
 <div class="widget-gallery-grid">
-  <article class="widget-gallery-card"><h3><a href="md_docs_2layout.html">Responsive layout</a></h3><a href="md_docs_2layout.html" tabindex="-1"><img loading="lazy" decoding="async" src="images/responsive-layout.png" alt="Resizable work queue layout"></a><p>Arrange controls as the available space changes.</p></article>
-  <article class="widget-gallery-card"><h3><a href="md_docs_2layout.html">Layout spacers</a></h3><a href="md_docs_2layout.html" tabindex="-1"><img loading="lazy" decoding="async" src="images/layout-spacers.png" alt="Controls arranged with layout spacers"></a><p>Distribute space between controls.</p></article>
-  <article class="widget-gallery-card"><h3><a href="border-guide.html">Frames and titles</a></h3><a href="border-guide.html" tabindex="-1"><img loading="lazy" decoding="async" src="images/frame-styles.png" alt="Frame patterns and title decorations"></a><p>Explore frames and title decorations.</p></article>
-  <article class="widget-gallery-card"><h3><a href="scroll-controls.html">Scrollbars</a></h3><a href="scroll-controls.html" tabindex="-1"><img loading="lazy" decoding="async" src="images/scrollbar-gallery.png" alt="Scrollbar examples"></a><a href="scroll-controls.html" tabindex="-1"><img loading="lazy" decoding="async" src="images/scroll-arrows.png" alt="Scrollbar arrow examples"></a><p>Scroll content with independently configurable track, thumb and arrows.</p></article>
-</div>
-\endhtmlonly
-
-## Menus and feedback
-
-\htmlonly
-<div class="widget-gallery-grid">
-  <article class="widget-gallery-card"><h3><a href="menus.html">Menus and commands</a></h3><a href="menus.html" tabindex="-1"><img loading="lazy" decoding="async" src="images/commands.png" alt="Command desk with Clear selected"></a><p>Share actions between menus, buttons and keys.</p></article>
-  <article class="widget-gallery-card"><h3><a href="menus.html">Popup menus</a></h3><a href="menus.html" tabindex="-1"><img loading="lazy" decoding="async" src="images/popup-menu.png" alt="Popup submenu opening at the viewport edge"></a><p>Choose commands from a popup menu.</p></article>
-  <article class="widget-gallery-card"><h3><a href="status-bar-guide.html">Status bar</a></h3><a href="status-bar-guide.html" tabindex="-1"><img loading="lazy" decoding="async" src="images/status-bar.png" alt="Status sections with a saved value"></a><p>Show status information in sections.</p></article>
-</div>
-\endhtmlonly
-
-Scrollbar customization: [complete properties, glyphs and styling priorities](scroll-controls.md#scrollbar-styling-reference).
-
-## More controls and patterns
-
-| Need | Guide |
-|---|---|
-| Validate a labeled editor | [Form fields](form-fields.md) |
-| Search a document | [FindBar](find-bar.md) |
-| Show loading, empty and error states | [Data presentation](data-presentation.md) |
-| Show a loading indicator | [Loading indicators](loading-indicators.md) |
-| Display a large list or table | [Virtual lists](virtual-list.md) · [Virtual tables](virtual-table.md) |
-| Display a text log or chart | [LogView](log-view.md) · [Charts](chart.md) |
-| Show dialogs or notifications | [Dialogs](dialogs.md) · [Notifications](notifications.md) |
-
-The linked guides include recordings where available and instructions for running the examples.
-
-
-## More controls: native examples
-
-\htmlonly
-<div class="widget-gallery-grid">
-  <article class="widget-gallery-card"><h3><a href="check-box-guide.html">CheckBox</a></h3><a href="check-box-guide.html" tabindex="-1"><img loading="lazy" decoding="async" src="images/check-box-guide.png" alt="CheckBox"></a></article>
-  <article class="widget-gallery-card"><h3><a href="label-guide.html">Label</a></h3><a href="label-guide.html" tabindex="-1"><img loading="lazy" decoding="async" src="images/check-box-guide.png" alt="The Unchecked label displays the checkbox state."></a><p>The Unchecked label displays the checkbox state.</p></article>
-  <article class="widget-gallery-card"><h3><a href="three-state-guide.html">ThreeState</a></h3><a href="three-state-guide.html" tabindex="-1"><img loading="lazy" decoding="async" src="images/three-state-guide.png" alt="ThreeState"></a></article>
-  <article class="widget-gallery-card"><h3><a href="password-guide.html">Password</a></h3><a href="password-guide.html" tabindex="-1"><img loading="lazy" decoding="async" src="images/password-guide.png" alt="Password"></a></article>
-  <article class="widget-gallery-card"><h3><a href="form-fields.html">FormField</a></h3><a href="form-fields.html" tabindex="-1"><img loading="lazy" decoding="async" src="images/form-field-guide.png" alt="FormField"></a></article>
-  <article class="widget-gallery-card"><h3><a href="find-bar.html">FindBar</a></h3><a href="find-bar.html" tabindex="-1"><img loading="lazy" decoding="async" src="images/findbar-notes-dark.gif" alt="FindBar"></a></article>
-  <article class="widget-gallery-card"><h3><a href="md_docs_2virtual-list.html">VirtualList</a></h3><a href="md_docs_2virtual-list.html" tabindex="-1"><img loading="lazy" decoding="async" src="images/virtual-list-guide.png" alt="VirtualList"></a></article>
-  <article class="widget-gallery-card"><h3><a href="md_docs_2virtual-table.html">VirtualTable</a></h3><a href="md_docs_2virtual-table.html" tabindex="-1"><img loading="lazy" decoding="async" src="images/virtual-table-guide.png" alt="VirtualTable"></a></article>
-  <article class="widget-gallery-card"><h3><a href="virtual-rows.html">Interactive virtual rows</a></h3><a href="virtual-rows.html" tabindex="-1"><img loading="lazy" decoding="async" src="images/virtual-rows.png" alt="Interactive virtual rows"></a><p>Check, edit and remove model records with ordinary controls.</p></article>
-  <article class="widget-gallery-card"><h3><a href="md_docs_2chart.html">Chart</a></h3><a href="md_docs_2chart.html" tabindex="-1"><img loading="lazy" decoding="async" src="images/chart-market-dark.gif" alt="Chart"></a></article>
-  <article class="widget-gallery-card"><h3><a href="log-view.html">LogView</a></h3><a href="log-view.html" tabindex="-1"><img loading="lazy" decoding="async" src="images/log-view-guide.png" alt="LogView"></a></article>
+  <article class="widget-gallery-card"><h3><a href="md_docs_2virtual-list.html">VirtualList</a></h3><a href="md_docs_2virtual-list.html" tabindex="-1"><img loading="lazy" decoding="async" src="images/view-models-guide.gif" alt="VirtualList"></a><p>Browse cities in the left list; the adjacent table shares the model.</p></article>
+  <article class="widget-gallery-card"><h3><a href="md_docs_2virtual-table.html">VirtualTable</a></h3><a href="md_docs_2virtual-table.html" tabindex="-1"><img loading="lazy" decoding="async" src="images/view-models-guide.gif" alt="VirtualTable"></a><p>Compare cities and orders in the right table, beside the linked list.</p></article>
+  <article class="widget-gallery-card"><h3><a href="virtual-rows.html">Interactive virtual rows</a></h3><a href="virtual-rows.html" tabindex="-1"><img loading="lazy" decoding="async" src="images/virtual-rows.gif" alt="Interactive virtual rows"></a><p>Check, edit and remove records with ordinary controls.</p></article>
+  <article class="widget-gallery-card"><h3><a href="log-view.html">LogView</a></h3><a href="log-view.html" tabindex="-1"><img loading="lazy" decoding="async" src="images/log-models-guide.gif" alt="LogView"></a><p>Switch log sources and return to the saved reading position.</p></article>
   <article class="widget-gallery-card"><h3><a href="document-view.html">DocumentView</a></h3><a href="document-view.html" tabindex="-1"><img loading="lazy" decoding="async" src="images/document-view.png" alt="DocumentView"></a><p>Read large text sources through bounded background windows.</p></article>
-  <article class="widget-gallery-card"><h3><a href="gauge-guide.html">Gauge</a></h3><a href="gauge-guide.html" tabindex="-1"><img loading="lazy" decoding="async" src="images/gauge-guide.png" alt="Gauge"></a></article>
-  <article class="widget-gallery-card"><h3><a href="md_docs_2grid.html">Grid</a></h3><a href="md_docs_2grid.html" tabindex="-1"><img loading="lazy" decoding="async" src="images/grid-guide.png" alt="Grid"></a></article>
-  <article class="widget-gallery-card"><h3><a href="dialogs.html">Dialog</a></h3><a href="dialogs.html" tabindex="-1"><img loading="lazy" decoding="async" src="images/dialog-guide.png" alt="Dialog"></a></article>
-  <article class="widget-gallery-card"><h3><a href="notifications.html">Toast</a></h3><a href="notifications.html" tabindex="-1"><img loading="lazy" decoding="async" src="images/notifications-lifecycle-dark.gif" alt="Toast"></a></article>
-  <article class="widget-gallery-card"><h3><a href="loading-indicators.html">Spinner</a></h3><a href="loading-indicators.html" tabindex="-1"><img loading="lazy" decoding="async" src="images/loading-indicator-presets.png" alt="Spinner"></a></article>
-  <article class="widget-gallery-card"><h3><a href="key-help.html">KeyHints and HelpView</a></h3><a href="key-help.html" tabindex="-1"><img loading="lazy" decoding="async" src="images/help-view-guide.png" alt="KeyHints and HelpView"></a></article>
-  <article class="widget-gallery-card"><h3><a href="theme-selector.html">ThemeSelector</a></h3><a href="theme-selector.html" tabindex="-1"><img loading="lazy" decoding="async" src="images/theme-selector-guide.png" alt="ThemeSelector"></a></article>
-  <article class="widget-gallery-card"><h3><a href="data-presentation.html">DataStateView</a></h3><a href="data-presentation.html" tabindex="-1"><img loading="lazy" decoding="async" src="images/data-state-guide.png" alt="DataStateView"></a></article>
+  <article class="widget-gallery-card"><h3><a href="find-bar.html">FindBar</a></h3><a href="find-bar.html" tabindex="-1"><img loading="lazy" decoding="async" src="images/findbar-notes-dark.gif" alt="FindBar"></a><p>Search notes with a separate query and match controls.</p></article>
+  <article class="widget-gallery-card"><h3><a href="md_docs_2chart.html">Chart</a></h3><a href="md_docs_2chart.html" tabindex="-1"><img loading="lazy" decoding="async" src="images/chart-market-dark.gif" alt="Chart"></a><p>Compare prices, averages, volume and RSI in linked panels.</p></article>
+</div>
+\endhtmlonly
+
+## Loading and feedback
+
+\htmlonly
+<div class="widget-gallery-grid">
+  <article class="widget-gallery-card"><h3><a href="data-presentation.html">DataStateView</a></h3><a href="data-presentation.html" tabindex="-1"><img loading="lazy" decoding="async" src="images/data-state-dark.gif" alt="DataStateView"></a><p>Present loading, results, empty outcomes and retry.</p></article>
+  <article class="widget-gallery-card"><h3><a href="loading-indicators.html">Spinner</a></h3><a href="loading-indicators.html" tabindex="-1"><img loading="lazy" decoding="async" src="images/loading-indicators-dark.gif" alt="Spinner"></a><p>Compare all twelve animations for work without a known percentage.</p></article>
+  <article class="widget-gallery-card"><h3><a href="gauge-guide.html">Gauge</a></h3><a href="gauge-guide.html" tabindex="-1"><img loading="lazy" decoding="async" src="images/progress-workbench-dark.gif" alt="Gauge"></a><p>Display known progress; buttons change the underlying value.</p></article>
+  <article class="widget-gallery-card"><h3><a href="status-bar-guide.html">Status bar</a></h3><a href="status-bar-guide.html" tabindex="-1"><img loading="lazy" decoding="async" src="images/status-bar.png" alt="Status sections with a saved value"></a><p>Keep document status and key hints at the bottom of the window.</p></article>
+  <article class="widget-gallery-card"><h3><a href="notifications.html">Toast</a></h3><a href="notifications.html" tabindex="-1"><img loading="lazy" decoding="async" src="images/notifications-lifecycle-dark.gif" alt="Toast"></a><p>Report actions and offer Undo without blocking the form.</p></article>
+</div>
+\endhtmlonly
+
+## Menus, windows and help
+
+\htmlonly
+<div class="widget-gallery-grid">
+  <article class="widget-gallery-card"><h3><a href="menus.html">Menus and commands</a></h3><a href="menus.html" tabindex="-1"><img loading="lazy" decoding="async" src="images/commands.png" alt="Command desk with Clear selected"></a><p>Share commands between a menu, buttons and keys.</p></article>
+  <article class="widget-gallery-card"><h3><a href="menus.html">Popup menus</a></h3><a href="menus.html" tabindex="-1"><img loading="lazy" decoding="async" src="images/popup-menu-dark.gif" alt="Popup submenu opening at the viewport edge"></a><p>Open contextual commands and nested submenus over content.</p></article>
+  <article class="widget-gallery-card"><h3><a href="dialogs.html">Dialog</a></h3><a href="dialogs.html" tabindex="-1"><img loading="lazy" decoding="async" src="images/dialog-guide.png" alt="Dialog"></a><p>Ask for a decision in a separate modal window.</p></article>
+  <article class="widget-gallery-card"><h3><a href="key-help.html">KeyHints and HelpView</a></h3><a href="key-help.html" tabindex="-1"><img loading="lazy" decoding="async" src="images/help-view-guide.png" alt="KeyHints and HelpView"></a><p>Show shortcut hints and the full list of registered commands.</p></article>
+  <article class="widget-gallery-card"><h3><a href="theme-selector.html">ThemeSelector</a></h3><a href="theme-selector.html" tabindex="-1"><img loading="lazy" decoding="async" src="images/theme-selector-guide.png" alt="ThemeSelector"></a><p>Preview and select a theme for the current scene.</p></article>
+</div>
+\endhtmlonly
+
+## Layout, text and scrolling
+
+\htmlonly
+<div class="widget-gallery-grid">
+  <article class="widget-gallery-card"><h3><a href="label-guide.html">Label</a></h3><a href="label-guide.html" tabindex="-1"><img loading="lazy" decoding="async" src="images/check-box-guide.png" alt="The Unchecked label displays the checkbox state."></a><p>Display text or reflect a control value in a label.</p></article>
+  <article class="widget-gallery-card"><h3><a href="md_docs_2layout.html">Responsive layout</a></h3><a href="md_docs_2layout.html" tabindex="-1"><img loading="lazy" decoding="async" src="images/responsive-layout.png" alt="Resizable work queue layout"></a><p>Rearrange controls when the available space changes.</p></article>
+  <article class="widget-gallery-card"><h3><a href="md_docs_2layout.html">Layout spacers</a></h3><a href="md_docs_2layout.html" tabindex="-1"><img loading="lazy" decoding="async" src="images/layout-spacers.png" alt="Controls arranged with layout spacers"></a><p>Distribute free space between controls.</p></article>
+  <article class="widget-gallery-card"><h3><a href="md_docs_2grid.html">Grid</a></h3><a href="md_docs_2grid.html" tabindex="-1"><img loading="lazy" decoding="async" src="images/grid-guide.png" alt="Grid"></a><p>Align controls in rows and columns.</p></article>
+  <article class="widget-gallery-card"><h3><a href="border-guide.html">Frames and titles</a></h3><a href="border-guide.html" tabindex="-1"><img loading="lazy" decoding="async" src="images/frame-styles.png" alt="Frame patterns and title decorations"></a><p>Give a group a visible boundary and title.</p></article>
+  <article class="widget-gallery-card"><h3><a href="scroll-controls.html">Scrollbars</a></h3><a href="scroll-controls.html" tabindex="-1"><img loading="lazy" decoding="async" src="images/scrollbar-gallery.png" alt="Scrollbar examples"></a><a href="scroll-controls.html" tabindex="-1"><img loading="lazy" decoding="async" src="images/scroll-arrows.png" alt="Scrollbar arrow examples"></a><p>Scroll content with configurable track, thumb and arrows.</p></article>
 </div>
 \endhtmlonly
 

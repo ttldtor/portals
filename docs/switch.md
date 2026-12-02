@@ -7,9 +7,11 @@ Use a switch for a Boolean setting such as network on/off; a [CheckBox](check-bo
 Use `ui::toggle` to display and edit a boolean value. The public widget type is
 `Switch`; the factory name avoids the C++ keyword `switch`.
 
-![User toggles and programmatic updates](images/switch.gif)
+![User toggles and programmatic updates](images/switch-settings-dark.gif)
 
-[Still image](images/switch.png). The keyboard demonstration includes a read-only switch and programmatic updates that preserve the user-change count.
+![The same settings form in Latte.](images/switch-settings-light.gif)
+
+[Still image](images/switch-settings-dark.png). The keyboard demonstration includes a read-only switch and programmatic updates that preserve the user-change count.
 
 ## Complete program
 

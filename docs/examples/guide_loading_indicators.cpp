@@ -9,10 +9,13 @@
 int main() {
   using namespace portals;
   ui::Ref<Spinner> transfer;
+  ui::Ref<ThemeSelector> themes;
 
   // clang-format off
   return ui::scene(ui::vbox(
-    ui::label("Loading indicators | F10: quit"),
+    ui::hbox(LinearOptions{.gap = 2, .padding = {}},
+      ui::button("Themes", [themes] { return themes.open(); }),
+      ui::label("Loading indicators | F10: quit")),
     ui::hbox(
       ui::vbox(
         ui::spinner("dots").label("Dots"),
@@ -40,9 +43,12 @@ int main() {
         ui::button("Start", [transfer] { return transfer.start(); }),
         ui::button("Stop", [transfer] { return transfer.stop(); })))
       .framed("rounded", "Custom frames"),
-    ui::label("Animations show activity; they do not measure completed work.")).maxWidth(72))
+    ui::label("Animations show activity; they do not measure completed work.")).maxWidth(72),
+    ui::themeSelector(themes, {
+      {"nord", "Nord", nordTheme},
+      {"latte", "Latte", catppuccinLatteTheme}}))
     | ui::theme(nordTheme())
-    | ui::style("Spinner { foreground: #62b4d7; } Spinner:disabled { foreground: #808080; }")
+    | ui::style("Spinner { bold: true; }")
     | ui::onKey("F10 | Ctrl+C", ui::quit)
     | ui::runApp();
   // clang-format on
