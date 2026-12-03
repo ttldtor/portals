@@ -42,7 +42,11 @@ struct EditAccess {
 
   template <class Row>
   static std::expected<SourceStamp, TreeError>
-  sourceSession(const std::shared_ptr<portals::detail::ManagedModelSource> &source) {
+  sourceSession(const std::shared_ptr<portals::detail::ManagedModelSource> &source, SourceStamp generic = {}) {
+    if (!source && generic.instance && generic.epoch) {
+      return generic;
+    }
+
     const auto typed = std::dynamic_pointer_cast<portals::detail::ManagedModelSourceOf<Row>>(source);
     if (!typed || typed->retired || !typed->model) {
       return std::unexpected(TreeError::CLOSED);
@@ -757,7 +761,14 @@ struct EditState final : portals::detail::EditNavigationParticipant, std::enable
   std::uint64_t nextGeneration{1};
   std::size_t bytes{};
   const std::thread::id ownerThread{std::this_thread::get_id()};
-  bool preparingTargets{};
+
+  struct PreparedTarget {
+    NavigationPosition position;
+    std::shared_ptr<portals::detail::ManagedModelSource> source;
+    SourceStamp incarnation;
+  };
+
+  const PreparedTarget *preparingTarget{};
   bool accounting{};
   bool registered{};
   bool endpointClosed{};
@@ -887,6 +898,20 @@ struct EditState final : portals::detail::EditNavigationParticipant, std::enable
     return position;
   }
 
+  std::expected<SourceStamp, TreeError> currentIncarnation() const {
+    if (fixed) {
+      return fixed->sourceSession;
+    }
+
+    auto record = EditAccess::context(managed);
+
+    if (!record) {
+      return std::unexpected(record.error());
+    }
+
+    return EditAccess::sourceSession<Row>((*record)->model.lock(), (*record)->session);
+  }
+
   void prunePristine(const NavigationPosition &target, SourceStamp sourceIdentity) {
     std::vector<std::shared_ptr<EditEntryBase>> retired(0);
     retired.reserve(entries.size());
@@ -949,35 +974,81 @@ struct EditState final : portals::detail::EditNavigationParticipant, std::enable
       return std::unexpected(TreeError::WOULD_BLOCK);
     }
     auto actualSource = nextSource ? nextSource : fixed ? fixed->source : nullptr;
-    if (!actualSource && !fixed) {
-      auto record = EditAccess::context(managed);
-      if (!record) {
-        return std::unexpected(record.error());
+    std::shared_ptr<portals::detail::ManagedNavigationRecord> record;
+    SourceStamp genericSession;
+
+    if (!fixed) {
+      auto context = EditAccess::context(managed);
+
+      if (!context) {
+        return std::unexpected(context.error());
       }
-      actualSource = (*record)->model.lock();
+
+      record = *context;
+
+      if (preparingTarget) {
+        // Missing finite source is legitimate only for this validated prospective target.
+        if (position != preparingTarget->position || nextSource != preparingTarget->source) {
+          return std::unexpected(TreeError::WOULD_BLOCK);
+        }
+
+        actualSource = preparingTarget->source;
+        genericSession = preparingTarget->incarnation;
+      } else {
+        actualSource = actualSource ? actualSource : record->model.lock();
+        genericSession = record->session;
+
+        if (position.resource != record->resource) {
+          return std::unexpected(TreeError::WOULD_BLOCK);
+        }
+      }
     }
+
     auto incarnation = fixed ? std::expected<SourceStamp, TreeError>(fixed->sourceSession)
-                             : EditAccess::sourceSession<Row>(actualSource);
+                             : EditAccess::sourceSession<Row>(actualSource, genericSession);
+
     if (!incarnation) {
       return std::unexpected(incarnation.error());
     }
+
+    if (!fixed && !actualSource && !definition->endpoint) {
+      return std::unexpected(TreeError::INVALID_ARGUMENT);
+    }
+
     for (const auto &base : entries) {
       if (base->target.resource == position.resource && base->target.row == *position.row &&
           base->target.field == definition->key && base->target.sourceSession == *incarnation && !base->discarded) {
         auto value = std::dynamic_pointer_cast<EditEntry<Row, Value>>(base);
+
         return value ? std::expected<std::shared_ptr<EditEntry<Row, Value>>, TreeError>(std::move(value))
                      : std::unexpected(TreeError::INVALID_ARGUMENT);
       }
     }
+
     if (accounting) {
       return std::unexpected(TreeError::WOULD_BLOCK);
     }
-    if (preparingTargets && !nextSource) {
-      return std::unexpected(TreeError::WOULD_BLOCK);
-    }
-    if (!preparingTargets) {
+
+    if (!preparingTarget) {
       prunePristine(position, *incarnation);
     }
+
+    const auto operation = record ? record->operation : 0;
+    const auto navigationSequence = record ? record->sequence : 0;
+    const auto session = record ? record->session : SourceStamp{};
+    auto live = [&]() -> std::expected<void, TreeError> {
+      if (endpointClosed || (record && (record->closed || record->lifetime.expired()))) {
+        return std::unexpected(TreeError::CLOSED);
+      }
+
+      if (record &&
+          (record->operation != operation || record->sequence != navigationSequence || record->session != session)) {
+        return std::unexpected(TreeError::WOULD_BLOCK);
+      }
+
+      return {};
+    };
+
     auto value = std::make_shared<EditEntry<Row, Value>>();
     value->owner = this->shared_from_this();
     value->definition = definition;
@@ -996,20 +1067,29 @@ struct EditState final : portals::detail::EditNavigationParticipant, std::enable
       }
     }
     auto ready = value->refresh();
-    if (!ready) {
-      return std::unexpected(ready.error());
+    auto valid = live();
+
+    if (!valid || !ready) {
+      return std::unexpected(!valid ? valid.error() : ready.error());
     }
+
     auto size = value->endpoint->ownedBytes(*value->accepted);
-    if (!size) {
-      return std::unexpected(size.error());
+
+    valid = live();
+
+    if (!valid || !size) {
+      return std::unexpected(!valid ? valid.error() : size.error());
     }
     if (options.maxRetainedBytes < sizeof(*value) || *size > options.maxRetainedBytes - sizeof(*value)) {
       return std::unexpected(TreeError::NODE_LIMIT);
     }
     entries.reserve(entries.size() + 1);
     auto initialCharge = value->retainedCharge(nullptr, 0);
-    if (!initialCharge) {
-      return std::unexpected(initialCharge.error());
+
+    valid = live();
+
+    if (!valid || !initialCharge) {
+      return std::unexpected(!valid ? valid.error() : initialCharge.error());
     }
     auto credit = admit(*value, *initialCharge, false);
     if (!credit) {
@@ -1045,39 +1125,66 @@ struct EditState final : portals::detail::EditNavigationParticipant, std::enable
         }
       }
     }
-    if (next && next->row && next->resolution == PositionResolution::EXACT) {
-      auto incarnation = EditAccess::sourceSession<Row>(source);
+    if (next && next->kind == PositionKind::ITEM && next->row &&
+        (next->resolution == PositionResolution::EXACT || next->resolution == PositionResolution::NEAREST)) {
+      auto context = EditAccess::context(managed);
+
+      if (!context) {
+        return std::unexpected(context.error());
+      }
+
+      const auto *transition = (*context)->editTransition;
+
+      if (!transition || transition->position != next || transition->source != source) {
+        return std::unexpected(TreeError::WOULD_BLOCK);
+      }
+
+      auto incarnation = EditAccess::sourceSession<Row>(source, transition->session);
+
       if (!incarnation) {
         return std::unexpected(incarnation.error());
       }
-      prunePristine(*next, *incarnation);
+
+      PreparedTarget target{*next, source, *incarnation};
+
+      // A newly selected nearest row is concrete; old retained targets remain exact and unchanged.
+      target.position.resolution = PositionResolution::EXACT;
+      prunePristine(target.position, *incarnation);
+
       const auto previousCount = entries.size();
 
       struct Preparing {
-        bool &active;
+        const PreparedTarget *&target;
+        const PreparedTarget *previous;
 
         ~Preparing() {
-          active = false;
+          target = previous;
         }
-      } guard{preparingTargets};
+      } guard{preparingTarget, preparingTarget};
 
-      preparingTargets = true;
+      preparingTarget = &target;
+
       auto prepareTargets = [&]() -> std::expected<void, TreeError> {
         for (const auto &definition : retainedDefinitions) {
-          auto admitted = definition->prepare(*next, source);
+          auto admitted = definition->prepare(target.position, source);
+
           if (!admitted) {
             return admitted;
           }
         }
+
         for (const auto &weak : retainedBindings) {
           auto binding = weak.lock();
+
           if (binding && !binding->closed && binding->preflight) {
-            auto admitted = binding->preflight(*next, source);
+            auto admitted = binding->preflight(target.position, source);
+
             if (!admitted) {
               return admitted;
             }
           }
         }
+
         return {};
       };
       auto admitted = prepareTargets();
@@ -1111,9 +1218,16 @@ struct EditState final : portals::detail::EditNavigationParticipant, std::enable
     if (!position) {
       return std::unexpected(position.error());
     }
+    auto incarnation = currentIncarnation();
+
+    if (!incarnation) {
+      return std::unexpected(incarnation.error());
+    }
+
     const auto retainedEntries = entries;
     for (const auto &entry : retainedEntries) {
-      if (entry->target.resource != position->resource || position->row != entry->target.row || !entry->hasDraft()) {
+      if (entry->target.resource != position->resource || position->row != entry->target.row ||
+          entry->target.sourceSession != *incarnation || !entry->hasDraft()) {
         continue;
       }
       auto result = entry->commit();

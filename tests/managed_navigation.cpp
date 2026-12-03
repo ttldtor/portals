@@ -917,3 +917,93 @@ TEST_CASE("a native cancellation reentry refreshes latest current after removing
   fixture.checkQuiet();
 }
 } // namespace
+
+TEST_CASE("generic source checkpoints restore channels and reset has explicit precedence") {
+  Fixture fixture;
+  auto navigation = take(fixture.scene->navigation(RESOURCE, SESSION));
+  const ModelResource other{{101, 2}, 3};
+  const SourceStamp incarnation{102, 4};
+  auto bookmark = take(ModelBookmark::create(RESOURCE, {PositionKind::ITEM, {2, 1}, 0, 1}));
+  take(navigation.setCurrent(bookmark));
+  take(navigation.setSelection(std::array{RowId{2, 1}, RowId{3, 1}}));
+  take(navigation.setReadingAnchor(bookmark));
+  auto initial = take(ModelBookmark::create(other, {PositionKind::ITEM, {7, 2}, 0, 1}));
+  take(navigation.setSource(other, incarnation, initial));
+  CHECK(current(navigation) == RowId{7, 2});
+  CHECK(take(take(navigation.selection()).snapshot())->value.rows().empty());
+  CHECK_FALSE(take(navigation.readingBookmark()));
+  take(navigation.setSource(RESOURCE, SESSION));
+  CHECK(current(navigation) == RowId{2, 1});
+  CHECK(take(take(navigation.selection()).snapshot())->value.rows().size() == 2);
+  REQUIRE(take(navigation.readingBookmark()));
+  CHECK(take(navigation.readingBookmark())->resource() == bookmark.resource());
+  CHECK(take(navigation.readingBookmark())->position().row == bookmark.position().row);
+  take(navigation.setSource(RESOURCE, SESSION, {}, {.restore = ModelRestorePolicy::RESET}));
+  CHECK_FALSE(current(navigation));
+  CHECK(take(take(navigation.selection()).snapshot())->value.rows().empty());
+  CHECK_FALSE(take(navigation.readingBookmark()));
+}
+
+TEST_CASE("generic source checkpoint capacity failure preserves request and all installed channels") {
+  Fixture fixture;
+  auto navigation = take(fixture.scene->navigation(RESOURCE, SESSION, {.maxCheckpointBytes = 1}));
+  auto bookmark = take(ModelBookmark::create(RESOURCE, {PositionKind::ITEM, {2, 1}, 0, 1}));
+  take(navigation.setCurrent(bookmark));
+  auto request = take(navigation.beginResolve(2));
+  auto stop = take(navigation.stopToken());
+  CHECK_FALSE(navigation.setSource({{101, 2}, 3}, {102, 4}));
+  CHECK(current(navigation) == RowId{2, 1});
+  CHECK_FALSE(stop.stop_requested());
+  CHECK(take(navigation.applyReply(
+    {RESOURCE, SESSION, 2, request.sequence, PositionResolution::EXACT, {PositionKind::ITEM, {3, 1}, 0, 2}})));
+}
+
+TEST_CASE("generic source cancellation callback observes installed destination and may navigate again") {
+  Fixture fixture;
+  auto navigation = take(fixture.scene->navigation(RESOURCE, SESSION));
+  take(navigation.setCurrent(take(ModelBookmark::create(RESOURCE, {PositionKind::ITEM, {2, 1}, 0, 1}))));
+  take(navigation.beginResolve(2));
+  const ModelResource other{{101, 2}, 3};
+  const SourceStamp incarnation{102, 4};
+  bool observed{};
+  std::stop_callback callback(take(navigation.stopToken()), [&] {
+    observed = true;
+    CHECK(take(navigation.bookmark())->resource() == other);
+    CHECK(take(take(navigation.current()).snapshot())->value.resource == other);
+    take(navigation.setCurrent(take(ModelBookmark::create(other, {PositionKind::ITEM, {9, 2}, 0, 2}))));
+  });
+  take(
+    navigation.setSource(other, incarnation, take(ModelBookmark::create(other, {PositionKind::ITEM, {7, 2}, 0, 1}))));
+  CHECK(observed);
+  CHECK(current(navigation) == RowId{9, 2});
+}
+
+TEST_CASE("generic incarnation renewal advances only current snapshot and same source stays silent") {
+  Fixture fixture;
+  auto navigation = take(fixture.scene->navigation(RESOURCE, SESSION));
+  take(navigation.setCurrent(take(ModelBookmark::create(RESOURCE, {PositionKind::ITEM, {2, 1}, 0, 1}))));
+  const auto currentBefore = take(take(navigation.current()).snapshot());
+  const auto selectionBefore = take(take(navigation.selection()).snapshot());
+  const auto readingBefore = take(take(navigation.readingAnchor()).snapshot());
+  const SourceStamp reopened{SESSION.instance, SESSION.epoch + 1};
+  std::size_t deliveries{};
+  take(fixture.scene->observe(take(navigation.current()), [&](const NavigationPosition &) {
+    ++deliveries;
+  }));
+  fixture.prepare();
+  deliveries = 0;
+  take(navigation.setSource(RESOURCE, reopened));
+  const auto currentAfter = take(take(navigation.current()).snapshot());
+  CHECK(currentAfter->value == currentBefore->value);
+  CHECK(currentAfter->revision == currentBefore->revision + 1);
+  CHECK(take(take(navigation.selection()).snapshot()) == selectionBefore);
+  CHECK(take(take(navigation.readingAnchor()).snapshot()) == readingBefore);
+  fixture.prepare();
+  CHECK(deliveries == 1);
+  take(navigation.setSource(RESOURCE, reopened));
+  CHECK(take(take(navigation.current()).snapshot()) == currentAfter);
+  fixture.prepare();
+  CHECK(deliveries == 1);
+  take(navigation.setCurrent(*take(navigation.bookmark())));
+  CHECK(take(take(navigation.current()).snapshot()) == currentAfter);
+}

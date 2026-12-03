@@ -4,10 +4,12 @@
 #include <doctest.h>
 #include <portals/ui.hpp>
 #include <portals/ui_model_edit.hpp>
+#include <portals/ui_model_form.hpp>
 
 #include <array>
 #include <atomic>
 #include <cstdlib>
+#include <map>
 
 namespace {
 std::atomic<std::ptrdiff_t> editAllocationsBeforeFailure{-1};
@@ -1548,4 +1550,669 @@ TEST_CASE("readonly user text and Enter keep the actual application running and 
   CHECK(take(fixture.countryEditor.text().get()) == "AAY");
 }
 
+} // namespace
+
+namespace {
+class KeyedTextEndpoint final : public EditEndpoint<std::string> {
+public:
+  EditCapabilities capabilities() const noexcept override {
+    return {writable, true, false, false};
+  }
+
+  std::expected<EditRecord<std::string>, TreeError> read(ModelResource resource, RowId row) override {
+    ++reads;
+    if (onRead) {
+      onRead();
+    }
+    if (readFailure || refused == row) {
+      return std::unexpected(readFailure.value_or(TreeError::WOULD_BLOCK));
+    }
+    readTargets.emplace_back(resource, row);
+    auto &record = stored(resource, row);
+    return EditRecord<std::string>{std::make_shared<const std::string>(record.value), record.version};
+  }
+
+  std::expected<EditReceipt, TreeError> submit(EditRequest<std::string> request) override {
+    requests.push_back(request);
+    requestGenerations.push_back(backendGeneration);
+    if (!writable) {
+      return EditReceipt{request.target, EditStatus::READ_ONLY};
+    }
+    if (deferred) {
+      return EditReceipt{request.target, EditStatus::PENDING};
+    }
+    return accept(requests.size() - 1);
+  }
+
+  EditReceipt accept(std::size_t index) {
+    const auto &request = requests.at(index);
+    if (requestGenerations.at(index) != backendGeneration) {
+      return {request.target, EditStatus::CLOSED};
+    }
+    auto &record = stored(request.target.resource, request.target.row);
+    if (request.target.baseVersion != record.version) {
+      return {request.target, EditStatus::CONFLICT};
+    }
+    record.value = *request.value;
+    return {request.target, EditStatus::ACCEPTED, ++record.version};
+  }
+
+  std::expected<std::size_t, TreeError> ownedBytes(const std::string &value) const override {
+    return sizeof(value) + value.capacity() + 1;
+  }
+
+  struct Stored {
+    std::string value;
+    std::uint64_t version{1};
+  };
+
+  using Key = std::tuple<std::uint64_t, std::uint64_t, std::uint64_t, std::uint64_t, std::uint64_t>;
+
+  Stored &stored(ModelResource resource, RowId row) {
+    const Key key{resource.identity.instance, resource.identity.epoch, resource.lineage, row.value, row.generation};
+    return values.try_emplace(key, Stored{std::to_string(row.value), 1}).first->second;
+  }
+
+  std::map<Key, Stored> values;
+  std::vector<std::pair<ModelResource, RowId>> readTargets;
+  std::vector<EditRequest<std::string>> requests;
+  std::vector<std::uint64_t> requestGenerations;
+  std::function<void()> onRead;
+  std::optional<RowId> refused;
+  std::optional<TreeError> readFailure;
+  std::size_t reads{};
+  std::uint64_t backendGeneration{1};
+  bool deferred{};
+  bool writable{true};
+};
+
+TEST_CASE("foreign current metadata is refused before endpoint reads") {
+  Fixture fixture;
+  auto endpoint = std::make_shared<KeyedTextEndpoint>();
+  auto field = fixture.edit.field("foreign-check", &Contact::name, endpoint);
+  take(field.snapshot());
+  const auto reads = endpoint->reads;
+  auto foreign = take(ModelResource::create());
+  auto bookmark = take(ModelBookmark::create(foreign, {PositionKind::ITEM, {2, 1}, 0, 1}));
+  auto result = take(fixture.navigation.managed()).setCurrent(bookmark);
+  CHECK_FALSE(result);
+  CHECK(endpoint->reads == reads);
+  CHECK(take(fixture.navigation.currentRow()) == RowId{1, 1});
+}
+
+TEST_CASE("resolve destination read refusal preserves the installed ordinary field current") {
+  Fixture fixture;
+  auto endpoint = std::make_shared<KeyedTextEndpoint>();
+  auto field = fixture.edit.field("resolve-check", &Contact::name, endpoint);
+  take(field.snapshot());
+  auto navigation = take(fixture.navigation.managed());
+  const auto bookmark = *take(navigation.bookmark());
+  auto request = take(navigation.beginResolve(2));
+  endpoint->refused = RowId{2, 1};
+  auto result = navigation.applyReply({bookmark.resource(),
+                                       request.session,
+                                       2,
+                                       request.sequence,
+                                       PositionResolution::EXACT,
+                                       {PositionKind::ITEM, {2, 1}, 0, 2}});
+  CHECK_FALSE(result);
+  CHECK(take(fixture.navigation.currentRow()) == RowId{1, 1});
+}
+} // namespace
+
+namespace {
+constexpr ModelResource KEYED_RESOURCE{{9201, 2}, 3};
+constexpr SourceStamp KEYED_SESSION{9202, 4};
+constexpr RowId FAR_KEY{1ULL << 48, 7};
+
+ModelBookmark keyedBookmark(ModelResource resource, RowId row, std::uint64_t revision = 1) {
+  return take(ModelBookmark::create(resource, {PositionKind::ITEM, row, 0, revision}));
+}
+
+struct GenericFixture {
+  static constexpr SchedulerTime FRAME_STEP_MS = 50;
+  SchedulerTime now{};
+  std::unique_ptr<Application> app = take(Application::create({}, {[](void *context) noexcept {
+                                                                     return static_cast<GenericFixture *>(context)->now;
+                                                                   },
+                                                                   this}));
+  std::unique_ptr<ManagedScene> scene = take(ManagedScene::create(*app));
+  std::shared_ptr<KeyedTextEndpoint> endpoint;
+  ui::Navigation<Contact> navigation;
+  ui::EditSession<Contact> edit;
+  ui::EditField<Contact, std::string> name;
+  ui::Ref<FormField> formName;
+  ui::Ref<LineEdit> editor;
+
+  explicit GenericFixture(EditMode mode = EditMode::EXPLICIT, EditOptions options = {},
+                          std::shared_ptr<KeyedTextEndpoint> source = {})
+      : endpoint(source ? std::move(source) : std::make_shared<KeyedTextEndpoint>()),
+        navigation(ui::navigation<Contact>(KEYED_RESOURCE, KEYED_SESSION, keyedBookmark(KEYED_RESOURCE, FAR_KEY))) {
+    options.mode = mode;
+    edit = ui::edit(navigation, options);
+    name = edit.field("keyed.name", &Contact::name, endpoint);
+    CHECK(endpoint->reads == 0);
+    take(ui::mount(*scene, ui::form(edit, ui::field("Name", &Contact::name).key("keyed.name").reference(formName))));
+    editor = formName.editor();
+    paint();
+  }
+
+  void paint() {
+    take(scene->prepare(*app, {60, 12}));
+    const auto bounds = take(CellRect::from({}, {60, 12}));
+    std::optional<LayoutSnapshot> layout;
+    take(app->tree().frame([&] {
+      take(layoutTree(app->tree(), app->root(), bounds, bounds));
+      layout = take(LayoutSnapshot::capture(app->tree(), app->root()));
+    }));
+    take(scene->prepareViews(*app, *layout));
+    Sink sink;
+    take(app->tree().frame([&] {
+      take(app->tree().paint(editor.node(), sink));
+    }));
+  }
+
+  auto step() {
+    now += FRAME_STEP_MS;
+
+    return app->step();
+  }
+
+  ManagedNavigation managed() {
+    return take(navigation.managed());
+  }
+
+  void go(RowId row) {
+    take(managed().setCurrent(keyedBookmark(KEYED_RESOURCE, row)));
+    paint();
+  }
+
+  std::string text() {
+    return take(editor.text().get());
+  }
+};
+
+TEST_CASE("unknown extent form is cold and reads only its named selected field") {
+  GenericFixture fixture;
+  REQUIRE_FALSE(fixture.endpoint->readTargets.empty());
+  CHECK(fixture.endpoint->values.size() == 1);
+  for (const auto &[resource, row] : fixture.endpoint->readTargets) {
+    CHECK(resource == KEYED_RESOURCE);
+    CHECK(row == FAR_KEY);
+  }
+  CHECK(fixture.text() == std::to_string(FAR_KEY.value));
+  CHECK(take(fixture.name.snapshot()).target.sourceSession == KEYED_SESSION);
+
+  ReadyTerminal terminal;
+  ActiveSession cleanup{*fixture.app};
+  take(fixture.app->start(*fixture.scene, terminal));
+  cleanup.started = true;
+  CHECK_FALSE(take(fixture.step()).finished);
+  take(fixture.app->router().setFocus(fixture.editor.node()));
+  terminal.input = TextInputEvent{U'x'};
+  CHECK_FALSE(take(fixture.step()).finished);
+  CHECK(fixture.text().ends_with("x"));
+  CHECK(fixture.endpoint->values.size() == 1);
+}
+
+TEST_CASE("generic ordinary draft and undo history return to the exact current key") {
+  GenericFixture fixture;
+  const auto original = take(fixture.name.snapshot()).target;
+  take((fixture.editor.text() += " draft").result());
+  const auto draft = fixture.text();
+  fixture.go({2, 9});
+  CHECK(fixture.text() == "2");
+  fixture.go(FAR_KEY);
+  CHECK(fixture.text() == draft);
+  CHECK(take(fixture.name.snapshot()).target == original);
+  take(fixture.editor.undo().result());
+  CHECK(fixture.text() == std::to_string(FAR_KEY.value));
+  take(fixture.editor.redo().result());
+  CHECK(fixture.text() == draft);
+  take(fixture.edit.commit().result());
+  CHECK(fixture.endpoint->stored(KEYED_RESOURCE, FAR_KEY).value == draft);
+  CHECK(fixture.endpoint->requests.back().target.row == FAR_KEY);
+}
+
+TEST_CASE("generic read and credit refusals preserve current draft and pending navigation") {
+  GenericFixture fixture;
+  take((fixture.editor.text() += " draft").result());
+  auto request = take(fixture.managed().beginResolve(2));
+  auto stop = take(fixture.managed().stopToken());
+  fixture.endpoint->refused = RowId{2, 9};
+  CHECK_FALSE(fixture.managed().setCurrent(keyedBookmark(KEYED_RESOURCE, {2, 9})));
+  CHECK(take(fixture.navigation.currentRow()) == FAR_KEY);
+  CHECK_FALSE(stop.stop_requested());
+  CHECK(request.session == KEYED_SESSION);
+  fixture.endpoint->refused.reset();
+  const auto retained = fixture.name.state_->bytes;
+  fixture.name.state_->options.maxRetainedBytes = retained;
+  CHECK_FALSE(fixture.managed().setCurrent(keyedBookmark(KEYED_RESOURCE, {2, 9})));
+  CHECK(take(fixture.navigation.currentRow()) == FAR_KEY);
+  CHECK_FALSE(stop.stop_requested());
+  CHECK(fixture.text().ends_with(" draft"));
+}
+
+TEST_CASE("generic readonly destination is admitted before publication") {
+  auto endpoint = std::make_shared<KeyedTextEndpoint>();
+  endpoint->writable = false;
+  GenericFixture fixture(EditMode::EXPLICIT, {}, endpoint);
+  endpoint->refused = RowId{2, 9};
+  CHECK_FALSE(fixture.managed().setCurrent(keyedBookmark(KEYED_RESOURCE, {2, 9})));
+  CHECK(take(fixture.navigation.currentRow()) == FAR_KEY);
+  CHECK(fixture.text() == std::to_string(FAR_KEY.value));
+  CHECK(take(fixture.name.set("forbidden")) == EditStatus::READ_ONLY);
+  CHECK(endpoint->requests.empty());
+}
+
+TEST_CASE("generic resolution exact nearest empty share ordinary editor admission") {
+  GenericFixture fixture;
+  auto navigation = fixture.managed();
+  auto request = take(navigation.beginResolve(2));
+  fixture.endpoint->refused = RowId{2, 9};
+  PositionReply reply{KEYED_RESOURCE,
+                      KEYED_SESSION,
+                      2,
+                      request.sequence,
+                      PositionResolution::NEAREST,
+                      {PositionKind::ITEM, {2, 9}, 0, 2}};
+  CHECK_FALSE(navigation.applyReply(reply));
+  CHECK(take(fixture.navigation.currentRow()) == FAR_KEY);
+  fixture.endpoint->refused.reset();
+  CHECK(take(navigation.applyReply(reply)));
+  fixture.paint();
+  CHECK(take(fixture.navigation.currentRow()) == RowId{2, 9});
+  CHECK(take(fixture.name.snapshot()).target.row == RowId{2, 9});
+  CHECK_FALSE(take(navigation.applyReply(reply)));
+  request = take(navigation.beginResolve(3));
+  reply = {
+    KEYED_RESOURCE, KEYED_SESSION, 3, request.sequence, PositionResolution::EXACT, {PositionKind::ITEM, FAR_KEY, 0, 3}};
+  CHECK(take(navigation.applyReply(reply)));
+  request = take(navigation.beginResolve(4));
+  reply = {KEYED_RESOURCE, KEYED_SESSION, 4, request.sequence, PositionResolution::EMPTY, {}};
+  CHECK(take(navigation.applyReply(reply)));
+  fixture.paint();
+  CHECK_FALSE(take(fixture.navigation.currentRow()));
+  CHECK(fixture.text().empty());
+}
+
+TEST_CASE("generic source switches remember current draft and qualify late writes by incarnation") {
+  GenericFixture fixture;
+  const ModelResource other{{9203, 5}, 6};
+  const SourceStamp otherSession{9204, 7};
+  take((fixture.editor.text() += " old").result());
+  const auto draft = fixture.text();
+  fixture.endpoint->deferred = true;
+  take(fixture.edit.commit().result());
+  REQUIRE(fixture.endpoint->requests.size() == 1);
+  const auto original = fixture.endpoint->requests.front().target;
+  const auto pending = take(fixture.managed().beginResolve(2));
+  auto stop = take(fixture.managed().stopToken());
+  take(fixture.navigation.setSource(other, otherSession, keyedBookmark(other, {2, 9})));
+  fixture.paint();
+  CHECK(stop.stop_requested());
+  CHECK(fixture.text() == "2");
+  CHECK_FALSE(take(fixture.managed().applyReply({KEYED_RESOURCE,
+                                                 KEYED_SESSION,
+                                                 2,
+                                                 pending.sequence,
+                                                 PositionResolution::EXACT,
+                                                 {PositionKind::ITEM, FAR_KEY, 0, 2}})));
+  take(fixture.navigation.setSource(KEYED_RESOURCE, KEYED_SESSION, keyedBookmark(KEYED_RESOURCE, {1, 1})));
+  fixture.paint();
+  CHECK(take(fixture.navigation.currentRow()) == FAR_KEY);
+  CHECK(fixture.text() == draft);
+  CHECK(take(fixture.name.snapshot()).target.sourceSession == original.sourceSession);
+
+  const SourceStamp reopened{KEYED_SESSION.instance, KEYED_SESSION.epoch + 1};
+  take(fixture.navigation.setSource(KEYED_RESOURCE, reopened, keyedBookmark(KEYED_RESOURCE, FAR_KEY)));
+  fixture.paint();
+  const auto fresh = take(fixture.name.snapshot());
+  CHECK(fresh.target.sourceSession == reopened);
+  CHECK(fixture.text() == std::to_string(FAR_KEY.value));
+  const auto heldText = fixture.text();
+  const auto retainedText = take(fixture.name.draftText(original));
+  const auto receipt = fixture.endpoint->accept(0);
+  CHECK(receipt.status == EditStatus::ACCEPTED);
+  CHECK(take(fixture.edit.applyReply(receipt)));
+  const auto after = take(fixture.name.snapshot());
+  CHECK(after.target == fresh.target);
+  CHECK(*after.accepted == *fresh.accepted);
+  const auto retained = take(fixture.name.snapshot(original));
+  REQUIRE(retained.accepted);
+  CHECK(*retained.accepted == draft);
+  CHECK(retained.target.baseVersion == receipt.acceptedVersion);
+  CHECK(take(fixture.name.draftText(original)) == retainedText);
+  CHECK(fixture.text() == heldText);
+}
+
+TEST_CASE("generic entry fallback preserves remembered current and reset selects its destination") {
+  GenericFixture fixture;
+  take((fixture.editor.text() += " draft").result());
+  const auto reads = fixture.endpoint->reads;
+  take(fixture.navigation.setSource(KEYED_RESOURCE, KEYED_SESSION));
+  CHECK(fixture.endpoint->reads == reads);
+  CHECK(fixture.text().ends_with(" draft"));
+  take(fixture.navigation.setSource(KEYED_RESOURCE, KEYED_SESSION, keyedBookmark(KEYED_RESOURCE, {2, 9})));
+  CHECK(take(fixture.navigation.currentRow()) == FAR_KEY);
+  CHECK(fixture.endpoint->reads == reads);
+  take(fixture.navigation.setSource(KEYED_RESOURCE, KEYED_SESSION, keyedBookmark(KEYED_RESOURCE, {2, 9}),
+                                    {.restore = ModelRestorePolicy::RESET}));
+  fixture.paint();
+  CHECK(take(fixture.navigation.currentRow()) == RowId{2, 9});
+  take(fixture.navigation.setSource(KEYED_RESOURCE, KEYED_SESSION, {}, {.restore = ModelRestorePolicy::RESET}));
+  fixture.paint();
+  CHECK_FALSE(take(fixture.navigation.currentRow()));
+  CHECK(fixture.text().empty());
+}
+
+TEST_CASE("generic source admission failure does not cancel the original request") {
+  GenericFixture fixture;
+  const ModelResource other{{9203, 5}, 6};
+  auto request = take(fixture.managed().beginResolve(2));
+  auto stop = take(fixture.managed().stopToken());
+  fixture.endpoint->refused = RowId{2, 9};
+  CHECK_FALSE(fixture.navigation.setSource(other, {9204, 7}, keyedBookmark(other, {2, 9})));
+  CHECK(take(fixture.navigation.currentRow()) == FAR_KEY);
+  CHECK_FALSE(stop.stop_requested());
+  CHECK(take(fixture.managed().applyReply({KEYED_RESOURCE,
+                                           KEYED_SESSION,
+                                           2,
+                                           request.sequence,
+                                           PositionResolution::EXACT,
+                                           {PositionKind::ITEM, FAR_KEY, 0, 2}})));
+}
+
+TEST_CASE("generic endpoint callback cannot publish after a newer request or scene close") {
+  GenericFixture fixture;
+  auto navigation = fixture.managed();
+  auto request = take(navigation.beginResolve(2));
+  std::optional<PositionRequest> newer;
+  fixture.endpoint->onRead = [&] {
+    if (!newer) {
+      newer = take(navigation.beginResolve(3));
+    }
+  };
+  auto result = navigation.applyReply({KEYED_RESOURCE,
+                                       KEYED_SESSION,
+                                       2,
+                                       request.sequence,
+                                       PositionResolution::EXACT,
+                                       {PositionKind::ITEM, {2, 9}, 0, 2}});
+  REQUIRE(newer);
+  CHECK_FALSE(take(std::move(result)));
+  CHECK(take(fixture.navigation.currentRow()) == FAR_KEY);
+  fixture.endpoint->onRead = [&] {
+    fixture.scene.reset();
+  };
+  auto closed = navigation.setCurrent(keyedBookmark(KEYED_RESOURCE, {3, 9}));
+  CHECK_FALSE(closed);
+  CHECK(closed.error() == TreeError::CLOSED);
+}
+
+TEST_CASE("generic initial field failure rolls back registration and retries the same declaration") {
+  auto app = take(Application::create());
+  auto scene = take(ManagedScene::create(*app));
+  auto endpoint = std::make_shared<KeyedTextEndpoint>();
+  auto navigation = ui::navigation<Contact>(KEYED_RESOURCE, KEYED_SESSION, keyedBookmark(KEYED_RESOURCE, FAR_KEY));
+  auto edit = ui::edit(navigation);
+  auto field = edit.field("keyed.name", &Contact::name, endpoint);
+  endpoint->readFailure = TreeError::NO_MEMORY;
+  CHECK_FALSE(ui::mount(*scene, ui::lineEdit(field)));
+  CHECK_FALSE(navigation.managed());
+  endpoint->readFailure.reset();
+  ui::Ref<LineEdit> editor;
+  take(ui::mount(*scene, ui::lineEdit(editor, field)));
+  CHECK(take(navigation.currentRow()) == FAR_KEY);
+  CHECK(take(field.snapshot()).target.sourceSession == KEYED_SESSION);
+}
+
+TEST_CASE("generic conflict keeps the exact local draft and backend reopening rejects old admission") {
+  GenericFixture fixture;
+  take((fixture.editor.text() += " candidate").result());
+  const auto original = take(fixture.name.snapshot()).target;
+  auto &backend = fixture.endpoint->stored(KEYED_RESOURCE, FAR_KEY);
+  backend.value = "external";
+  ++backend.version;
+  CHECK_FALSE(fixture.edit.commit());
+  const auto conflicted = take(fixture.name.snapshot(original));
+  CHECK(conflicted.status == EditStatus::CONFLICT);
+  REQUIRE(conflicted.draft);
+  CHECK(conflicted.draft->ends_with(" candidate"));
+  CHECK(fixture.endpoint->requests.empty());
+  CHECK(backend.value == "external");
+
+  GenericFixture delayed;
+  delayed.endpoint->deferred = true;
+  take((delayed.editor.text() += " candidate").result());
+  take(delayed.edit.commit().result());
+  ++delayed.endpoint->backendGeneration;
+  auto receipt = delayed.endpoint->accept(0);
+  CHECK(receipt.status == EditStatus::CLOSED);
+  CHECK(take(delayed.edit.applyReply(receipt)));
+  CHECK(delayed.endpoint->stored(KEYED_RESOURCE, FAR_KEY).value == std::to_string(FAR_KEY.value));
+}
+} // namespace
+
+namespace {
+TEST_CASE("generic entry fallback remembers an intentionally empty source current") {
+  GenericFixture fixture;
+  const ModelResource other{{9203, 5}, 6};
+  take(fixture.managed().clearCurrent());
+  take(fixture.navigation.setSource(other, {9204, 7}, keyedBookmark(other, {2, 9})));
+  take(fixture.navigation.setSource(KEYED_RESOURCE, KEYED_SESSION, keyedBookmark(KEYED_RESOURCE, FAR_KEY)));
+  fixture.paint();
+  CHECK_FALSE(take(fixture.navigation.currentRow()));
+  CHECK(fixture.text().empty());
+}
+
+TEST_CASE("generic source wrapper retains diagnostics when an endpoint resets the invoking descriptor") {
+  GenericFixture fixture;
+  auto invoking = fixture.navigation;
+  const ModelResource other{{9203, 5}, 6};
+  fixture.endpoint->refused = RowId{2, 9};
+  fixture.endpoint->onRead = [&] {
+    invoking = {};
+  };
+  const auto result = invoking.setSource(other, {9204, 7}, keyedBookmark(other, {2, 9}));
+  CHECK_FALSE(result);
+  CHECK(ui::detail::EditAccess::cause(result.error()) == TreeError::WOULD_BLOCK);
+  CHECK(take(fixture.navigation.currentRow()) == FAR_KEY);
+  CHECK_FALSE(invoking.managed());
+}
+
+TEST_CASE("generic source admission restores its stack context after rejected nested reentry") {
+  GenericFixture fixture;
+  const ModelResource other{{9203, 5}, 6};
+  std::optional<TreeError> nested;
+  fixture.endpoint->onRead = [&] {
+    auto result = fixture.managed().setSource(KEYED_RESOURCE, KEYED_SESSION);
+    REQUIRE_FALSE(result);
+    nested = result.error();
+  };
+  take(fixture.navigation.setSource(other, {9204, 7}, keyedBookmark(other, {2, 9})));
+  REQUIRE(nested);
+  CHECK(*nested == TreeError::WOULD_BLOCK);
+  fixture.endpoint->onRead = {};
+  take(fixture.navigation.setSource(KEYED_RESOURCE, KEYED_SESSION, keyedBookmark(KEYED_RESOURCE, {1, 1})));
+  fixture.paint();
+  CHECK(take(fixture.navigation.currentRow()) == FAR_KEY);
+}
+
+TEST_CASE("generic current without an initial bookmark mounts without reading any record") {
+  auto app = take(Application::create());
+  auto scene = take(ManagedScene::create(*app));
+  auto endpoint = std::make_shared<KeyedTextEndpoint>();
+  auto navigation = ui::navigation<Contact>(KEYED_RESOURCE, KEYED_SESSION);
+  auto edit = ui::edit(navigation);
+  auto field = edit.field("keyed.name", &Contact::name, endpoint);
+  ui::Ref<LineEdit> editor;
+  take(ui::mount(*scene, ui::lineEdit(editor, field)));
+  CHECK(endpoint->reads == 0);
+  take(take(navigation.managed()).setCurrent(keyedBookmark(KEYED_RESOURCE, FAR_KEY)));
+  CHECK(endpoint->reads == 1);
+  CHECK(take(field.snapshot()).target.row == FAR_KEY);
+}
+
+TEST_CASE("generic foreign bookmark cannot complete a dirty ordinary field") {
+  GenericFixture fixture(EditMode::ON_COMPLETION);
+  take((fixture.editor.text() += " local").result());
+  const auto reads = fixture.endpoint->reads;
+  const ModelResource foreign{{9203, 5}, 6};
+  CHECK_FALSE(fixture.managed().setCurrent(keyedBookmark(foreign, {2, 9})));
+  CHECK(fixture.endpoint->reads == reads);
+  CHECK(fixture.endpoint->requests.empty());
+  CHECK(take(fixture.navigation.currentRow()) == FAR_KEY);
+}
+
+TEST_CASE("generic empty resolution cannot bypass ordinary completion validation") {
+  GenericFixture fixture(EditMode::ON_COMPLETION);
+  fixture.name.validate([](const std::string &value) {
+    return value != "invalid";
+  });
+  take((fixture.editor.text() = "invalid").result());
+  auto request = take(fixture.managed().beginResolve(2));
+  CHECK_FALSE(
+    fixture.managed().applyReply({KEYED_RESOURCE, KEYED_SESSION, 2, request.sequence, PositionResolution::EMPTY, {}}));
+  CHECK(take(fixture.navigation.currentRow()) == FAR_KEY);
+  CHECK(fixture.endpoint->requests.empty());
+  CHECK(fixture.text() == "invalid");
+}
+
+TEST_CASE("unmounted generic session commits only its current source incarnation") {
+  auto app = take(Application::create());
+  auto scene = take(ManagedScene::create(*app));
+  auto endpoint = std::make_shared<KeyedTextEndpoint>();
+  auto navigation = ui::navigation<Contact>(KEYED_RESOURCE, KEYED_SESSION, keyedBookmark(KEYED_RESOURCE, FAR_KEY));
+  auto edit = ui::edit(navigation, {.mode = EditMode::EXPLICIT});
+  auto field = edit.field("keyed.name", &Contact::name, endpoint);
+  const auto node = take(ui::mount(*scene, ui::lineEdit(field)));
+  take(field.set("old incarnation draft"));
+  const auto original = take(field.snapshot()).target;
+  take(scene->remove(node));
+  take(app->scheduler().dispatch());
+  const SourceStamp reopened{KEYED_SESSION.instance, KEYED_SESSION.epoch + 1};
+  take(navigation.setSource(KEYED_RESOURCE, reopened, keyedBookmark(KEYED_RESOURCE, FAR_KEY)));
+  take(field.set("new incarnation draft"));
+  take(edit.commit().result());
+  REQUIRE(endpoint->requests.size() == 1);
+  CHECK(endpoint->requests.front().target.sourceSession == reopened);
+  CHECK(take(field.snapshot(original)).draft);
+  CHECK(*take(field.snapshot(original)).draft == "old incarnation draft");
+}
+} // namespace
+
+namespace {
+TEST_CASE("same resource reopen reaches the ordinary field through the actual application loop") {
+  GenericFixture fixture;
+  ReadyTerminal terminal;
+  ActiveSession cleanup{*fixture.app};
+  take(fixture.app->start(*fixture.scene, terminal));
+  cleanup.started = true;
+  take(fixture.app->router().setFocus(fixture.editor.node()));
+  for (int step = 0; step < 3; ++step) {
+    CHECK_FALSE(take(fixture.step()).finished);
+  }
+  const SourceStamp reopened{KEYED_SESSION.instance, KEYED_SESSION.epoch + 1};
+  take(fixture.navigation.setSource(KEYED_RESOURCE, reopened, keyedBookmark(KEYED_RESOURCE, FAR_KEY)));
+  CHECK_FALSE(take(fixture.step()).finished);
+  std::shared_ptr<detail::EditTextBinding> binding;
+  for (const auto &weak : fixture.name.state_->bindings) {
+    auto candidate = weak.lock();
+    if (candidate && candidate->receiver == fixture.editor.node()) {
+      binding = std::move(candidate);
+      break;
+    }
+  }
+  REQUIRE(binding);
+  const auto displayed = std::ranges::find_if(fixture.name.state_->entries, [&](const auto &entry) {
+    return entry.get() == binding->displayedEntry;
+  });
+  REQUIRE(displayed != fixture.name.state_->entries.end());
+  CHECK((*displayed)->target.sourceSession == reopened);
+  terminal.input = TextInputEvent{U'x'};
+  CHECK_FALSE(take(fixture.step()).finished);
+  terminal.input = KeyEvent{InputKey::ENTER};
+  CHECK_FALSE(take(fixture.step()).finished);
+  REQUIRE(fixture.endpoint->requests.size() == 1);
+  CHECK(fixture.endpoint->requests.front().target.sourceSession == reopened);
+  CHECK(fixture.endpoint->requests.front().target.row == FAR_KEY);
+}
+} // namespace
+
+namespace {
+TEST_CASE("same resource reopen retires displayed validation through the application loop") {
+  GenericFixture fixture;
+  fixture.name.validate([](const std::string &value) {
+    return value != "invalid";
+  });
+  take((fixture.editor.text() = "invalid").result());
+  CHECK_FALSE(fixture.edit.commit());
+  CHECK(take(fixture.formName.validation()).status == FieldStatus::INVALID);
+  const auto original = take(fixture.name.snapshot()).target;
+  ReadyTerminal terminal;
+  ActiveSession cleanup{*fixture.app};
+  take(fixture.app->start(*fixture.scene, terminal));
+  cleanup.started = true;
+  take(fixture.app->router().setFocus(fixture.editor.node()));
+  for (int step = 0; step < 3; ++step) {
+    CHECK_FALSE(take(fixture.step()).finished);
+  }
+  const SourceStamp reopened{KEYED_SESSION.instance, KEYED_SESSION.epoch + 1};
+  take(fixture.navigation.setSource(KEYED_RESOURCE, reopened, keyedBookmark(KEYED_RESOURCE, FAR_KEY)));
+  CHECK_FALSE(take(fixture.step()).finished);
+  CHECK(take(fixture.formName.validation()).status == FieldStatus::UNCHECKED);
+  CHECK(fixture.text() == std::to_string(FAR_KEY.value));
+  const auto oldText = take(fixture.name.draftText(original));
+  REQUIRE(oldText);
+  CHECK(*oldText == "invalid");
+}
+} // namespace
+
+namespace {
+TEST_CASE("refused incarnation renewal preserves snapshot request and original edit target") {
+  GenericFixture fixture;
+  const auto navigation = fixture.managed();
+  const auto currentBefore = take(take(navigation.current()).snapshot());
+  const auto targetBefore = take(fixture.name.snapshot()).target;
+  const auto request = take(navigation.beginResolve(2));
+  const auto stop = take(navigation.stopToken());
+  const SourceStamp reopened{KEYED_SESSION.instance, KEYED_SESSION.epoch + 1};
+  fixture.endpoint->refused = FAR_KEY;
+  CHECK_FALSE(navigation.setSource(KEYED_RESOURCE, reopened));
+  CHECK(take(take(navigation.current()).snapshot()) == currentBefore);
+  CHECK(take(fixture.name.snapshot()).target == targetBefore);
+  CHECK_FALSE(stop.stop_requested());
+  fixture.endpoint->refused.reset();
+  CHECK(take(navigation.applyReply({KEYED_RESOURCE,
+                                    KEYED_SESSION,
+                                    2,
+                                    request.sequence,
+                                    PositionResolution::EXACT,
+                                    {PositionKind::ITEM, FAR_KEY, 0, 2}})));
+}
+} // namespace
+
+namespace {
+TEST_CASE("generic current key change reaches the ordinary field through the application loop") {
+  GenericFixture fixture;
+  ReadyTerminal terminal;
+  ActiveSession cleanup{*fixture.app};
+  take(fixture.app->start(*fixture.scene, terminal));
+  cleanup.started = true;
+  take(fixture.app->router().setFocus(fixture.editor.node()));
+  for (int step = 0; step < 3; ++step) {
+    CHECK_FALSE(take(fixture.step()).finished);
+  }
+  const RowId destination{2, 9};
+  take(fixture.managed().setCurrent(keyedBookmark(KEYED_RESOURCE, destination)));
+  CHECK_FALSE(take(fixture.step()).finished);
+  terminal.input = TextInputEvent{U'x'};
+  CHECK_FALSE(take(fixture.step()).finished);
+  terminal.input = KeyEvent{InputKey::ENTER};
+  CHECK_FALSE(take(fixture.step()).finished);
+  REQUIRE(fixture.endpoint->requests.size() == 1);
+  CHECK(fixture.endpoint->requests.front().target.sourceSession == KEYED_SESSION);
+  CHECK(fixture.endpoint->requests.front().target.row == destination);
+}
 } // namespace

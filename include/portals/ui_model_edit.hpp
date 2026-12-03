@@ -439,8 +439,9 @@ EditField<Row, Value> EditSession<Row>::makeField(std::string_view key, Value Ro
     if (field && !field->active) {
       return {};
     }
-    if (field && ((field->endpoint && !field->endpoint->capabilities().writable) ||
-                  (!field->endpoint && !detail::EditAccess::sequence(detail::EditAccess::model<Row>(source))))) {
+    if (field && source &&
+        ((field->endpoint && !field->endpoint->capabilities().writable) ||
+         (!field->endpoint && !detail::EditAccess::sequence(detail::EditAccess::model<Row>(source))))) {
       return {};
     }
     if (!state || !field) {
@@ -511,8 +512,15 @@ std::vector<std::shared_ptr<EditEntryBase>> displayedEntries(const std::shared_p
   if (!position) {
     return result;
   }
+  auto incarnation = state->currentIncarnation();
+
+  if (!incarnation) {
+    return result;
+  }
+
   for (const auto &entry : state->entries) {
-    if (entry->target.resource == position->resource && position->row == entry->target.row && !entry->discarded) {
+    if (entry->target.resource == position->resource && position->row == entry->target.row &&
+        entry->target.sourceSession == *incarnation && !entry->discarded) {
       result.push_back(entry);
     }
   }
@@ -830,8 +838,8 @@ template <class Row, class Value> struct EditTextMount {
   std::expected<void, TreeError> preflight(const NavigationPosition &position,
                                            const std::shared_ptr<portals::detail::ManagedModelSource> &source) {
     const auto &definition = field.definition_;
-    if ((definition->endpoint && !definition->endpoint->capabilities().writable) ||
-        (!definition->endpoint && !EditAccess::sequence(EditAccess::model<Row>(source)))) {
+    if (source && ((definition->endpoint && !definition->endpoint->capabilities().writable) ||
+                   (!definition->endpoint && !EditAccess::sequence(EditAccess::model<Row>(source))))) {
       return {};
     }
     auto entry = field.state_->entry(definition, position, source);
