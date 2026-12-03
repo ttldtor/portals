@@ -53,6 +53,17 @@ endif()
 add_test(NAME consumer.model-form COMMAND portals_model_form_consumer)
 set_tests_properties(consumer.model-form PROPERTIES TIMEOUT 30)
 
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND
+    CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 13 AND
+    CMAKE_CXX_COMPILER_VERSION VERSION_LESS 14)
+  # GCC 13 also diagnoses the preexisting navigation optional move/reset in older consumers.
+  # Keep that diagnostic visible while preserving all other warnings as errors.
+  foreach(target IN ITEMS portals_large_model_field_guide_consumer portals_large_model_field_consumer
+      portals_model_edit_consumer portals_model_form_consumer)
+    target_compile_options(${target} PRIVATE -Wno-error=maybe-uninitialized)
+  endforeach()
+endif()
+
 add_library(portals_ui_model_header_consumer OBJECT ui_model_header.cpp)
 target_link_libraries(portals_ui_model_header_consumer PRIVATE portals::core)
 set_target_properties(portals_ui_model_header_consumer PROPERTIES CXX_EXTENSIONS OFF)

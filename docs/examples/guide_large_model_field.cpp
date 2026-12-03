@@ -132,23 +132,36 @@ ui::Scene makeWorkbench(std::shared_ptr<Workbench> state, bool light, ui::SceneO
     return (index ? backend->sources[*index].name : std::string("No source")) + " | key " +
            (position.row ? std::to_string(position.row->value) : std::string("none"));
   };
+
+  LinearOptions gapOptions{};
+
+  gapOptions.gap = 1;
+
+  ui::FormFieldConfig noteConfig{};
+
+  noteConfig.validate = valid;
+
+  auto nameConfig = noteConfig;
+
+  nameConfig.help = "Required; Apply publishes to this running source";
+
   // clang-format off
-  auto scene = ui::scene(ui::vbox(LinearOptions{.gap = 1},
+  auto scene = ui::scene(ui::vbox(gapOptions,
     ui::label(state->navigation.current(), caption).reference(state->caption),
-    ui::vbox(LinearOptions{.gap = 1},
-      ui::formField("Name", state->name, {.help = "Required; Apply publishes to this running source", .validate = valid})
+    ui::vbox(gapOptions,
+      ui::formField("Name", state->name, nameConfig)
         .minHeight(4).reference(state->nameControl),
-      ui::formField("Note", state->note, {.validate = valid}).minHeight(3).reference(state->noteControl))
+      ui::formField("Note", state->note, noteConfig).minHeight(3).reference(state->noteControl))
       .framed("rounded", "Current record"),
-    ui::hbox(LinearOptions{.gap = 1},
+    ui::hbox(gapOptions,
       ui::button(state->applyButton, "Apply F2", [state] { return state->apply(); }),
       ui::button(state->cancelButton, "Cancel F3", [state] { return state->cancel(); }),
       ui::button("External F4", [state] { return state->externalUpdate(); })),
-    ui::hbox(LinearOptions{.gap = 1},
+    ui::hbox(gapOptions,
       ui::button("Atlas F5", [state] { return state->selectSource(0); }),
       ui::button("Boreal F6", [state] { return state->selectSource(1); }),
       ui::button("Theme F9", [state] { return state->toggleTheme(); })),
-    ui::hbox(LinearOptions{.gap = 1},
+    ui::hbox(gapOptions,
       ui::button("Entry F7", [state] { return state->jump(Workbench::ENTRY); }),
       ui::button("Near F8", [state] { return state->jump(Workbench::NEAR_KEY); }),
       ui::button("Distant F12", [state] { return state->jump(Workbench::DISTANT); })),
