@@ -131,6 +131,19 @@ public:
    * @return True on admission; false reports the original error once through the scene.
    */
   template <class T> bool model(ManagedModel<T> model, ModelRebindOptions options = {}) const;
+  /** @brief Atomically rebind a generic context; finite model contexts reject this operation.
+   * @param resource Destination logical source, retained only as metadata.
+   * @param session Stable source-owner incarnation across switches; renew it on reopening.
+   * @param initial Entry fallback for the first visit. REMEMBER preserves the same source or restores its
+   * checkpoint, including empty current. RESET uses this current, or clears all channels when omitted.
+   * @param options Existing checkpoint budget and remember/reset policy; budget is immutable once installed.
+   * @return Success or checked access, metadata, allocation or editor-admission failure preserving installed state.
+   * A new incarnation renews the current snapshot revision and observer delivery even for an equal logical position.
+   * Old navigation requests are cancelled only on acceptance. Pending writes keep their original qualified targets.
+   */
+  std::expected<void, TreeError> setSource(ModelResource resource, SourceStamp session,
+                                           std::optional<ModelBookmark> initial = {},
+                                           ModelRebindOptions options = {}) const;
   /** @return Read-only current channel, WRONG_THREAD, or CLOSED. */
   std::expected<ManagedSource<NavigationPosition>, TreeError> current() const;
   /** @return Read-only selected-set channel, independent of current and keyboard focus. */

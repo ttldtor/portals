@@ -11,6 +11,13 @@ struct ModelViewCheckpoint;
 struct PreparedModelViewChange;
 struct ModelRestoreChannels;
 
+// Borrowed only for synchronous editor admission; no endpoint receives this context.
+struct EditNavigationTransition {
+  const NavigationPosition *position{};
+  std::shared_ptr<ManagedModelSource> source;
+  SourceStamp session;
+};
+
 struct ManagedNavigationRecord {
   ManagedState<NavigationPosition> current;
   ManagedState<NavigationSelection> selection;
@@ -34,9 +41,12 @@ struct ManagedNavigationRecord {
   bool closed{};
   bool admittingEdit{};
   bool editVetoed{};
+  const EditNavigationTransition *editTransition{};
+  std::uint64_t genericHistoryRole{};
   std::unique_ptr<std::vector<std::weak_ptr<EditNavigationParticipant>>> editors;
   std::expected<void, TreeError> beforeEditTransition(const NavigationPosition *next = nullptr,
-                                                      const std::shared_ptr<ManagedModelSource> &source = {});
+                                                      const std::shared_ptr<ManagedModelSource> &source = {},
+                                                      SourceStamp prospectiveSession = {});
   using Capture =
     std::function<std::expected<ModelBookmark, TreeError>(const std::shared_ptr<ManagedNavigationRecord> &, RowId)>;
   using Synchronize = std::function<std::expected<void, TreeError>(const std::shared_ptr<ManagedNavigationRecord> &)>;
@@ -53,15 +63,16 @@ struct ManagedNavigationRecord {
     Property<NavigationPosition>::PreparedChange reading;
   };
 
-  std::expected<Publication, TreeError>
-  preparePublication(NavigationPosition nextCurrent, NavigationSelection nextSelection, NavigationPosition nextReading);
+  std::expected<Publication, TreeError> preparePublication(NavigationPosition nextCurrent,
+                                                           NavigationSelection nextSelection,
+                                                           NavigationPosition nextReading, bool renewCurrent = false);
   std::expected<void, TreeError> validatePublication(const Publication &publication) const;
   std::expected<void, TreeError> invalidatePublication(const Publication &publication) const;
   static void installPublication(const Publication &publication) noexcept;
   static std::optional<SchedulerError> publishPublication(const Publication &publication);
 
   std::expected<void, TreeError> setPosition(std::optional<ModelBookmark> value, PositionResolution resolution,
-                                             bool readingAnchor = false);
+                                             bool readingAnchor = false, bool admitEditors = false);
   void cancel() noexcept;
   void close() noexcept;
 };

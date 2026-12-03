@@ -106,3 +106,67 @@ malformed typed draft after its record was removed. It returns `nullopt` for a
 target without text state and preserves checked affinity/liveness errors.
 
 For text-document selection, bookmarks and savepoints, see [text anchors](text-anchors.md).
+
+## A form over keys of unknown extent
+
+The keyed workspace edits one exact record without a list or a row count. The two
+in-memory sources, Atlas and Boreal, compute their initial scalar values from a
+stable key. Reads do not populate a cache. Only published field overrides occupy
+the backend's sparse store. Apply publishes to the running source; exiting loses
+these in-memory changes.
+
+[Complete application](examples/guide_large_model_field.cpp) and
+[complete provider and workbench declarations](examples/large_model_field/workbench.hpp)
+include the conditional adapter, source identities, validation and error paths.
+Build the `portals_docs_large_model_field` target; run `large-model-field` (or
+`large-model-field.exe` on Windows). It takes no command-line options. F10 or
+Ctrl+C exits normally; startup or runtime failure returns a nonzero exit code.
+
+![Keyed form in Nord: distant record, draft restoration and conflict](images/large-model-field-dark.gif)
+
+![The same keyed form in Catppuccin Latte](images/large-model-field-light.gif)
+
+| Action | Key |
+|---|---|
+| Apply / cancel current drafts | F2 / F3 |
+| Change the current name externally | F4 |
+| Select Atlas / Boreal | F5 / F6 |
+| Select entry / nearby / distant key | F7 / F8 / F12 |
+| Switch dark / light theme | F9 |
+| Move focus / select editor text | Tab / Ctrl+A |
+| Quit | F10 or Ctrl+C |
+
+Edit the distant key, select Boreal, then return to Atlas. The same mounted
+`formField` controls restore Atlas's distant key and its draft. Each source button
+passes an entry bookmark: `REMEMBER` uses that fallback only on the first visit,
+then restores its checkpoint, including an intentionally empty current. Selecting
+the already active source preserves its position. `RESET` instead uses the supplied
+position. The caption reads the accepted `navigation.current()` channel, so a
+refused source transition cannot display the destination prematurely.
+
+The application uses `ui::navigation<Record>(resource, sourceSession, initial)`,
+`ui::edit` and explicit `edit.field("name", &Record::name, endpoint)` bindings.
+The distant action calls the existing managed `setCurrent()` with a qualified
+bookmark. There is no client-maintained visited flag, current-key mirror or draft
+history. Source incarnations remain stable across switches; reopening a source
+would require a fresh incarnation and independent backend-generation checks.
+
+To see a conflict, edit Name, press F4, then F2. The external source value remains
+accepted and the local candidate remains visible. F3 discards the candidate and
+reloads the source value. Empty or oversized candidates remain visible with
+validation feedback. The result label reports each actual field receipt; command
+admission alone never means publication, and separate field writes are not atomic.
+The adapter checks the resource, full row identity, schema field, source
+incarnation and expected field version together with publication. Requests also
+carry the SDK's edit-session namespace and positive sequence.
+
+The example's `Limits` defaults allow 96 UTF-8 bytes per accepted field and 128
+published field overrides across both sources. These are sample backend limits,
+configurable when constructing `Workbench`; `fieldBytes` must be at least 32 to
+hold every generated default and `overrides` must be positive. Exhaustion rejects
+the new publication without eviction. Reading or jumping to a distant key does
+not consume override slots. The SDK's independent default retention limits remain
+128 field targets and 4 MiB of logical owning payload; ordinary editor text/history
+limits also apply. None of these limits describes process RSS or the logical
+population. Editing individual enormous strings with a caret window is separate
+from this scalar form.
