@@ -953,6 +953,20 @@ if(PORTALS_BUILD_TESTS)
   add_test(NAME portals.editable-document-transactions COMMAND portals_editable_document_transactions)
   set_tests_properties(portals.editable-document-transactions PROPERTIES TIMEOUT 60)
 
+  add_executable(portals_docs_large_model_field docs/examples/guide_large_model_field.cpp)
+  target_link_libraries(portals_docs_large_model_field PRIVATE portals::core)
+  portals_enable_warnings(portals_docs_large_model_field)
+  set_target_properties(portals_docs_large_model_field PROPERTIES OUTPUT_NAME large-model-field)
+
+  add_executable(portals_guide_large_model_field_tests
+    tests/guide_large_model_field.cpp docs/examples/guide_large_model_field.cpp)
+  target_include_directories(portals_guide_large_model_field_tests SYSTEM PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/vendor/doctest")
+  target_compile_definitions(portals_guide_large_model_field_tests PRIVATE PORTALS_LARGE_MODEL_FIELD_GUIDE_NO_MAIN)
+  target_link_libraries(portals_guide_large_model_field_tests PRIVATE portals::core)
+  portals_enable_warnings(portals_guide_large_model_field_tests)
+  add_test(NAME portals.guide-large-model-field COMMAND portals_guide_large_model_field_tests)
+  set_tests_properties(portals.guide-large-model-field PROPERTIES TIMEOUT 30)
+
   add_executable(portals_docs_editable_document
     docs/examples/guide_editable_document.cpp docs/examples/editable_document/session.cpp)
   target_link_libraries(portals_docs_editable_document PRIVATE portals::core)
