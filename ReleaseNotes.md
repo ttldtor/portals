@@ -7,6 +7,14 @@ planned work is not included. An **Unreleased** heading has no publication date.
 
 ### Added
 
+- `EditableDocument` adds local UTF-8 edits over read-only byte providers, including
+  sources with an unknown total size. Bounded Unicode preparation and exact-version
+  publication support multi-range replacements, shared Undo/Redo and reading anchors
+  without copying the complete baseline. A shared `SourceBudget` accounts for retained
+  implementation storage. Save tickets track logical acknowledgements; the application
+  owns physical export. The complete two-view workbench demonstrates file/custom
+  sources, retained histories, detected conflicts and explicit baseline recovery.
+
 - Chart adds bars, OHLC ticks, adjustable column width and Unicode/ASCII/custom
   glyph profiles. Optional subcell rendering uses half-row candles/bars and
   Braille lines. Model projections support moving-average overlays and per-row

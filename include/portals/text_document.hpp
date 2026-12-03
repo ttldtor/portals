@@ -8,6 +8,10 @@
 #include <string_view>
 
 namespace portals {
+namespace detail {
+struct TextSaveAccess;
+}
+
 /** @brief Scalar text replacement proof; does not read or retain document bytes.
  * Units are chosen by the enclosing provider; the finite adapter uses UTF-8 bytes.
  * A scalar mapping alone cannot prove that a mapped offset is a grapheme boundary.
@@ -127,6 +131,7 @@ public:
 
 private:
   friend class FiniteTextDocument;
+  friend struct detail::TextSaveAccess;
   struct State;
   std::shared_ptr<const State> state_;
 };

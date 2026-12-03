@@ -6,6 +6,7 @@
 #include <portals/text_document.hpp>
 
 #include <cstdlib>
+#include <memory_resource>
 #include <new>
 #include <type_traits>
 
@@ -78,6 +79,23 @@ void operator delete[](void *value, const std::nothrow_t &) noexcept {
 
 namespace {
 using namespace portals;
+
+class DefaultResourceGuard {
+public:
+  explicit DefaultResourceGuard(std::pmr::memory_resource *resource) noexcept
+      : previous_(std::pmr::set_default_resource(resource)) {
+  }
+
+  ~DefaultResourceGuard() {
+    std::pmr::set_default_resource(previous_);
+  }
+
+  DefaultResourceGuard(const DefaultResourceGuard &) = delete;
+  DefaultResourceGuard &operator=(const DefaultResourceGuard &) = delete;
+
+private:
+  std::pmr::memory_resource *previous_;
+};
 
 std::string utf8(std::u8string_view text) {
   return {reinterpret_cast<const char *>(text.data()), text.size()};
@@ -342,6 +360,27 @@ TEST_CASE("external replacement is explicit conflict and accepted replacement ad
   REQUIRE(doc->undo());
   CHECK(doc->text().bytes() == "new");
   CHECK_FALSE(doc->dirty());
+}
+
+TEST_CASE("finite change map does not depend on the default PMR resource") {
+  auto identity = ModelResource::create();
+
+  REQUIRE(identity);
+
+  DefaultResourceGuard guard(std::pmr::null_memory_resource());
+  auto map = TextChangeMap::create(*identity, 3);
+
+  REQUIRE(map);
+}
+
+TEST_CASE("finite save ticket does not depend on the default PMR resource") {
+  auto doc = document("abc");
+  constexpr std::string_view TARGET = "a deliberately long destination path for the finite document.txt";
+  DefaultResourceGuard guard(std::pmr::null_memory_resource());
+  auto ticket = doc->beginSave(TARGET);
+
+  REQUIRE(ticket);
+  CHECK(ticket->target() == TARGET);
 }
 
 TEST_CASE("generic map has bounded metadata independent of huge provider extent") {

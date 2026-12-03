@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: BSL-1.0
 #include <portals/text_document.hpp>
 
+#include "editable_document_text.hpp"
+#include "text_save_state.hpp"
+
 #include <algorithm>
 #include <limits>
 #include <stdexcept>
@@ -9,14 +12,6 @@
 
 namespace portals {
 namespace {
-bool valid(SourceStamp stamp) noexcept {
-  return stamp.instance != 0 && stamp.epoch != 0;
-}
-
-bool valid(PositionAffinity affinity) noexcept {
-  return affinity == PositionAffinity::FORWARD || affinity == PositionAffinity::BACKWARD;
-}
-
 TextDocumentError documentError(TextHistoryError error) noexcept {
   switch (error) {
   case TextHistoryError::NO_MEMORY:
@@ -50,49 +45,6 @@ TextDocumentError documentError(SourceError error) noexcept {
   return TextDocumentError::INVALID_ARGUMENT;
 }
 
-struct ChangeNode {
-  std::uint64_t state{};
-  std::uint64_t parent{};
-  TextSplice change;
-};
-
-struct RevisionState {
-  std::uint64_t revision{};
-  std::uint64_t state{};
-  std::uint64_t extent{};
-};
-
-void mapOffset(ModelPosition &position, TextSplice change, bool &nearest) noexcept {
-  if (position.offset < change.offset) {
-    return;
-  }
-
-  const auto end = change.offset + change.erased;
-
-  if (position.offset > end) {
-    position.offset = position.offset - change.erased + change.inserted;
-
-    return;
-  }
-
-  if (change.erased != 0 && position.offset == end) {
-    position.offset = change.offset + change.inserted;
-
-    return;
-  }
-
-  nearest = nearest || (position.offset > change.offset && position.offset < end);
-  position.offset = change.offset + (position.affinity == PositionAffinity::FORWARD ? change.inserted : 0);
-}
-
-template <class T> void appendBounded(std::vector<T> &values, T value, std::size_t capacity) noexcept {
-  if (values.size() == capacity) {
-    values.erase(values.begin());
-  }
-
-  values.push_back(value);
-}
-
 TextHistoryOptions anchorHistory(TextHistoryOptions options) noexcept {
   options.trackContentStates = true;
 
@@ -111,23 +63,8 @@ std::uint64_t ordinal(const GraphemeText &text, std::size_t byteOffset) noexcept
 
 } // namespace
 
-struct TextChangeMap::State {
-  ModelResource resource;
-  TextAnchorOptions options;
-  std::vector<ChangeNode> nodes = std::vector<ChangeNode>(0);
-  std::vector<RevisionState> revisions = std::vector<RevisionState>(0);
-  std::vector<TextSplice> forward = std::vector<TextSplice>(0);
-  std::uint64_t largestState{1};
-
-  const ChangeNode *node(std::uint64_t token) const noexcept {
-    const auto found = std::ranges::find(nodes, token, &ChangeNode::state);
-
-    return found == nodes.end() ? nullptr : &*found;
-  }
-
-  void publish(std::uint64_t token, std::uint64_t extent) noexcept {
-    appendBounded(revisions, RevisionState{revisions.back().revision + 1, token, extent}, options.maxChanges + 1);
-  }
+struct TextChangeMap::State : detail::TextMappingCore {
+  using TextMappingCore::TextMappingCore;
 };
 
 TextChangeMap::TextChangeMap(std::unique_ptr<State> state) noexcept : state_(std::move(state)) {
@@ -138,22 +75,14 @@ TextChangeMap::~TextChangeMap() = default;
 std::expected<std::unique_ptr<TextChangeMap>, SourceError>
 TextChangeMap::create(ModelResource resource, std::uint64_t extent, TextAnchorOptions options,
                       std::uint64_t initialRevision, std::uint64_t initialContentState) {
-  if (!valid(resource.identity) || resource.lineage == 0 || options.maxChanges == 0 ||
-      options.maxChanges == std::numeric_limits<std::size_t>::max() || initialRevision == 0 ||
-      initialContentState == 0) {
+  const detail::TextMappingDomain domain{0, extent, extent};
+
+  if (!detail::TextMappingCore::valid(resource, domain, options, initialRevision, initialContentState)) {
     return std::unexpected(SourceError::INVALID_ARGUMENT);
   }
 
   try {
-    auto state = std::make_unique<State>();
-
-    state->resource = resource;
-    state->options = options;
-    state->nodes.reserve(options.maxChanges);
-    state->revisions.reserve(options.maxChanges + 1);
-    state->forward.reserve(options.maxChanges);
-    state->revisions.push_back({initialRevision, initialContentState, extent});
-    state->largestState = initialContentState;
+    auto state = std::make_unique<State>(resource, domain, options, initialRevision, initialContentState);
 
     return std::unique_ptr<TextChangeMap>(new TextChangeMap(std::move(state)));
   } catch (const std::bad_alloc &) {
@@ -164,141 +93,31 @@ TextChangeMap::create(ModelResource resource, std::uint64_t extent, TextAnchorOp
 }
 
 std::expected<void, SourceError> TextChangeMap::edit(TextSplice change, std::uint64_t contentState) noexcept {
-  const auto current = state_->revisions.back();
-
-  if (change.offset > current.extent || change.erased > current.extent - change.offset ||
-      change.inserted > std::numeric_limits<std::uint64_t>::max() - (current.extent - change.erased) ||
-      contentState <= state_->largestState) {
-    return std::unexpected(SourceError::INVALID_ARGUMENT);
-  }
-
-  if (current.revision == std::numeric_limits<std::uint64_t>::max()) {
-    return std::unexpected(SourceError::IDENTITY_EXHAUSTED);
-  }
-
-  appendBounded(state_->nodes, ChangeNode{contentState, current.state, change}, state_->options.maxChanges);
-  state_->largestState = contentState;
-  state_->publish(contentState, current.extent - change.erased + change.inserted);
-
-  return {};
+  return state_->edit(change, contentState);
 }
 
 std::expected<void, SourceError> TextChangeMap::traverse(std::uint64_t contentState, std::uint64_t extent) noexcept {
-  if (contentState == 0 || contentState > state_->largestState) {
-    return std::unexpected(SourceError::INVALID_ARGUMENT);
-  }
-
-  if (revision() == std::numeric_limits<std::uint64_t>::max()) {
-    return std::unexpected(SourceError::IDENTITY_EXHAUSTED);
-  }
-
-  for (const auto &known : state_->revisions) {
-    if (known.state == contentState && known.extent != extent) {
-      return std::unexpected(SourceError::INVALID_ARGUMENT);
-    }
-  }
-
-  state_->publish(contentState, extent);
-
-  return {};
+  return state_->traverse(contentState, {0, extent, extent});
 }
 
 std::expected<ModelBookmark, SourceError> TextChangeMap::bookmark(std::uint64_t offset,
                                                                   PositionAffinity affinity) const {
-  if (offset > extent() || !valid(affinity)) {
-    return std::unexpected(SourceError::INVALID_ARGUMENT);
-  }
-
-  return ModelBookmark::create(state_->resource, {PositionKind::TEXT, {}, offset, revision(), affinity});
+  return state_->bookmark(offset, affinity);
 }
 
 std::expected<TextMappedPosition, SourceError> TextChangeMap::map(const ModelBookmark &bookmark,
                                                                   std::stop_token stop) const {
-  if (stop.stop_requested()) {
-    return std::unexpected(SourceError::CANCELLED);
-  }
-
-  TextMappedPosition reply;
-
-  if (bookmark.resource() != state_->resource) {
-    reply.state = PositionResolution::INCOMPATIBLE;
-
-    return reply;
-  }
-
-  auto position = bookmark.position();
-
-  if (position.kind != PositionKind::TEXT) {
-    reply.state = PositionResolution::UNSUPPORTED;
-
-    return reply;
-  }
-
-  const auto origin = std::ranges::find(state_->revisions, position.revision, &RevisionState::revision);
-
-  if (origin == state_->revisions.end()) {
-    reply.state = PositionResolution::UNAVAILABLE;
-
-    return reply;
-  }
-
-  if (position.offset > origin->extent || !valid(position.affinity)) {
-    return std::unexpected(SourceError::INVALID_ARGUMENT);
-  }
-
-  auto from = origin->state;
-  auto to = state_->revisions.back().state;
-  bool nearest{};
-
-  state_->forward.clear();
-
-  // State tokens strictly increase along every edit edge. Walking the larger
-  // token finds the common ancestor without scanning document bytes or keeping
-  // an unbounded per-bookmark registration. Undo to that ancestor cancels deletion.
-  while (from != to) {
-    const auto *edge = state_->node(std::max(from, to));
-
-    if (!edge) {
-      reply.state = PositionResolution::UNAVAILABLE;
-
-      return reply;
-    }
-
-    if (from > to) {
-      mapOffset(position, {edge->change.offset, edge->change.inserted, edge->change.erased}, nearest);
-      from = edge->parent;
-    } else {
-      state_->forward.push_back(edge->change);
-      to = edge->parent;
-    }
-  }
-
-  for (auto change = state_->forward.rbegin(); change != state_->forward.rend(); ++change) {
-    mapOffset(position, *change, nearest);
-  }
-
-  position.revision = revision();
-  reply.state = nearest ? PositionResolution::NEAREST : PositionResolution::EXACT;
-  reply.position = position;
-
-  return reply;
+  return state_->map(bookmark, stop);
 }
 
 std::uint64_t TextChangeMap::revision() const noexcept {
-  return state_->revisions.back().revision;
+  return state_->revision();
 }
 
 std::uint64_t TextChangeMap::extent() const noexcept {
-  return state_->revisions.back().extent;
+  // The legacy adapter always constructs/publishes exact domains; unknown totals never reach this API.
+  return *state_->domain().exactExtent;
 }
-
-struct TextSaveTicket::State {
-  ModelResource resource;
-  std::uint64_t sequence{};
-  std::uint64_t revision{};
-  std::uint64_t contentState{};
-  std::string target = std::string(0, '\0');
-};
 
 std::string_view TextSaveTicket::target() const noexcept {
   return state_ ? std::string_view(state_->target) : std::string_view{};

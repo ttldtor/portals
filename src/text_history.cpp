@@ -3,6 +3,8 @@
 
 #include <portals/text_history.hpp>
 
+#include "text_history_journal.hpp"
+
 #include <cstdint>
 #include <limits>
 #include <stdexcept>
@@ -56,16 +58,6 @@ bool sameSnapshot(const TextHistorySnapshot &left, const TextHistorySnapshot &ri
   return left.bytes == right.bytes && left.cursor == right.cursor && left.anchor == right.anchor;
 }
 
-bool groupable(TextHistoryKind kind, const TextHistorySnapshot &before, const TextHistorySnapshot &after,
-               TextHistoryOptions options) noexcept {
-  if (before.cursor != before.anchor || after.cursor != after.anchor) {
-    return false;
-  }
-
-  return (kind == TextHistoryKind::TYPING && options.groupTyping) ||
-         ((kind == TextHistoryKind::BACKSPACE || kind == TextHistoryKind::FORWARD_DELETE) && options.groupDeletion);
-}
-
 std::expected<std::shared_ptr<const Entry>, TextHistoryError> makeEntry(const TextHistorySnapshot &before,
                                                                         const TextHistorySnapshot &after,
                                                                         TextHistoryKind kind, std::size_t budget,
@@ -98,24 +90,6 @@ std::expected<std::shared_ptr<const Entry>, TextHistoryError> makeEntry(const Te
   return entry;
 }
 
-void discardRedo(HistoryData &data, ContentStates *content) noexcept {
-  while (data.entries.size() > data.cursor) {
-    data.retained -= data.entries.back()->retained;
-    data.entries.pop_back();
-    if (content) {
-      content->entries.pop_back();
-    }
-  }
-}
-
-void evictOldest(HistoryData &data, ContentStates *content) noexcept {
-  data.retained -= data.entries.front()->retained;
-  data.entries.erase(data.entries.begin());
-  if (content) {
-    content->entries.erase(content->entries.begin());
-  }
-  --data.cursor;
-}
 } // namespace
 
 struct TextHistory::State {
@@ -210,12 +184,10 @@ std::expected<PreparedTextHistory, TextHistoryError> TextHistory::prepareEdit(co
     }
 
     const auto &current = *state_->data;
-    const bool retaining = options_.enabled && options_.maxOperations != 0 && options_.maxBytes != 0;
+    const bool retaining = detail::historyRetaining(options_);
     const bool changed = !retaining || before.bytes != after.bytes;
 
-    if (changed &&
-        (state_->generation == std::numeric_limits<std::uint64_t>::max() ||
-         (options_.trackContentStates && state_->generation == std::numeric_limits<std::uint64_t>::max() - 1))) {
+    if (changed && detail::historyExhausted(state_->generation, options_.trackContentStates)) {
       return std::unexpected(TextHistoryError::EXHAUSTED);
     }
 
@@ -231,64 +203,20 @@ std::expected<PreparedTextHistory, TextHistoryError> TextHistory::prepareEdit(co
     }
 
     if (retaining && changed) {
-      if (!current.entries.empty()) {
-        const auto &expected =
-          current.cursor == 0 ? current.entries.front()->before : current.entries[current.cursor - 1]->after;
+      auto staged = detail::stageHistoryEdit(
+        current, *next, state_->owner->content.get(), content.get(), options_, before, after, kind,
+        state_->generation + 2,
+        [](const auto &left, const auto &right) {
+          return left.bytes == right.bytes;
+        },
+        sameSnapshot,
+        [&](const auto &first, const auto &last, TextHistoryKind category) {
+          return makeEntry(first, last, category, options_.maxBytes, content != nullptr);
+        });
 
-        if (expected.bytes != before.bytes) {
-          return std::unexpected(TextHistoryError::STALE);
-        }
+      if (!staged) {
+        return std::unexpected(staged.error());
       }
-
-      // Shared immutable handles make staging proportional to the bounded group
-      // count; only the changed entry copies text.
-      *next = current;
-      if (content) {
-        *content = *state_->owner->content;
-        content->current = state_->generation + 2;
-      }
-      discardRedo(*next, content.get());
-
-      const bool canGroup = groupable(kind, before, after, options_);
-      const bool merge = canGroup && current.groupOpen && next->cursor != 0 && next->entries.back()->kind == kind &&
-                         sameSnapshot(next->entries.back()->after, before);
-      auto entry = merge ? makeEntry(next->entries.back()->before, after, kind, options_.maxBytes, content != nullptr)
-                         : makeEntry(before, after, kind, options_.maxBytes, content != nullptr);
-      bool merged = merge;
-      auto beforeState = content ? (merge ? content->entries.back().first : state_->owner->content->current) : 0;
-
-      if (!entry && merge && entry.error() == TextHistoryError::WOULD_BLOCK) {
-        entry = makeEntry(before, after, kind, options_.maxBytes, content != nullptr);
-        merged = false;
-        beforeState = content ? state_->owner->content->current : 0;
-      }
-
-      if (!entry) {
-        return std::unexpected(entry.error());
-      }
-
-      if (merged) {
-        next->retained -= next->entries.back()->retained;
-        next->entries.pop_back();
-        if (content) {
-          content->entries.pop_back();
-        }
-        --next->cursor;
-      }
-
-      // Remove whole old groups before adding the new cost to avoid overflow.
-      while (!next->entries.empty() && (next->entries.size() >= options_.maxOperations ||
-                                        next->retained > options_.maxBytes - (*entry)->retained)) {
-        evictOldest(*next, content.get());
-      }
-
-      next->entries.push_back(std::move(*entry));
-      if (content) {
-        content->entries.emplace_back(beforeState, content->current);
-      }
-      next->retained += next->entries.back()->retained;
-      ++next->cursor;
-      next->groupOpen = canGroup;
     }
 
     auto prepared = std::make_unique<PreparedTextHistory::State>(
@@ -324,16 +252,14 @@ std::expected<PreparedTextHistory, TextHistoryError> TextHistory::prepareTravers
       return std::unexpected(text.error());
     }
 
-    auto next = std::make_unique<HistoryData>(current);
-
-    next->cursor = undo ? current.cursor - 1 : current.cursor + 1;
-    next->groupOpen = false;
+    auto next = std::make_unique<HistoryData>();
     std::unique_ptr<ContentStates> content;
 
     if (state_->owner->content) {
-      content = std::make_unique<ContentStates>(*state_->owner->content);
-      content->current = undo ? content->entries[current.cursor - 1].first : content->entries[current.cursor].second;
+      content = std::make_unique<ContentStates>();
     }
+
+    detail::stageHistoryTraversal(current, *next, state_->owner->content.get(), content.get(), undo);
 
     auto prepared = std::make_unique<PreparedTextHistory::State>(std::move(next), state_->owner, state_->generation,
                                                                  current.groupOpen, std::move(*text), snapshot, true);
@@ -395,8 +321,9 @@ TextHistory::prepareResetBaseline(const TextHistorySnapshot &baseline) const {
 }
 
 std::expected<void, TextHistoryError> TextHistory::checkPrepared(const PreparedTextHistory &prepared) const noexcept {
-  if (!prepared.state_ || prepared.state_->owner != state_->owner ||
-      prepared.state_->generation != state_->generation || prepared.state_->groupOpen != state_->data->groupOpen) {
+  if (!prepared.state_ ||
+      !detail::historyPreparationMatches(prepared.state_->owner == state_->owner, prepared.state_->generation,
+                                         state_->generation, prepared.state_->groupOpen, state_->data->groupOpen)) {
     return std::unexpected(TextHistoryError::STALE);
   }
 
@@ -422,11 +349,7 @@ std::expected<void, TextHistoryError> TextHistory::commit(PreparedTextHistory &&
 }
 
 void TextHistory::stopGrouping() noexcept {
-  state_->data->groupOpen = false;
-
-  if (state_->generation != std::numeric_limits<std::uint64_t>::max()) {
-    ++state_->generation;
-  }
+  detail::stopHistoryGrouping(*state_->data, state_->generation);
 }
 
 bool TextHistory::canUndo() const noexcept {

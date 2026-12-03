@@ -13,6 +13,7 @@
 | Задача | Руководство |
 |---|---|
 | Просмотреть текстовый документ | [DocumentView](document-view.md) |
+| Править оконный документ | [EditableDocument](editable-document.md) |
 | Выбрать один резидентный вариант | [RadioGroup](radio-group.md) |
 | Создать приложение по шагам | [Первое приложение](first-application.md) |
 | Составить сцену | [Декларативный API](declarative-ui.md) |
