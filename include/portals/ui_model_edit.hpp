@@ -71,6 +71,7 @@ public:
 
   /** @param origin Calling location used by managed error reporting.
    * @return Checked command admission; pending remains visible in lastResult(), never claimed committed.
+   * Reentrant public commands during navigation admission return WOULD_BLOCK without submitting writes.
    */
   EditorCommandResult commit(std::source_location origin = std::source_location::current()) const {
     const auto state = state_;
@@ -82,6 +83,7 @@ public:
   /** @param origin Calling location used by managed error reporting.
    * @return Cancel only displayed/current drafts, adopting admitted accepted values.
    * Already admitted backend requests remain in flight; cancellation does not undo backend work.
+   * Reentrant cancellation during navigation admission returns WOULD_BLOCK without changing retained drafts.
    */
   EditorCommandResult cancel(std::source_location origin = std::source_location::current()) const {
     const auto state = state_;
@@ -141,6 +143,8 @@ public:
   /** @return Current field snapshot retaining the endpoint's declared value ownership.
    * Native readonly row bindings may retain an accounted source-page lease; writable
    * candidates still require independently owning values under the common edit contract.
+   * During navigation admission, current inspection returns only an owning cached installed value;
+   * an uncached current returns WOULD_BLOCK without starting another endpoint read.
    */
   std::expected<EditFieldSnapshot<Value>, TreeError> snapshot() const {
     const auto state = state_;
@@ -183,7 +187,9 @@ public:
     }
   }
 
-  /** @param value Owning typed candidate. @return Validation/submission status; unpublished input stays owned. */
+  /** @param value Owning typed candidate. @return Validation/submission status; unpublished input stays owned.
+   * Reentrant mutation during navigation admission returns WOULD_BLOCK before selecting an entry.
+   */
   std::expected<EditStatus, TreeError> set(const Value &value) const {
     const auto state = state_;
     const auto definition = definition_;
@@ -194,7 +200,7 @@ public:
       if (state->ownerThread != std::this_thread::get_id()) {
         return std::unexpected(TreeError::WRONG_THREAD);
       }
-      if (state->accounting) {
+      if (state->accounting || state->admittingNavigation()) {
         return std::unexpected(TreeError::WOULD_BLOCK);
       }
       auto position = state->current();
@@ -325,9 +331,18 @@ public:
   /** @param target Frozen destination, never resolved through nearest/current.
    * @return Checked removal of this retained draft and its history; other targets are unchanged.
    * A live admitted write returns WOULD_BLOCK until its final receipt, preserving serialization.
+   * Reentrant discard during navigation admission also returns WOULD_BLOCK without retiring the target.
    */
   std::expected<void, TreeError> discard(const EditTarget &target) const {
     try {
+      if (state_ && state_->ownerThread != std::this_thread::get_id()) {
+        return std::unexpected(TreeError::WRONG_THREAD);
+      }
+
+      if (state_ && (state_->accounting || state_->admittingNavigation())) {
+        return std::unexpected(TreeError::WOULD_BLOCK);
+      }
+
       auto entry = retained(target);
       return entry ? (*entry)->cancel(true) : std::unexpected(entry.error());
 
@@ -447,7 +462,7 @@ EditField<Row, Value> EditSession<Row>::makeField(std::string_view key, Value Ro
     if (!state || !field) {
       return std::unexpected(TreeError::CLOSED);
     }
-    auto ready = state->entry(field, position, source);
+    auto ready = state->prepareEntry(field, position, source);
     return ready ? std::expected<void, TreeError>{} : std::unexpected(ready.error());
   };
   if (!key.empty()) {
@@ -599,7 +614,7 @@ template <class Row> std::expected<void, TreeError> EditSession<Row>::commitChec
   if (state->endpointClosed) {
     return std::unexpected(TreeError::CLOSED);
   }
-  if (state->accounting) {
+  if (state->accounting || state->admittingNavigation()) {
     return std::unexpected(TreeError::WOULD_BLOCK);
   }
   try {
@@ -666,7 +681,7 @@ template <class Row> std::expected<void, TreeError> EditSession<Row>::cancelChec
   if (state->endpointClosed) {
     return std::unexpected(TreeError::CLOSED);
   }
-  if (state->accounting) {
+  if (state->accounting || state->admittingNavigation()) {
     return std::unexpected(TreeError::WOULD_BLOCK);
   }
   try {
@@ -842,7 +857,7 @@ template <class Row, class Value> struct EditTextMount {
                    (!definition->endpoint && !EditAccess::sequence(EditAccess::model<Row>(source))))) {
       return {};
     }
-    auto entry = field.state_->entry(definition, position, source);
+    auto entry = field.state_->prepareEntry(definition, position, source);
     return entry ? prepareText(*entry) : std::unexpected(entry.error());
   }
 

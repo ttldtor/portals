@@ -1598,6 +1598,10 @@ public:
   }
 
   std::expected<std::size_t, TreeError> ownedBytes(const std::string &value) const override {
+    const auto callback = onOwnedBytes;
+    if (callback) {
+      callback();
+    }
     return sizeof(value) + value.capacity() + 1;
   }
 
@@ -1618,6 +1622,7 @@ public:
   std::vector<EditRequest<std::string>> requests;
   std::vector<std::uint64_t> requestGenerations;
   std::function<void()> onRead;
+  std::function<void()> onOwnedBytes;
   std::optional<RowId> refused;
   std::optional<TreeError> readFailure;
   std::size_t reads{};
@@ -2214,5 +2219,270 @@ TEST_CASE("generic current key change reaches the ordinary field through the app
   REQUIRE(fixture.endpoint->requests.size() == 1);
   CHECK(fixture.endpoint->requests.front().target.sourceSession == KEYED_SESSION);
   CHECK(fixture.endpoint->requests.front().target.row == destination);
+}
+} // namespace
+
+namespace {
+TEST_CASE("refused same-key source renewal cannot submit a prospective callback edit") {
+  GenericFixture fixture(EditMode::IMMEDIATE);
+  const SourceStamp reopened{KEYED_SESSION.instance, KEYED_SESSION.epoch + 1};
+  bool entered{};
+  bool submittedProspective{};
+  SourceStamp installedDuringCallback;
+  std::optional<std::expected<EditStatus, TreeError>> nested;
+  fixture.endpoint->onRead = [&] {
+    if (entered) {
+      return;
+    }
+
+    entered = true;
+    installedDuringCallback = take(ui::detail::EditAccess::context(fixture.managed()))->session;
+    nested = fixture.name.set("unadmitted callback write");
+    submittedProspective = std::ranges::any_of(fixture.endpoint->requests, [&](const auto &request) {
+      return request.target.sourceSession == reopened;
+    });
+    fixture.endpoint->refused = FAR_KEY;
+  };
+
+  const auto result = fixture.navigation.setSource(KEYED_RESOURCE, reopened);
+
+  REQUIRE(entered);
+  CHECK_FALSE(result);
+  CHECK(installedDuringCallback == KEYED_SESSION);
+  CHECK(take(ui::detail::EditAccess::context(fixture.managed()))->session == KEYED_SESSION);
+  CHECK(take(fixture.navigation.currentRow()) == FAR_KEY);
+  INFO("requests=", fixture.endpoint->requests.size(), ", installed epoch=", installedDuringCallback.epoch,
+       ", prospective epoch=", reopened.epoch);
+  CHECK_FALSE(submittedProspective);
+  CHECK(fixture.endpoint->requests.empty());
+  CHECK(fixture.endpoint->stored(KEYED_RESOURCE, FAR_KEY).value == std::to_string(FAR_KEY.value));
+  CHECK(fixture.endpoint->stored(KEYED_RESOURCE, FAR_KEY).version == 1);
+  REQUIRE(nested);
+  if (*nested) {
+    INFO("nested status=", static_cast<int>(nested->value()));
+  }
+  CHECK_FALSE(*nested);
+  if (!*nested) {
+    CHECK(nested->error() == TreeError::WOULD_BLOCK);
+  }
+}
+} // namespace
+
+namespace {
+TEST_CASE("prospective admission callback snapshots only cached installed values") {
+  bool writable = true;
+  SUBCASE("writable field") {
+  }
+  SUBCASE("read-only field") {
+    writable = false;
+  }
+  auto endpoint = std::make_shared<KeyedTextEndpoint>();
+  endpoint->writable = writable;
+  GenericFixture fixture(EditMode::EXPLICIT, {}, endpoint);
+  bool entered{};
+  std::size_t recursiveReads{};
+  std::optional<std::expected<ui::EditFieldSnapshot<std::string>, TreeError>> snapshot;
+  endpoint->onRead = [&] {
+    if (entered) {
+      return;
+    }
+    entered = true;
+    const auto before = endpoint->reads;
+    snapshot = fixture.name.snapshot();
+    recursiveReads = endpoint->reads - before;
+    endpoint->refused = FAR_KEY;
+  };
+  CHECK_FALSE(fixture.navigation.setSource(KEYED_RESOURCE, {KEYED_SESSION.instance, KEYED_SESSION.epoch + 1}));
+  REQUIRE(snapshot);
+  REQUIRE(*snapshot);
+  CHECK(snapshot->value().target.sourceSession == KEYED_SESSION);
+  CHECK(recursiveReads == 0);
+}
+
+TEST_CASE("prospective admission cannot mutate another field already cached for the destination") {
+  GenericFixture fixture(EditMode::IMMEDIATE);
+  auto endpoint = std::make_shared<KeyedTextEndpoint>();
+  auto country = fixture.edit.field("keyed.country", &Contact::country, endpoint);
+  take(country.snapshot());
+  const SourceStamp reopened{KEYED_SESSION.instance, KEYED_SESSION.epoch + 1};
+  bool entered{};
+  bool cachedDestination{};
+  std::optional<std::expected<EditStatus, TreeError>> nested;
+  endpoint->onRead = [&] {
+    if (entered) {
+      return;
+    }
+    entered = true;
+    cachedDestination = std::ranges::any_of(fixture.name.state_->entries, [&](const auto &entry) {
+      return entry->target.field == fixture.name.definition_->key && entry->target.sourceSession == reopened;
+    });
+    nested = fixture.name.set("cached unadmitted write");
+    endpoint->refused = FAR_KEY;
+  };
+  CHECK_FALSE(fixture.navigation.setSource(KEYED_RESOURCE, reopened));
+  REQUIRE(entered);
+  REQUIRE(cachedDestination);
+  REQUIRE(nested);
+  CHECK_FALSE(*nested);
+  CHECK(fixture.endpoint->requests.empty());
+  CHECK(fixture.endpoint->stored(KEYED_RESOURCE, FAR_KEY).value == std::to_string(FAR_KEY.value));
+  CHECK(take(ui::detail::EditAccess::context(fixture.managed()))->session == KEYED_SESSION);
+}
+
+TEST_CASE("prospective admission rejects public commit cancel and discard callbacks") {
+  GenericFixture fixture;
+  take((fixture.editor.text() += " retained").result());
+  const auto original = take(fixture.name.snapshot()).target;
+  const auto text = take(fixture.name.draftText(original));
+  bool entered{};
+  std::optional<TreeError> commitError;
+  std::optional<TreeError> cancelError;
+  std::optional<TreeError> discardError;
+  fixture.endpoint->onRead = [&] {
+    if (entered) {
+      return;
+    }
+    entered = true;
+    auto committed = fixture.edit.commit().result();
+    auto cancelled = fixture.edit.cancel().result();
+    auto discarded = fixture.name.discard(original);
+    if (!committed) {
+      commitError = committed.error();
+    }
+    if (!cancelled) {
+      cancelError = cancelled.error();
+    }
+    if (!discarded) {
+      discardError = discarded.error();
+    }
+    fixture.endpoint->refused = FAR_KEY;
+  };
+  CHECK_FALSE(fixture.navigation.setSource(KEYED_RESOURCE, {KEYED_SESSION.instance, KEYED_SESSION.epoch + 1}));
+  CHECK(commitError == TreeError::WOULD_BLOCK);
+  CHECK(cancelError == TreeError::WOULD_BLOCK);
+  CHECK(discardError == TreeError::WOULD_BLOCK);
+  CHECK(fixture.endpoint->requests.empty());
+  const auto retained = fixture.name.draftText(original);
+  REQUIRE(retained);
+  CHECK(*retained == text);
+}
+
+TEST_CASE("prospective owned byte callbacks retain installed snapshots and reject commands") {
+  GenericFixture fixture(EditMode::IMMEDIATE);
+  bool entered{};
+  std::optional<std::expected<ui::EditFieldSnapshot<std::string>, TreeError>> snapshot;
+  std::optional<std::expected<EditStatus, TreeError>> nested;
+  fixture.endpoint->onOwnedBytes = [&] {
+    if (entered) {
+      return;
+    }
+    entered = true;
+    snapshot = fixture.name.snapshot();
+    nested = fixture.name.set("unadmitted accounting write");
+  };
+  const SourceStamp reopened{KEYED_SESSION.instance, KEYED_SESSION.epoch + 1};
+  take(fixture.navigation.setSource(KEYED_RESOURCE, reopened));
+  REQUIRE(entered);
+  REQUIRE(snapshot);
+  REQUIRE(*snapshot);
+  CHECK(snapshot->value().target.sourceSession == KEYED_SESSION);
+  REQUIRE(nested);
+  CHECK_FALSE(*nested);
+  CHECK(fixture.endpoint->requests.empty());
+}
+
+TEST_CASE("internal completion keeps its installed target while validation rejects public reentry") {
+  GenericFixture fixture(EditMode::ON_COMPLETION);
+  take((fixture.editor.text() += " completed").result());
+  bool entered{};
+  std::optional<std::expected<EditStatus, TreeError>> nested;
+  fixture.name.validate([&](const std::string &) {
+    if (!entered) {
+      entered = true;
+      nested = fixture.name.set("validator reentry");
+    }
+    return true;
+  });
+  take(fixture.navigation.setSource(KEYED_RESOURCE, {KEYED_SESSION.instance, KEYED_SESSION.epoch + 1}));
+  REQUIRE(entered);
+  REQUIRE(nested);
+  CHECK_FALSE(*nested);
+  REQUIRE(fixture.endpoint->requests.size() == 1);
+  CHECK(fixture.endpoint->requests.front().target.sourceSession == KEYED_SESSION);
+  CHECK(fixture.endpoint->requests.front().value->ends_with(" completed"));
+}
+
+TEST_CASE("finite admission callback observes its cached installed row without recursive reads") {
+  Fixture fixture;
+  auto endpoint = std::make_shared<KeyedTextEndpoint>();
+  auto field = fixture.edit.field("finite.reentry", &Contact::name, endpoint);
+  take(field.snapshot());
+  take(field.set("retained finite draft"));
+  bool entered{};
+  std::optional<std::expected<ui::EditFieldSnapshot<std::string>, TreeError>> snapshot;
+  endpoint->onRead = [&] {
+    if (!entered) {
+      entered = true;
+      snapshot = field.snapshot();
+      endpoint->refused = RowId{2, 1};
+    }
+  };
+  CHECK_FALSE(take(fixture.navigation.managed()).navigate({2, 1}));
+  REQUIRE(snapshot);
+  REQUIRE(*snapshot);
+  CHECK(snapshot->value().target.row == RowId{1, 1});
+  CHECK(endpoint->requests.empty());
+}
+} // namespace
+
+namespace {
+TEST_CASE("prospective admission does not read an uncached installed field from a callback") {
+  GenericFixture fixture;
+  auto endpoint = std::make_shared<KeyedTextEndpoint>();
+  auto uncached = fixture.edit.field("uncached.country", &Contact::country, endpoint);
+  bool entered{};
+  std::optional<std::expected<ui::EditFieldSnapshot<std::string>, TreeError>> snapshot;
+  fixture.endpoint->onRead = [&] {
+    if (!entered) {
+      entered = true;
+      snapshot = uncached.snapshot();
+      fixture.endpoint->refused = FAR_KEY;
+    }
+  };
+  CHECK_FALSE(fixture.navigation.setSource(KEYED_RESOURCE, {KEYED_SESSION.instance, KEYED_SESSION.epoch + 1}));
+  REQUIRE(snapshot);
+  CHECK_FALSE(*snapshot);
+  if (!*snapshot) {
+    CHECK(snapshot->error() == TreeError::WOULD_BLOCK);
+  }
+  CHECK(endpoint->reads == 0);
+}
+
+TEST_CASE("prospective admission still accepts a qualified installed pending write receipt") {
+  GenericFixture fixture;
+  fixture.endpoint->deferred = true;
+  take((fixture.editor.text() += " accepted").result());
+  take(fixture.edit.commit().result());
+  REQUIRE(fixture.endpoint->requests.size() == 1);
+  const auto receipt = fixture.endpoint->accept(0);
+  REQUIRE(receipt.status == EditStatus::ACCEPTED);
+  bool entered{};
+  std::optional<std::expected<bool, TreeError>> applied;
+  fixture.endpoint->onRead = [&] {
+    if (!entered) {
+      entered = true;
+      applied = fixture.edit.applyReply(receipt);
+      fixture.endpoint->refused = FAR_KEY;
+    }
+  };
+  CHECK_FALSE(fixture.navigation.setSource(KEYED_RESOURCE, {KEYED_SESSION.instance, KEYED_SESSION.epoch + 1}));
+  REQUIRE(applied);
+  CHECK(take(*applied));
+  const auto retained = take(fixture.name.snapshot(receipt.target));
+  CHECK(retained.target.sourceSession == KEYED_SESSION);
+  CHECK(retained.target.baseVersion == receipt.acceptedVersion);
+  REQUIRE(retained.accepted);
+  CHECK(*retained.accepted == *fixture.endpoint->requests.front().value);
+  CHECK(fixture.endpoint->requests.size() == 1);
 }
 } // namespace

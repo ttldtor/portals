@@ -342,6 +342,7 @@ selectEditPolicy(const std::vector<std::weak_ptr<portals::detail::EditTextBindin
 }
 
 template <class Row> struct EditState;
+template <class Row, class Value> struct EditTextMount;
 
 struct EditDefinitionBase {
   virtual ~EditDefinitionBase() = default;
@@ -965,15 +966,56 @@ struct EditState final : portals::detail::EditNavigationParticipant, std::enable
     return {};
   }
 
+  bool admittingNavigation() const {
+    if (fixed) {
+      return false;
+    }
+
+    auto record = EditAccess::context(managed);
+
+    if (!record) {
+      auto handle = navigation.managed();
+
+      if (!handle) {
+        return false;
+      }
+
+      record = EditAccess::context(*handle);
+    }
+
+    return record && (*record)->admittingEdit;
+  }
+
   template <class Value>
   std::expected<std::shared_ptr<EditEntry<Row, Value>>, TreeError>
-  entry(const std::shared_ptr<EditDefinition<Row, Value>> &definition, const NavigationPosition &position,
-        const std::shared_ptr<portals::detail::ManagedModelSource> &nextSource = {}) {
+  entry(const std::shared_ptr<EditDefinition<Row, Value>> &definition, const NavigationPosition &position) {
+    return resolveEntry(definition, position, nullptr);
+  }
+
+private:
+  friend class portals::ui::EditSession<Row>;
+  template <class, class> friend struct EditTextMount;
+
+  template <class Value>
+  std::expected<std::shared_ptr<EditEntry<Row, Value>>, TreeError>
+  prepareEntry(const std::shared_ptr<EditDefinition<Row, Value>> &definition, const NavigationPosition &position,
+               const std::shared_ptr<portals::detail::ManagedModelSource> &source) {
+    if (!preparingTarget || position != preparingTarget->position || source != preparingTarget->source) {
+      return std::unexpected(TreeError::WOULD_BLOCK);
+    }
+
+    return resolveEntry(definition, position, preparingTarget);
+  }
+
+  template <class Value>
+  std::expected<std::shared_ptr<EditEntry<Row, Value>>, TreeError>
+  resolveEntry(const std::shared_ptr<EditDefinition<Row, Value>> &definition, const NavigationPosition &position,
+               const PreparedTarget *prospective) {
     definition->active = true;
     if (!position.row || position.kind != PositionKind::ITEM || position.resolution != PositionResolution::EXACT) {
       return std::unexpected(TreeError::WOULD_BLOCK);
     }
-    auto actualSource = nextSource ? nextSource : fixed ? fixed->source : nullptr;
+    auto actualSource = prospective ? prospective->source : fixed ? fixed->source : nullptr;
     std::shared_ptr<portals::detail::ManagedNavigationRecord> record;
     SourceStamp genericSession;
 
@@ -986,14 +1028,15 @@ struct EditState final : portals::detail::EditNavigationParticipant, std::enable
 
       record = *context;
 
-      if (preparingTarget) {
-        // Missing finite source is legitimate only for this validated prospective target.
-        if (position != preparingTarget->position || nextSource != preparingTarget->source) {
+      if (prospective) {
+        // Only the private admission call carries this scoped target. Public lookup
+        // must not infer the destination from equal logical position metadata.
+        if (prospective != preparingTarget || !record->admittingEdit) {
           return std::unexpected(TreeError::WOULD_BLOCK);
         }
 
-        actualSource = preparingTarget->source;
-        genericSession = preparingTarget->incarnation;
+        actualSource = prospective->source;
+        genericSession = prospective->incarnation;
       } else {
         actualSource = actualSource ? actualSource : record->model.lock();
         genericSession = record->session;
@@ -1011,10 +1054,6 @@ struct EditState final : portals::detail::EditNavigationParticipant, std::enable
       return std::unexpected(incarnation.error());
     }
 
-    if (!fixed && !actualSource && !definition->endpoint) {
-      return std::unexpected(TreeError::INVALID_ARGUMENT);
-    }
-
     for (const auto &base : entries) {
       if (base->target.resource == position.resource && base->target.row == *position.row &&
           base->target.field == definition->key && base->target.sourceSession == *incarnation && !base->discarded) {
@@ -1025,11 +1064,17 @@ struct EditState final : portals::detail::EditNavigationParticipant, std::enable
       }
     }
 
-    if (accounting) {
+    // Reentrant inspection may share an owning installed value, but cannot start
+    // another provider read or borrow an entry staged for the prospective incarnation.
+    if (accounting || (record && record->admittingEdit && !prospective)) {
       return std::unexpected(TreeError::WOULD_BLOCK);
     }
 
-    if (!preparingTarget) {
+    if (!fixed && !actualSource && !definition->endpoint) {
+      return std::unexpected(TreeError::INVALID_ARGUMENT);
+    }
+
+    if (!prospective) {
       prunePristine(position, *incarnation);
     }
 
@@ -1099,6 +1144,7 @@ struct EditState final : portals::detail::EditNavigationParticipant, std::enable
     return value;
   }
 
+public:
   void accepted(const EditReceipt &receipt) {
     for (const auto &entry : entries) {
       if (entry->target.resource == receipt.target.resource && entry->target.session == receipt.target.session &&

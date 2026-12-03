@@ -187,24 +187,24 @@ public:
     const auto &target = request.target;
     auto index = backend_->sourceIndex(target.resource);
     if (!index || target.sourceSession != backend_->sources[*index].session) {
-      return EditReceipt{target, EditStatus::CLOSED};
+      return EditReceipt{target, EditStatus::CLOSED, 0, {}};
     }
     if (target.field.name() != field_ || !request.value || target.session.instance == 0 || target.session.epoch == 0 ||
         target.sequence == 0) {
-      return EditReceipt{target, EditStatus::REJECTED};
+      return EditReceipt{target, EditStatus::REJECTED, 0, {}};
     }
     auto old = backend_->read(target.resource, target.row, field_);
     if (!old) {
-      return EditReceipt{target, EditStatus::TARGET_MISSING};
+      return EditReceipt{target, EditStatus::TARGET_MISSING, 0, {}};
     }
     if (old->version != target.baseVersion) {
-      return EditReceipt{target, EditStatus::CONFLICT};
+      return EditReceipt{target, EditStatus::CONFLICT, 0, {}};
     }
     auto next = backend_->publish(target.resource, target.row, field_, *request.value, target.baseVersion);
     if (!next) {
       return EditReceipt{target, EditStatus::REJECTED, 0, next.error()};
     }
-    return EditReceipt{target, EditStatus::ACCEPTED, next->version};
+    return EditReceipt{target, EditStatus::ACCEPTED, next->version, {}};
   }
 
   /** @param value Scalar whose owning payload is charged by the existing edit-session budget.
