@@ -11,6 +11,7 @@ struct EditableTransactionWork {
     REDO
   };
   enum class Phase {
+    BEFORE_SELECTION,
     BASE,
     COMPARE_OLD,
     COMPARE_NEW,
@@ -49,6 +50,7 @@ struct EditableTransactionWork {
   bool changed{};
   std::size_t capacity{};
   std::size_t index{};
+  std::size_t selectionEndpoint{};
   std::uint64_t examined{};
   std::uint64_t compareCursor{};
   std::uint64_t compareEnd{};

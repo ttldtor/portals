@@ -30,6 +30,7 @@ The categories describe the learning path; the source directories remain stable.
 | Basics | [live captions and editing events](bindings-guide.md#live-editor-captions) | Draft versus accepted text, user edits and Enter/focus-loss outcomes without manual subscriptions. Built with tests enabled. |
 | Basics | [compact framed form](#compact-framed-form), `portals_compact_form` | Ready-made border and gauge, fixed sizing, a plain button and exact-ref styling; no custom widget or CLI. |
 | Basics | [protected editor](line-edit.md), `portals_docs_editor_display` | Internal editor state, owning placeholder, password display and checked undoable Clear; no CLI. Built with tests enabled. |
+| Basics | [windowed editor](line-edit.md#line-edit-windowed), `portals_docs_windowed_line_edit` | One source-backed field, two models, bounded display windows, model history and checked model switching; no input files or physical writes. |
 | Basics | [data presentation](data-presentation.md), `portals_docs_data_state` | Explicit loading, ready, empty, failed, offline and refreshing states around ordinary content; no CLI. Built with tests enabled. |
 | Basics | [bounded log](log-view.md), `portals_log_view_example` | Complete in-memory text batches, bounded newest-record retention, grapheme wrapping and follow-tail pause/resume. No file or worker integration. |
 | Basics | [file-backed log](log-view.md#log-view-file), `portals_file_log_example` | Open `application.log`, prepare a bounded window on workers and follow appended records. |

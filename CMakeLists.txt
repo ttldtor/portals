@@ -70,6 +70,11 @@ target_sources(portals_core PRIVATE src/models/text_document.cpp)
 target_sources(portals_core PRIVATE src/models/editable_document.cpp)
 target_sources(portals_core PRIVATE src/models/editable_document_text.cpp)
 target_sources(portals_core PRIVATE src/models/editable_document_transactions.cpp)
+target_sources(portals_core PRIVATE
+  src/widgets/windowed_line_edit.cpp
+  src/widgets/windowed_line_edit_worker.cpp
+  src/widgets/ui_windowed_line_edit.cpp
+)
 
 target_sources(portals_core PRIVATE src/models/navigation_checkpoint.cpp)
 target_sources(portals_core PRIVATE src/secure_string.cpp)
@@ -944,6 +949,20 @@ if(PORTALS_BUILD_TESTS)
   add_test(NAME portals.editable-document-text COMMAND portals_editable_document_text)
   set_tests_properties(portals.editable-document-text PROPERTIES TIMEOUT 60)
 
+  add_executable(portals_windowed_line_edit_allocation tests/windowed_line_edit_allocation.cpp)
+  target_include_directories(portals_windowed_line_edit_allocation SYSTEM PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/vendor/doctest")
+  target_link_libraries(portals_windowed_line_edit_allocation PRIVATE portals::core)
+  portals_enable_warnings(portals_windowed_line_edit_allocation)
+  add_test(NAME portals.windowed-line-edit-allocation COMMAND portals_windowed_line_edit_allocation)
+  set_tests_properties(portals.windowed-line-edit-allocation PROPERTIES TIMEOUT 60)
+
+  add_executable(portals_windowed_line_edit tests/windowed_line_edit.cpp)
+  target_include_directories(portals_windowed_line_edit SYSTEM PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/vendor/doctest")
+  target_link_libraries(portals_windowed_line_edit PRIVATE portals::core)
+  portals_enable_warnings(portals_windowed_line_edit)
+  add_test(NAME portals.windowed-line-edit COMMAND portals_windowed_line_edit)
+  set_tests_properties(portals.windowed-line-edit PROPERTIES TIMEOUT 60)
+
   add_executable(portals_editable_document_transactions
     tests/editable_document_transactions.cpp
     tests/editable_document_batch_mapping.cpp)
@@ -966,6 +985,10 @@ if(PORTALS_BUILD_TESTS)
   portals_enable_warnings(portals_guide_large_model_field_tests)
   add_test(NAME portals.guide-large-model-field COMMAND portals_guide_large_model_field_tests)
   set_tests_properties(portals.guide-large-model-field PROPERTIES TIMEOUT 30)
+
+  add_executable(portals_docs_windowed_line_edit docs/examples/guide_windowed_line_edit.cpp)
+  target_link_libraries(portals_docs_windowed_line_edit PRIVATE portals::core)
+  portals_enable_warnings(portals_docs_windowed_line_edit)
 
   add_executable(portals_docs_editable_document
     docs/examples/guide_editable_document.cpp docs/examples/editable_document/session.cpp)

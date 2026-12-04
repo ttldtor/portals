@@ -109,7 +109,8 @@ template <class Model>
 std::expected<std::unique_ptr<Work>, EditableDocumentError>
 beginWork(Model &model, EditableDocumentVersion version, std::span<const EditableTextReplacement> inputs,
           EditableDocumentSelection selection, Work::Kind kind, TextHistoryKind category,
-          EditableTextProofOptions options, std::stop_token stop) {
+          EditableTextProofOptions options, std::stop_token stop,
+          std::optional<EditableDocumentSelection> beforeSelection = {}) {
   if (stop.stop_requested()) {
     return std::unexpected(editError(SourceError::CANCELLED));
   }
@@ -178,6 +179,14 @@ beginWork(Model &model, EditableDocumentVersion version, std::span<const Editabl
   owner->options = options;
   owner->kind = kind;
   owner->category = category;
+
+  if (beforeSelection) {
+    // This selection belongs to the caller's view, not to the last foreign
+    // selection-only publication. Prove it in the captured root before staging history.
+    owner->before.cursor = beforeSelection->cursor;
+    owner->before.anchor = beforeSelection->anchor;
+    owner->phase = Work::Phase::BEFORE_SELECTION;
+  }
 
   if (kind == Work::Kind::EDIT) {
     owner->after.cursor = selection.cursor;
@@ -298,8 +307,9 @@ template <class Model>
 std::expected<EditableDocumentPreparationProgress, EditableDocumentError> advanceProof(Model &model, Work &owner,
                                                                                        std::stop_token stop) {
   EditableDocumentPreparationProgress result;
-  const bool base = owner.phase == Work::Phase::BASE;
-  const bool selection = owner.phase == Work::Phase::SELECTION;
+  const bool beforeSelection = owner.phase == Work::Phase::BEFORE_SELECTION;
+  const bool base = beforeSelection || owner.phase == Work::Phase::BASE;
+  const bool selection = beforeSelection || owner.phase == Work::Phase::SELECTION;
 
   if (!selection && owner.index == owner.changes.size()) {
     owner.index = 0;
@@ -310,10 +320,12 @@ std::expected<EditableDocumentPreparationProgress, EditableDocumentError> advanc
   }
 
   if (!owner.scanner) {
-    const auto first = selection ? std::min(owner.after.cursor, owner.after.anchor)
+    const auto &selected = beforeSelection ? owner.before : owner.after;
+    const auto endpoint = owner.selectionEndpoint ? selected.anchor : selected.cursor;
+    const auto first = selection ? endpoint
                        : base    ? owner.changes[owner.index].first
                                  : owner.changes[owner.index].finalFirst;
-    const auto last = selection ? std::max(owner.after.cursor, owner.after.anchor)
+    const auto last = selection ? endpoint
                       : base    ? owner.changes[owner.index].last
                                 : owner.changes[owner.index].finalLast;
     const auto *checkpoint = base && model.checkpoint ? &*model.checkpoint : nullptr;
@@ -344,7 +356,16 @@ std::expected<EditableDocumentPreparationProgress, EditableDocumentError> advanc
   if (progress->state == EditableTextProofState::READY) {
     owner.scanner.reset();
 
-    if (selection) {
+    const auto &selected = beforeSelection ? owner.before : owner.after;
+
+    if (selection && !owner.selectionEndpoint && selected.cursor != selected.anchor) {
+      // A selection is two endpoints, not permission to scan its entire interval.
+      // Each endpoint gets an independent exact local reset on the same captured root.
+      owner.selectionEndpoint = 1;
+    } else if (beforeSelection) {
+      owner.selectionEndpoint = 0;
+      owner.phase = Work::Phase::BASE;
+    } else if (selection) {
       owner.before.extent = pieceExtent(owner.before.root.get(), model.baselineExtent);
       owner.after.extent = pieceExtent(owner.after.root.get(), model.baselineExtent);
       owner.phase = owner.changed ? Work::Phase::STAGE : Work::Phase::READY;
@@ -399,6 +420,28 @@ EditableDocument::beginEdit(EditableDocumentVersion version, std::span<const Edi
                             std::stop_token stop) {
   try {
     auto owner = beginWork(*state_, version, replacements, selection, Work::Kind::EDIT, kind, options, stop);
+
+    if (!owner) {
+      return std::unexpected(owner.error());
+    }
+
+    return PreparedDocumentEdit(std::make_unique<PreparedDocumentEdit::State>(std::move(*owner)));
+  } catch (const std::bad_alloc &) {
+    return std::unexpected(editError(SourceError::NO_MEMORY));
+  } catch (const std::length_error &) {
+    return std::unexpected(editError(SourceError::NO_MEMORY));
+  } catch (...) {
+    return std::unexpected(editError(SourceError::CALLBACK_FAILED));
+  }
+}
+
+std::expected<PreparedDocumentEdit, EditableDocumentError> EditableDocument::beginEditWithSelection(
+  EditableDocumentVersion version, std::span<const EditableTextReplacement> replacements,
+  EditableDocumentSelection beforeSelection, EditableDocumentSelection afterSelection, TextHistoryKind kind,
+  EditableTextProofOptions options, std::stop_token stop) {
+  try {
+    auto owner =
+      beginWork(*state_, version, replacements, afterSelection, Work::Kind::EDIT, kind, options, stop, beforeSelection);
 
     if (!owner) {
       return std::unexpected(owner.error());
