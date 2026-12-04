@@ -29,6 +29,9 @@ class SparseLines final : public ByteDocumentProvider {
 public:
   std::uint64_t revision{1};
   bool immutable{true};
+  bool includeLineBreak{true};
+  bool regionalTail{};
+  std::size_t maxReply{std::numeric_limits<std::size_t>::max()};
   std::optional<std::uint64_t> end;
   std::optional<DocumentError> readFailure;
   std::uint64_t lastOffset{};
@@ -58,9 +61,9 @@ public:
       return std::unexpected(DocumentError{SourceError::INVALID_ARGUMENT, {}, {}});
     }
 
-    const auto count = end
-                         ? static_cast<std::size_t>(std::min<std::uint64_t>(destination.size(), *end - command.offset))
-                         : destination.size();
+    const auto capacity = std::min(destination.size(), maxReply);
+    const auto count =
+      end ? static_cast<std::size_t>(std::min<std::uint64_t>(capacity, *end - command.offset)) : capacity;
 
     lastOffset = command.offset;
     ++calls;
@@ -68,7 +71,12 @@ public:
     lowest = std::min(lowest, command.offset);
 
     for (std::size_t i = 0; i < count; ++i) {
-      destination[i] = command.offset + i == DISTANT - 1 ? std::byte{'\n'} : std::byte{'x'};
+      constexpr std::array REGIONAL{std::byte{0xf0}, std::byte{0x9f}, std::byte{0x87}, std::byte{0xa6}};
+      const auto position = command.offset + i;
+
+      destination[i] = regionalTail && position >= 8
+                         ? REGIONAL[(position - 8) % REGIONAL.size()]
+                         : (includeLineBreak && position == DISTANT - 1 ? std::byte{'\n'} : std::byte{'x'});
     }
 
     return ByteReadResult{count, end && command.offset + count == *end};
@@ -470,6 +478,9 @@ TEST_CASE("partial text mapping separates known total and rejects unproven splic
 TEST_CASE("editable resolver near session progresses while distant session remains pending") {
   auto budget = take(SourceBudget::create());
   auto provider = std::make_shared<SparseLines>();
+
+  provider->regionalTail = true;
+
   auto document = take(EditableDocument::create(provider, budget, {3, 2}));
   const auto version = take(document->observe()).version;
   const PositionRequest distantRequest{
@@ -840,6 +851,9 @@ TEST_CASE("editable resolver cancellation and terminal error retire the matching
 TEST_CASE("editable resolver retiring one session preserves another session's bounded progress") {
   auto budget = take(SourceBudget::create());
   auto provider = std::make_shared<SparseLines>();
+
+  provider->regionalTail = true;
+
   auto document = take(EditableDocument::create(provider, budget, {3, 2}));
   const auto version = take(document->observe()).version;
   const auto mark = [&](std::uint64_t offset) {
@@ -1007,4 +1021,173 @@ TEST_CASE("editable pre-cancelled resolver finishes before another session relea
   CHECK(result.error() == SourceError::CANCELLED);
   CHECK_FALSE(provider->watchdogExpired.load());
   CHECK(budget->usage().work == 0);
+}
+
+TEST_CASE("editable distant single-line ASCII proof uses bounded nearby context") {
+  for (const auto bound : {std::size_t{1}, std::size_t{2}, std::size_t{7}}) {
+    auto budget = take(SourceBudget::create());
+    auto provider = std::make_shared<SparseLines>();
+
+    provider->includeLineBreak = false;
+    provider->maxReply = 1;
+
+    auto document = take(EditableDocument::create(provider, budget, {bound}));
+    const auto version = take(document->observe()).version;
+    auto proof = take(document->beginTextProof(version, DISTANT, DISTANT, {bound, 128}));
+    bool ready{};
+
+    for (std::size_t step = 0; step < 24; ++step) {
+      const auto progress = take(document->advanceTextProof(proof));
+
+      CHECK(progress.bytesRead <= bound);
+      CHECK(progress.bytesProcessed <= bound);
+
+      if (progress.state == EditableTextProofState::READY) {
+        ready = true;
+
+        break;
+      }
+    }
+
+    CHECK(ready);
+    CHECK(provider->bytes < 24);
+    CHECK(provider->lowest >= DISTANT - 16);
+  }
+}
+
+TEST_CASE("editable ASCII resets preserve Unicode joins across every short-read seam") {
+  const std::array prefixes{std::string("\xd8\x80"),
+                            std::string("\xf0\x9f\x87\xa6\xf0\x9f\x87\xa7\xf0\x9f\x87\xa8"),
+                            std::string("\xf0\x9f\x91\xa9\xe2\x80\x8d"),
+                            std::string("\xe0\xa4\x95\xe0\xa5\x8d"),
+                            std::string("\n"),
+                            std::string()};
+  const std::array suffixes{std::string("\xcc\x81"),
+                            std::string("\xe2\x80\x8d\xf0\x9f\x91\xa9"),
+                            std::string("\xef\xb8\x8f\xe2\x83\xa3"),
+                            std::string("\xf0\x9f\x87\xa6\xf0\x9f\x87\xa7"),
+                            std::string("\xe0\xa4\x95\xe0\xa5\x8d\xe0\xa4\x95"),
+                            std::string()};
+  auto budget = take(SourceBudget::create());
+
+  for (const auto &prefix : prefixes) {
+    for (const auto &suffix : suffixes) {
+      const auto bytes = prefix + "AA" + suffix;
+      const auto oracle = take(GraphemeText::from(bytes));
+
+      for (std::size_t partition = 1; partition <= 7; ++partition) {
+        auto provider = std::make_shared<ShortMemory>(std::make_shared<const std::string>(bytes));
+        auto document = take(EditableDocument::create(provider, budget, {partition}));
+        const auto version = take(document->observe()).version;
+
+        for (std::size_t offset = 0; offset <= bytes.size(); ++offset) {
+          CAPTURE(bytes);
+          CAPTURE(partition);
+          CAPTURE(offset);
+
+          auto coldProvider = std::make_shared<ShortMemory>(std::make_shared<const std::string>(bytes));
+          auto cold = take(EditableDocument::create(coldProvider, budget, {partition}));
+
+          for (const auto &candidate : {cold, document}) {
+            const auto candidateVersion = candidate == document ? version : take(candidate->observe()).version;
+            auto proof = take(candidate->beginTextProof(candidateVersion, offset, offset, {partition, 128}));
+            const auto result = finish(*candidate, proof, partition);
+
+            if (oracleBoundary(oracle, offset)) {
+              REQUIRE(result.has_value());
+            } else {
+              REQUIRE_FALSE(result.has_value());
+              CHECK(result.error().textKind == TextErrorKind::NOT_BOUNDARY);
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+TEST_CASE("editable exact proof chooses the latest real reset without certifying skipped bytes") {
+  auto budget = take(SourceBudget::create());
+
+  const auto lateAscii = std::string("a\xff") + "AA\xcc\x81";
+  const std::array cases{std::pair{std::string("AA\xff\nb"), std::uint64_t{4}}, std::pair{lateAscii, std::uint64_t{6}}};
+
+  for (std::size_t partition = 1; partition <= 7; ++partition) {
+    for (const auto &item : cases) {
+      CAPTURE(partition);
+      CAPTURE(item.second);
+
+      auto document = memory(item.first, budget, partition);
+      const auto version = take(document->observe()).version;
+      auto proof = take(document->beginTextProof(version, item.second, item.second, {partition, 128}));
+
+      REQUIRE(finish(*document, proof, partition).has_value());
+    }
+
+    auto joined = memory(lateAscii, budget, partition);
+    const auto joinedVersion = take(joined->observe()).version;
+    auto joinedProof = take(joined->beginTextProof(joinedVersion, 4, 4, {partition, 128}));
+    const auto joinedResult = finish(*joined, joinedProof, partition);
+
+    REQUIRE_FALSE(joinedResult.has_value());
+    CHECK(joinedResult.error().textKind == TextErrorKind::NOT_BOUNDARY);
+
+    auto document = memory("AA\xff", budget, partition);
+    const auto version = take(document->observe()).version;
+    auto proof = take(document->beginTextProof(version, 2, 2, {partition, 128}));
+    const auto result = finish(*document, proof, partition);
+
+    REQUIRE_FALSE(result.has_value());
+    CHECK(result.error().textKind == TextErrorKind::INVALID_UTF8);
+    CHECK(result.error().byteOffset == 2);
+  }
+}
+
+TEST_CASE("editable distant ASCII edits and history do not replay the line prefix") {
+  for (const auto position : {std::uint64_t{1} << 20, std::uint64_t{1} << 30, DISTANT}) {
+    auto budget = take(SourceBudget::create());
+    auto provider = std::make_shared<SparseLines>();
+
+    provider->includeLineBreak = false;
+    provider->maxReply = 1;
+
+    auto document = take(EditableDocument::create(provider, budget, {7}));
+    auto version = take(document->observe()).version;
+    const auto publish = [&](PreparedDocumentEdit edit) {
+      bool ready{};
+
+      for (std::size_t step = 0; step < 256; ++step) {
+        const auto progress = take(document->advanceEdit(edit));
+
+        CHECK(progress.bytesRead <= 7);
+        CHECK(progress.bytesProcessed <= 7);
+
+        if (progress.state == EditableDocumentPreparationState::READY) {
+          ready = true;
+
+          break;
+        }
+      }
+
+      REQUIRE(ready);
+
+      return take(document->commitEdit(std::move(edit)));
+    };
+
+    for (const auto text : {"y", "z", "q"}) {
+      CAPTURE(position);
+
+      const auto previousReads = provider->bytes;
+      const EditableTextReplacement replacement{position, position + 1, text};
+      const auto edited = publish(take(document->beginEdit(version, {&replacement, 1}, {position + 1, position + 1},
+                                                           TextHistoryKind::PROGRAMMATIC, {7, 128})));
+      const auto undone = publish(take(document->beginUndo(edited.version, {7, 128})));
+      const auto redone = publish(take(document->beginRedo(undone.version, {7, 128})));
+
+      CHECK(redone.selection == edited.selection);
+      CHECK(provider->bytes - previousReads < 512);
+
+      version = redone.version;
+    }
+  }
 }

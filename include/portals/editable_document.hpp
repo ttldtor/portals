@@ -239,6 +239,8 @@ public:
    * @param stop Cancellation before admission and callbacks; cancellation does not publish.
    * @return Credited owning preparation or typed refusal. Input is copied before success.
    * Bounded advanceEdit calls validate UTF-8, source edges and final joins.
+   * Selection proofs certify each endpoint independently, not the unexamined selected interval.
+   * Replacement source ranges and final joins retain their complete validation.
    * Finite ranges do not require EOF discovery. Without qualified nearby Unicode context,
    * bounded prefix replay may be necessary to prove a boundary.
    * EOF-relative append needs an independently proven end; no offset sentinel means append.
@@ -248,6 +250,26 @@ public:
   beginEdit(EditableDocumentVersion version, std::span<const EditableTextReplacement> replacements,
             EditableDocumentSelection selection, TextHistoryKind kind = TextHistoryKind::PROGRAMMATIC,
             EditableTextProofOptions options = {}, std::stop_token stop = {});
+
+  /** @param version Exact resource, lineage and revision; stale writes never follow navigation snaps.
+   * @param replacements Disjoint ranges in the captured base, copied before successful return.
+   * @param beforeSelection Caller-owned view selection in the captured base, independent of the model selection.
+   * @param afterSelection Requested grapheme-boundary selection in the final text.
+   * @param kind Existing journal grouping category for the whole transaction.
+   * @param options Per-advance source, processing and cluster admission bounds.
+   * @param stop Cooperative cancellation before acceptance.
+   * @return Credited owning preparation or typed refusal; no selection is published by preparation.
+   * Worker-only. Bounded advances prove both beforeSelection endpoints against the captured base,
+   * replacement edges, final joins and afterSelection before READY. The proven pre-edit selection
+   * becomes journal.before atomically with commit acceptance, so Undo restores this view's position.
+   * Failed proof, cancellation or stale staging leaves live selection and history unchanged.
+   * The original beginEdit overload keeps its model-selection capture semantics.
+   */
+  std::expected<PreparedDocumentEdit, EditableDocumentError>
+  beginEditWithSelection(EditableDocumentVersion version, std::span<const EditableTextReplacement> replacements,
+                         EditableDocumentSelection beforeSelection, EditableDocumentSelection afterSelection,
+                         TextHistoryKind kind = TextHistoryKind::PROGRAMMATIC, EditableTextProofOptions options = {},
+                         std::stop_token stop = {});
 
   /** @param version Exact current resource, lineage and revision.
    * @param options Per-advance source and proof bounds.

@@ -67,7 +67,7 @@ private:
 
 // An exact version change invalidates every checkpoint, including the untouched suffix.
 // No bounded halo or scalar-addressability receipt is a segmentation checkpoint.
-inline constexpr std::uint32_t EDITABLE_TEXT_POLICY = 18;
+inline constexpr std::uint32_t EDITABLE_TEXT_POLICY = 19;
 
 struct EditableTextCheckpoint {
   EditableDocumentVersion version;
@@ -101,6 +101,10 @@ struct EditableTextScanner {
   std::uint64_t reverseEnd{};
   std::uint64_t reverseNext{};
   std::optional<std::uint64_t> resetCandidate;
+  bool resetAfterLf{};
+  bool reverseLeadingAscii{};
+  bool reverseTrailingAscii{};
+  bool followingAscii{};
   std::uint64_t cursor{};
   std::uint64_t clusterOrigin{};
   std::uint64_t scalarOrigin{};

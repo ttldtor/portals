@@ -116,6 +116,22 @@ Cold construction does not open or read a file. `observe`, `metadata`, `read`,
    exact model/version, history generation and source token. All replacements
    publish together, or none do.
 
+For a view with its own cursor and selection, use `beginEditWithSelection` with
+both the exact selection before the edit and the desired selection afterward.
+The model proves the supplied original selection against the captured base and
+stores it in the same staged history entry. Undo restores that view's pre-edit
+position, even if another view last published a different model selection.
+Preparing this operation does not publish an intermediate selection change.
+The original `beginEdit` continues to capture the model's selection.
+
+Selection proofs certify each endpoint independently on the same captured root.
+They do not certify every byte between the endpoints. Malformed text in an
+unexamined interior can therefore remain undiagnosed; earlier releases could
+report it incidentally while scanning the entire selection. A malformed or
+non-boundary endpoint still refuses the operation. Replacement-range validation
+is unchanged: deleting a large selected range can require linear, cancellable
+proof work, while retaining only bounded windows.
+
 READY staging owns its roots, copied text, proof and reserved history/map storage.
 Destroying it abandons that preparation. The workbench retires its previous
 staging when a new Prepare, Undo or Redo intent arrives, before worker-side

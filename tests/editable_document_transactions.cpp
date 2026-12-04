@@ -1855,3 +1855,265 @@ TEST_CASE("transactions still refuse a new overflowing edit after late EOF witho
     CHECK(observe(*document).byteExtent == std::numeric_limits<std::uint64_t>::max());
   });
 }
+
+TEST_CASE("transactions explicit history selection restores the view position on Undo") {
+  worker([] {
+    Fixture fixture("abcdef");
+    const auto initial = observe(*fixture.document);
+    const std::array changes{EditableTextReplacement{5, 5, "X"}};
+    auto prepared = take(fixture.document->beginEditWithSelection(initial.version, changes, {5, 5}, {6, 6},
+                                                                  TextHistoryKind::TYPING, {STEP_BYTES, 1024}));
+
+    sameState(observe(*fixture.document), initial);
+    REQUIRE(finish(*fixture.document, prepared).has_value());
+    sameState(observe(*fixture.document), initial);
+
+    const auto receipt = take(fixture.document->commitEdit(std::move(prepared)));
+
+    CHECK(receipt.selection == EditableDocumentSelection{6, 6});
+    CHECK(readAll(*fixture.document) == "abcdeXf");
+    CHECK(traverse(*fixture.document, true).selection == EditableDocumentSelection{5, 5});
+    CHECK(readAll(*fixture.document) == "abcdef");
+    CHECK(traverse(*fixture.document, false).selection == EditableDocumentSelection{6, 6});
+    CHECK(readAll(*fixture.document) == "abcdeXf");
+  });
+}
+
+TEST_CASE("transactions explicit history selection preserves both backward endpoints") {
+  worker([] {
+    Fixture fixture("abcdef");
+    const auto initial = observe(*fixture.document);
+    const std::array changes{EditableTextReplacement{2, 5, "X"}};
+    auto prepared = take(fixture.document->beginEditWithSelection(initial.version, changes, {2, 5}, {3, 3},
+                                                                  TextHistoryKind::REPLACEMENT, {STEP_BYTES, 1024}));
+
+    publish(*fixture.document, prepared);
+    CHECK(traverse(*fixture.document, true).selection == EditableDocumentSelection{2, 5});
+    CHECK(readAll(*fixture.document) == "abcdef");
+    CHECK(traverse(*fixture.document, false).selection == EditableDocumentSelection{3, 3});
+  });
+}
+
+TEST_CASE("transactions explicit history selection proves the base before any publication") {
+  worker([] {
+    for (const auto before : {EditableDocumentSelection{1, 1}, EditableDocumentSelection{0, 2}}) {
+      Fixture fixture("e\xcc\x81z");
+      const auto initial = observe(*fixture.document);
+      const std::array changes{EditableTextReplacement{3, 3, "X"}};
+      auto prepared = take(fixture.document->beginEditWithSelection(initial.version, changes, before, {4, 4},
+                                                                    TextHistoryKind::TYPING, {STEP_BYTES, 1024}));
+      const auto error = refusal(finish(*fixture.document, prepared));
+
+      CHECK(error.textKind == TextErrorKind::NOT_BOUNDARY);
+      sameState(observe(*fixture.document), initial);
+      CHECK(readAll(*fixture.document) == "e\xcc\x81z");
+    }
+  });
+}
+
+TEST_CASE("transactions explicit history selection reprepare keeps the exact target after selection-only staleness") {
+  worker([] {
+    Fixture fixture("abcdef");
+    const auto initial = observe(*fixture.document);
+    const std::array changes{EditableTextReplacement{5, 5, "X"}};
+    auto pending = take(fixture.document->beginEditWithSelection(initial.version, changes, {5, 5}, {6, 6},
+                                                                 TextHistoryKind::TYPING, {STEP_BYTES, 1024}));
+    auto foreign =
+      take(fixture.document->beginEdit(initial.version, {}, {2, 2}, TextHistoryKind::PROGRAMMATIC, {STEP_BYTES, 1024}));
+
+    publish(*fixture.document, foreign);
+
+    const auto current = observe(*fixture.document);
+
+    CHECK(current.version == initial.version);
+    CHECK(current.selection == EditableDocumentSelection{2, 2});
+    CHECK(refusal(fixture.document->advanceEdit(pending)).code == TextDocumentError::STALE);
+    sameState(observe(*fixture.document), current);
+
+    auto retry = take(fixture.document->beginEditWithSelection(initial.version, changes, {5, 5}, {6, 6},
+                                                               TextHistoryKind::TYPING, {STEP_BYTES, 1024}));
+
+    publish(*fixture.document, retry);
+    CHECK(readAll(*fixture.document) == "abcdeXf");
+    CHECK(traverse(*fixture.document, true).selection == EditableDocumentSelection{5, 5});
+  });
+}
+
+TEST_CASE("transactions legacy beginEdit accepts an empty history-kind initializer") {
+  worker([] {
+    Fixture fixture("abc");
+    const auto initial = observe(*fixture.document);
+    const std::array changes{EditableTextReplacement{0, 0, "X"}};
+    auto prepared = fixture.document->beginEdit(initial.version, changes, {1, 1}, {});
+
+    REQUIRE(prepared.has_value());
+  });
+}
+
+TEST_CASE("transactions explicit history selection rejects invalid before edges for empty and equal-byte edits") {
+  worker([] {
+    for (const bool empty : {false, true}) {
+      Fixture fixture("e\xcc\x81z");
+
+      replace(*fixture.document, 3, 4, "q", {4, 4});
+      traverse(*fixture.document, true);
+
+      const auto initial = observe(*fixture.document);
+      const std::array equal{EditableTextReplacement{3, 4, "z"}};
+      const auto changes = empty ? std::span<const EditableTextReplacement>{} : std::span(equal);
+      auto prepared = take(fixture.document->beginEditWithSelection(initial.version, changes, {1, 1}, {0, 0},
+                                                                    TextHistoryKind::PROGRAMMATIC, {STEP_BYTES, 1024}));
+      const auto error = refusal(finish(*fixture.document, prepared));
+
+      CHECK(error.textKind == TextErrorKind::NOT_BOUNDARY);
+      CHECK(initial.canRedo);
+      sameState(observe(*fixture.document), initial);
+      CHECK(readAll(*fixture.document) == "e\xcc\x81z");
+    }
+  });
+}
+
+TEST_CASE("transactions explicit history selection rejects an out-of-range before edge") {
+  worker([] {
+    Fixture fixture("abc");
+    const auto initial = observe(*fixture.document);
+    const std::array changes{EditableTextReplacement{0, 0, "X"}};
+    auto prepared = take(fixture.document->beginEditWithSelection(initial.version, changes, {0, 4}, {1, 1},
+                                                                  TextHistoryKind::TYPING, {STEP_BYTES, 1024}));
+    const auto error = refusal(finish(*fixture.document, prepared));
+
+    REQUIRE(error.source.has_value());
+    CHECK(error.source->code == SourceError::INVALID_ARGUMENT);
+    sameState(observe(*fixture.document), initial);
+  });
+}
+
+TEST_CASE("transactions explicit history selection remains bounded at distant one-byte reads") {
+  worker([] {
+    auto budget = take(SourceBudget::create());
+    auto provider = std::make_shared<SparseLines>();
+    auto document = take(EditableDocument::create(provider, budget, {1}));
+    const auto initial = observe(*document);
+    const std::array changes{EditableTextReplacement{DISTANT, DISTANT, "X"}};
+    auto prepared =
+      take(document->beginEditWithSelection(initial.version, changes, {DISTANT, DISTANT - 1},
+                                            {DISTANT + 1, DISTANT + 1}, TextHistoryKind::TYPING, {1, 1024}));
+    bool ready{};
+
+    for (std::size_t step = 0; step < MAX_PROOF_STEPS; ++step) {
+      const auto progress = take(document->advanceEdit(prepared));
+
+      CHECK(progress.bytesRead <= 1);
+      CHECK(progress.bytesProcessed <= 1);
+
+      if (progress.state == EditableDocumentPreparationState::READY) {
+        ready = true;
+
+        break;
+      }
+    }
+
+    REQUIRE(ready);
+    sameState(observe(*document), initial);
+
+    const auto receipt = take(document->commitEdit(std::move(prepared)));
+
+    CHECK(receipt.selection == EditableDocumentSelection{DISTANT + 1, DISTANT + 1});
+    CHECK(traverse(*document, true).selection == EditableDocumentSelection{DISTANT, DISTANT - 1});
+    CHECK(provider->lowest > DISTANT - 100);
+  });
+}
+
+TEST_CASE("transactions explicit history selection cancels and refuses provider budget before publication") {
+  worker([] {
+    for (const bool cancel : {false, true}) {
+      Fixture fixture("abcdef");
+      const auto initial = observe(*fixture.document);
+      const std::array changes{EditableTextReplacement{5, 5, "X"}};
+      auto prepared = take(fixture.document->beginEditWithSelection(initial.version, changes, {5, 5}, {6, 6},
+                                                                    TextHistoryKind::TYPING, {STEP_BYTES, 1024}));
+      std::stop_source stop;
+
+      if (cancel) {
+        stop.request_stop();
+      } else {
+        fixture.baseline->workspaceBudget = fixture.budget;
+        fixture.baseline->workspaceDemand = fixture.budget->options().maxBytes;
+        fixture.baseline->failReadAt = fixture.baseline->calls + 1;
+      }
+
+      const auto error = refusal(fixture.document->advanceEdit(prepared, stop.get_token()));
+
+      REQUIRE(error.source.has_value());
+      CHECK(error.source->code == (cancel ? SourceError::CANCELLED : SourceError::WOULD_BLOCK));
+      fixture.baseline->workspaceBudget.reset();
+      sameState(observe(*fixture.document), initial);
+    }
+  });
+}
+
+TEST_CASE("transactions explicit history selection publishes READY without allocation") {
+  worker([] {
+    Fixture fixture("abcdef");
+    const auto initial = observe(*fixture.document);
+    const std::array changes{EditableTextReplacement{5, 5, "X"}};
+    auto prepared = take(fixture.document->beginEditWithSelection(initial.version, changes, {5, 5}, {6, 6},
+                                                                  TextHistoryKind::TYPING, {STEP_BYTES, 1024}));
+
+    REQUIRE(finish(*fixture.document, prepared).has_value());
+    allocationTest::remaining = 0;
+
+    auto receipt = fixture.document->commitEdit(std::move(prepared));
+
+    allocationTest::remaining = -1;
+    REQUIRE(receipt.has_value());
+    CHECK(receipt->selection == EditableDocumentSelection{6, 6});
+    CHECK(traverse(*fixture.document, true).selection == EditableDocumentSelection{5, 5});
+  });
+}
+
+TEST_CASE("transactions explicit history selection proves distant endpoints without scanning their interval") {
+  worker([] {
+    auto budget = take(SourceBudget::create());
+    auto provider = std::make_shared<SparseLines>();
+    auto document = take(EditableDocument::create(provider, budget, {STEP_BYTES}));
+    const auto initial = observe(*document);
+    const std::array changes{EditableTextReplacement{0, 0, "X"}};
+    auto prepared = take(document->beginEditWithSelection(initial.version, changes, {DISTANT, 0}, {1, 1},
+                                                          TextHistoryKind::PROGRAMMATIC, {STEP_BYTES, 1024}));
+
+    REQUIRE(finish(*document, prepared).has_value());
+    CHECK(provider->requested < 1024);
+    CHECK(provider->calls < 256);
+    sameState(observe(*document), initial);
+
+    publish(*document, prepared);
+    CHECK(traverse(*document, true).selection == EditableDocumentSelection{DISTANT, 0});
+  });
+}
+
+TEST_CASE("transactions selection endpoints do not certify malformed unexamined interior") {
+  worker([] {
+    for (const bool explicitBefore : {false, true}) {
+      Fixture fixture("ab\xff"
+                      "cdef");
+      const auto initial = observe(*fixture.document);
+      const std::array changes{EditableTextReplacement{6, 7, "F"}};
+      auto prepared = take(
+        explicitBefore ? fixture.document->beginEditWithSelection(initial.version, changes, {1, 6}, {1, 6},
+                                                                  TextHistoryKind::PROGRAMMATIC, {STEP_BYTES, 1024})
+                       : fixture.document->beginEdit(initial.version, changes, {1, 6}, TextHistoryKind::PROGRAMMATIC,
+                                                     {STEP_BYTES, 1024}));
+
+      const auto receipt = publish(*fixture.document, prepared);
+
+      CHECK(receipt.selection == EditableDocumentSelection{1, 6});
+      CHECK(readAll(*fixture.document) == "ab\xff"
+                                          "cdeF");
+
+      if (explicitBefore) {
+        CHECK(traverse(*fixture.document, true).selection == EditableDocumentSelection{1, 6});
+      }
+    }
+  });
+}

@@ -12,6 +12,7 @@
 #include <portals/managed.hpp>
 #include <portals/text_value.hpp>
 #include <portals/ui_delivery.hpp>
+#include <portals/windowed_line_edit.hpp>
 
 #include <typeinfo>
 
@@ -102,6 +103,18 @@ std::expected<void, ManagedError> documentHexOptions(const std::shared_ptr<RefTa
 std::expected<void, ManagedError> documentLineNumbers(const std::shared_ptr<RefTarget> &,
                                                       std::shared_ptr<const Node<DocumentView>>, std::optional<bool>,
                                                       std::source_location);
+std::expected<void, ManagedError> windowedEditorModel(const std::shared_ptr<RefTarget> &, Node<WindowedLineEdit>,
+                                                      std::shared_ptr<EditableDocument>, std::source_location);
+std::expected<WindowedLineEditStatus, ManagedError> windowedEditorStatus(const std::shared_ptr<RefTarget> &,
+                                                                         Node<WindowedLineEdit>);
+std::expected<void, ManagedError> windowedEditorSelect(const std::shared_ptr<RefTarget> &, Node<WindowedLineEdit>,
+                                                       EditableDocumentVersion, EditableDocumentSelection,
+                                                       std::source_location);
+std::expected<void, ManagedError> windowedEditorRefresh(const std::shared_ptr<RefTarget> &, Node<WindowedLineEdit>,
+                                                        std::source_location);
+std::expected<void, ManagedError> windowedEditorHistory(const std::shared_ptr<RefTarget> &, Node<WindowedLineEdit>,
+                                                        bool, std::source_location);
+
 struct RefAccess;
 std::expected<bool, ManagedError> checkedValue(std::shared_ptr<RefTarget> target,
                                                std::shared_ptr<const Node<Switch>> node);
@@ -2252,6 +2265,73 @@ public:
     requires std::same_as<T, LineEdit>
   {
     return TextProperty(target(), std::move(resolver), "LineEdit", origin, change);
+  }
+
+  /** @param source Owning logical document. @param origin Original call site.
+   * @return Idle-only checked admission; refuses without losing pending input or reporting an error.
+   */
+  std::expected<void, ManagedError> setModel(std::shared_ptr<EditableDocument> source,
+                                             std::source_location origin = std::source_location::current()) const
+    requires std::same_as<T, WindowedLineEdit>
+  {
+    return detail::windowedEditorModel(target(), this->node(), std::move(source), origin);
+  }
+
+  /** @param source Owning logical document. @param origin Diagnostic call site.
+   * @return Replacement admission success; false records the original refusal once.
+   */
+  bool model(std::shared_ptr<EditableDocument> source,
+             std::source_location origin = std::source_location::current()) const
+    requires std::same_as<T, WindowedLineEdit>
+  {
+    const auto observation = target();
+    const auto result = detail::windowedEditorModel(observation, this->node(), std::move(source), origin);
+
+    if (!result) {
+      detail::reportEventError(observation, result.error(), origin);
+    }
+
+    return result.has_value();
+  }
+
+  /** @return Owning editor observation or exact UI/lifetime failure; no source access or auto-reporting. */
+  std::expected<WindowedLineEditStatus, ManagedError> status() const
+    requires std::same_as<T, WindowedLineEdit>
+  {
+    return detail::windowedEditorStatus(target(), this->node());
+  }
+
+  /** @param version Exact version observed by the caller. @param selected Global byte endpoints.
+   * @param origin Call site. @return Serial absolute-selection admission, without source I/O.
+   */
+  std::expected<void, ManagedError> setSelection(EditableDocumentVersion version, EditableDocumentSelection selected,
+                                                 std::source_location origin = std::source_location::current()) const
+    requires std::same_as<T, WindowedLineEdit>
+  {
+    return detail::windowedEditorSelect(target(), this->node(), version, selected, origin);
+  }
+
+  /** @param origin Call site. @return Explicit checked read-refresh admission preserving this view's position.
+   * Source work runs later on the worker; pending writes are neither superseded nor rebased.
+   */
+  std::expected<void, ManagedError> refresh(std::source_location origin = std::source_location::current()) const
+    requires std::same_as<T, WindowedLineEdit>
+  {
+    return detail::windowedEditorRefresh(target(), this->node(), origin);
+  }
+
+  /** @param origin Call site. @return Checked serial Undo admission; terminal model result arrives asynchronously. */
+  std::expected<void, ManagedError> undo(std::source_location origin = std::source_location::current()) const
+    requires std::same_as<T, WindowedLineEdit>
+  {
+    return detail::windowedEditorHistory(target(), this->node(), true, origin);
+  }
+
+  /** @param origin Call site. @return Checked serial Redo admission; terminal model result arrives asynchronously. */
+  std::expected<void, ManagedError> redo(std::source_location origin = std::source_location::current()) const
+    requires std::same_as<T, WindowedLineEdit>
+  {
+    return detail::windowedEditorHistory(target(), this->node(), false, origin);
   }
 
   /** @param origin Command call site retained in diagnostics.

@@ -500,6 +500,9 @@ std::pair<std::uint64_t, std::size_t> EditableTextScanner::reverseWindow(std::si
     reverseNext = reverseFirst;
     reverseEnd = searchEnd;
     resetCandidate.reset();
+    followingAscii = reverseLeadingAscii;
+    reverseLeadingAscii = false;
+    reverseTrailingAscii = false;
   }
 
   return {reverseNext, static_cast<std::size_t>(std::min<std::uint64_t>(capacity, reverseEnd - reverseNext))};
@@ -508,20 +511,38 @@ std::pair<std::uint64_t, std::size_t> EditableTextScanner::reverseWindow(std::si
 std::size_t EditableTextScanner::seekReset(std::span<const std::byte> bytes, std::uint64_t offset) noexcept {
   std::size_t processed{};
 
-  // A provider initializes a prefix, which may omit the most recent LF in this reverse
-  // block. Keep only scalar interval/candidate metadata and read the remaining tail first.
-  for (std::size_t i = bytes.size(); i > 0; --i) {
+  const auto consider = [&](std::uint64_t position, bool afterLf) {
+    if (!resetCandidate || position > *resetCandidate) {
+      resetCandidate = position;
+      resetAfterLf = afterLf;
+    }
+  };
+
+  // Prefix-only short reads arrive left to right inside each reverse window. Keep
+  // adjacency at both window edges, then choose the nearest reset after its tail.
+  for (std::size_t i = 0; i < bytes.size(); ++i) {
     if (!accountByte()) {
       return processed;
     }
 
     ++processed;
 
-    if (bytes[i - 1] == std::byte{'\n'}) {
-      resetCandidate = offset + i - 1;
+    const auto value = std::to_integer<unsigned char>(bytes[i]);
+    const bool ascii = value >= 0x20 && value <= 0x7e;
 
-      break;
+    if (offset + i == reverseFirst) {
+      reverseLeadingAscii = ascii;
     }
+
+    if (bytes[i] == std::byte{'\n'}) {
+      consider(offset + i + 1, true);
+    } else if (ascii && reverseTrailingAscii) {
+      // The first printable ASCII may join Prepend. The second always starts a
+      // fresh cluster, independent of preceding RI, emoji and Indic context.
+      consider(offset + i, false);
+    }
+
+    reverseTrailingAscii = ascii;
   }
 
   reverseNext = offset + bytes.size();
@@ -530,14 +551,18 @@ std::size_t EditableTextScanner::seekReset(std::span<const std::byte> bytes, std
     return processed;
   }
 
+  if (reverseTrailingAscii && followingAscii) {
+    consider(reverseEnd, false);
+  }
+
   if (resetCandidate) {
-    // LF is ASCII, never a continuation. GB4 forces the following break; GB3 is CR x LF,
-    // never LF x next. The observed reset supersedes older RI/EP/Indic checkpoint state.
-    cursor = *resetCandidate + 1;
-    clusterOrigin = *resetCandidate;
-    previous = '\n';
+    cursor = *resetCandidate;
+    clusterOrigin = resetAfterLf ? cursor - 1 : cursor;
+    previous = resetAfterLf ? '\n' : 0;
     state = 0;
-    hasPrevious = true;
+    scalarSize = 0;
+    scalarLength = 0;
+    hasPrevious = resetAfterLf;
     phase = Phase::SCAN;
 
     return processed;

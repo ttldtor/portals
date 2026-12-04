@@ -25,3 +25,4 @@
 #include <portals/ui_spin_box.hpp>
 #include <portals/ui_switch.hpp>
 #include <portals/ui_virtual.hpp>
+#include <portals/ui_windowed_line_edit.hpp>
