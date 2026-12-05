@@ -95,7 +95,7 @@ int main() {
         return ui::vbox(
           ui::hbox(LinearOptions{.gap = 2, .padding = {}}, ui::label("Market desk | ten synthetic time buckets"),
             ui::button(advance, "Next snapshot [F2]", next),
-            ui::button("Themes", [themes] { return themes.open(); })).fitWidth(),
+            ui::button("Themes", [themes] { return themes.requestOpen(); })).fitWidth(),
           ui::grid(
             panel(model, ChartMode::LINE, ChartGlyphSet::ASCII,
               "Closing price / line", "Price 90..110 | connected close values"),

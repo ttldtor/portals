@@ -30,7 +30,7 @@ int main() {
   // clang-format off
   auto scene = ui::scene(ui::vbox(
     ui::hbox(LinearOptions{.gap = 2, .padding = {}},
-      ui::button("Themes", [themes] { return themes.open(); }),
+      ui::button("Themes", [themes] { return themes.requestOpen(); }),
       ui::label("Progress workbench | F10: quit")),
     ui::formField(workItem, "Work item", "Review the change", workItemConfig),
     ui::vbox(ui::label("Completed amount"), ui::gauge(progress, .25).width(40))

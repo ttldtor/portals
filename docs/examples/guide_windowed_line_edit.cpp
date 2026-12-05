@@ -95,7 +95,7 @@ int main() {
           ui::row(
             ui::button("First [F2]", chooseFirst),
             ui::button("Second [F3]", chooseSecond),
-            ui::button("Themes", [themes] { return themes.open(); })),
+            ui::button("Themes", [themes] { return themes.requestOpen(); })),
           ui::label(active, "First document"),
           ui::windowedLineEdit(input, first, std::move(config)),
           ui::label(status, "Preparing"),

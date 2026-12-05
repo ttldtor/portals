@@ -70,7 +70,7 @@ int main() {
 
     return ui::scene(ui::vbox(
       ui::hbox(ui::label("Trip checklist | Delivery: offline demonstration"), ui::spacing(2),
-        ui::button("Themes", [themes] { return themes.open(); }).fitWidth()).fitWidth(),
+        ui::button("Themes", [themes] { return themes.requestOpen(); }).fitWidth()).fitWidth(),
       ui::vbox(
         ui::label(packed, [](bool value) { return value ? "Charger: PACKED" : "Charger: NOT PACKED"; }),
         ui::label("Pack changes the model. Undo restores it; dismissing a message does not."))

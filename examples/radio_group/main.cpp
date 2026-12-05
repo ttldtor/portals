@@ -20,7 +20,7 @@ int main() {
       ui::vbox(
         ui::hbox(LinearOptions{.gap = 2},
           ui::label("Device settings | Tab changes group | F10 closes"),
-          ui::button("Themes", [selector] { return selector.open(); })),
+          ui::button("Themes", [selector] { return selector.requestOpen(); })),
         ui::label("Arrows move. Space/Enter selects. Notifications use immediate selection."),
         ui::hbox(LinearOptions{.gap = 2},
           ui::radioGroup(std::vector<RadioOption>{

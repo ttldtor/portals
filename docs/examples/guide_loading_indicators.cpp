@@ -14,7 +14,7 @@ int main() {
   // clang-format off
   return ui::scene(ui::vbox(
     ui::hbox(LinearOptions{.gap = 2, .padding = {}},
-      ui::button("Themes", [themes] { return themes.open(); }),
+      ui::button("Themes", [themes] { return themes.requestOpen(); }),
       ui::label("Loading indicators | F10: quit")),
     ui::hbox(
       ui::vbox(

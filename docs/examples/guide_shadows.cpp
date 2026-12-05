@@ -28,7 +28,7 @@ int main() {
       ui::hbox(
         ui::button(file, "File", [=] { commands.open(file); }).fitWidth(),
         ui::spacing(3),
-        ui::button("Themes", [themes] { return themes.open(); }).fitWidth()).fitWidth().height(3),
+        ui::button("Themes", [themes] { return themes.requestOpen(); }).fitWidth()).fitWidth().height(3),
       ui::hbox(
         ui::label(preview, "A note without a frame").width(28).height(4),
         ui::spacing(5),

@@ -29,7 +29,7 @@ int main() {
   return ui::scene(ui::vbox(
     ui::label("Shadow textures | Unicode + portable ASCII"),
     ui::hbox(
-      ui::button("Themes", [themes] { return themes.open(); }).fitWidth(),
+      ui::button("Themes", [themes] { return themes.requestOpen(); }).fitWidth(),
       ui::spacing(3), ui::label("Tab: focus | Enter: theme | F10: quit"))
       .fitWidth().height(3),
     ui::grid(card("light", "Continuous light shade"),

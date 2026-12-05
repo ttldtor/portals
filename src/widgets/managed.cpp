@@ -427,6 +427,14 @@ std::expected<void, ManagedError> ManagedScene::dismissDialog(Node<Widget> node)
 
 std::expected<void, ManagedError> ManagedScene::dialogCommand(Node<Widget> node, bool opening,
                                                               DialogDismissReason reason) {
+  if (!opening) {
+    auto cancelled = cancelPendingThemeSelectorOpen(node);
+
+    if (!cancelled) {
+      return cancelled;
+    }
+  }
+
   auto message = findMessage(node);
   if (opening && message && (!message->current || !message->current->starting || message->current->done)) {
     return std::unexpected(error(ManagedPhase::INPUT, node, TreeError::INVALID_ARGUMENT));
@@ -2939,6 +2947,31 @@ std::expected<void, TreeError> ManagedScene::prepareViews(Application &app, cons
 
   if (&app != &app_) {
     return std::unexpected(TreeError::INVALID_ARGUMENT);
+  }
+
+  // Opening may notify focus callbacks and invalidate this completed layout. Keep this pass unguarded until
+  // the one pending attempt has finished, then let Application capture the new layout before preparing views.
+  const auto lifetime = std::weak_ptr<const void>(lifetime_);
+  auto pending = preparePendingThemeSelectorOpen();
+
+  if (!pending) {
+    const auto failure = pending.error();
+    const auto cause = bridge(failure);
+
+    if (!lifetime.expired() && !focusReported(failure)) {
+      remember(failure, failure.operationOrigin.value_or(std::source_location::current()));
+    }
+
+    return std::unexpected(cause);
+  }
+
+  if (lifetime.expired() || closed_) {
+    return {};
+  }
+
+  if (*pending) {
+    // Even a reported failed opening skipped the view hooks; resume them only with a fresh completed layout.
+    return app_.tree().invalidate(app_.root(), Invalidation::LAYOUT);
   }
 
   struct Preparing {

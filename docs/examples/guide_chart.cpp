@@ -159,7 +159,7 @@ int main() {
         return ui::vbox(
           ui::hbox(LinearOptions{.gap = 2, .padding = {}}, ui::label("SYNTH | 15-minute buckets | SMA20 + SMA100"),
             ui::button(advance, "Next snapshot [F2]", next),
-            ui::button("Themes", [themes] { return themes.open(); })).fitWidth(),
+            ui::button("Themes", [themes] { return themes.requestOpen(); })).fitWidth(),
           axis(ui::chart(model, &Quote::price, std::move(prices)),
             "114.00", "107.00", "100.00", 14, "Price | candles + moving averages"),
           ui::hbox(ui::spacing(9), ui::label("09:30").width(24), ui::label("11:30").width(24),
