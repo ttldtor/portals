@@ -154,6 +154,7 @@ inline Description<MaskedInput> maskedInputRecipe(ControlSettings arguments,
       return bound;
     });
 }
+
 /// @endcond
 } // namespace detail
 

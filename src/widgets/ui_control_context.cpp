@@ -1258,7 +1258,7 @@ void merge(ControlSettings &target, const ControlSettings &patch) {
   PORTALS_SLIDER_LEAVES(ASSIGN)
   PORTALS_MASK_LEAVES(ASSIGN)
 #undef ASSIGN
-    if (patch.document) {
+  if (patch.document) {
     auto document = std::make_shared<ControlDocumentSettings>(target.documentSettings());
     const auto &source = patch.documentSettings();
     assign(document->file, source.file, 264);
@@ -1555,7 +1555,7 @@ void mergeRecipeControlSettings(ControlSettings &target, const ControlSettings &
   PORTALS_MASK_LEAVES(ASSIGN_RECIPE)
 #undef ASSIGN_RECIPE
 
-    if (patch.document) {
+  if (patch.document) {
     auto document = std::make_shared<ControlDocumentSettings>(target.documentSettings());
     const auto &source = patch.documentSettings();
     apply(document->file, source.file);

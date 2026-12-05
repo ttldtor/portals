@@ -49,7 +49,7 @@ int main() {
             code.text() = "AB-1234";
             batch.text() = "1200-34";
           }).fitWidth(),
-          ui::button("Themes", [themes] { return themes.open(); }).fitWidth()).fitWidth(),
+          ui::button("Themes", [themes] { return themes.requestOpen(); }).fitWidth()).fitWidth(),
         ui::label("Paste raw or formatted values | Ctrl+Z: undo | Escape: restore"),
         ui::label("Ctrl+K, Ctrl+T: themes | F10: quit"))
         .settings({.gap = 1}).maxWidth(76).framed("rounded", "Shipment identifiers");
@@ -60,20 +60,13 @@ int main() {
     return std::move(scene)
       | ui::theme(nordTheme())
       | ui::onEditingFinished(code, [status](const EditingFinishedEvent &event) {
-          if (event.outcome == EditingFinishedOutcome::PENDING) {
-            status.text() = "Code check requested";
+          if (event.outcome == EditingFinishedOutcome::VALIDATION_REJECTED) {
+            status.text() = "Complete the code before confirming";
 
             return;
           }
 
-          if (event.outcome == EditingFinishedOutcome::APPLIED ||
-              event.outcome == EditingFinishedOutcome::UNCHANGED) {
-            status.text() = "Code confirmed";
-
-            return;
-          }
-
-          status.text() = "Complete the code or correct the rejected value";
+          status.text() = "";
         })
       | ui::onKey("F10 | Ctrl+C", ui::quit);
   } | ui::runApp();

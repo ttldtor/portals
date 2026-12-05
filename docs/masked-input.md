@@ -19,6 +19,12 @@ Ctrl+K, Ctrl+T switches between Nord and Latte without replacing the input model
 `PORTALS_BUILD_EXAMPLES` for that target. Both applications finish with
 `ui::runApp()` for terminal restoration and scene cleanup.
 
+![Masked input in the Nord theme](images/masked-input-dark.gif)
+
+![Masked input in the Latte theme](images/masked-input-light.gif)
+
+Illustrative rasterizations of native replay terminal cells; these are not physical recordings.
+
 ## Pattern and Unicode
 
 | Token | Required input |
@@ -129,8 +135,16 @@ Complete text uses the existing FormField synchronous rule and async publication
 gate. Incomplete/wrong text starts no semantic worker; edits retire older intents.
 A cancelled or stale result cannot publish an old candidate. A mask-rejected
 candidate resets semantic presentation to `UNCHECKED`; editing completion still
-reports validation rejection. See [async field contracts](form-fields.md#form-field-async)
-for cancellation, source conflicts and worker ownership.
+reports validation rejection.
+
+`onEditingFinished` reports the Enter or focus-loss boundary. When asynchronous
+validation completes, FormField updates its validation presentation and may
+publish the accepted value through its normal path; it does not emit a second
+editing-finished event. Observe validation state to show the asynchronous result.
+A message from the last completed validation may remain visible while a later
+draft is edited or undone, until another validation updates it. See
+[async field contracts](form-fields.md#form-field-async) for cancellation, source
+conflicts and worker ownership.
 
 ## Resources, styles and sizing {#masked-input-resources}
 
