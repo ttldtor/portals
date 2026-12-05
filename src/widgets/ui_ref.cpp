@@ -9,6 +9,28 @@
 #include <portals/ui_ref.hpp>
 
 namespace portals::ui {
+struct TextProperty::MutationObservation {
+  TextProperty &property;
+  MutationObservation *previous;
+  bool alive{true};
+
+  explicit MutationObservation(TextProperty &source) : property(source), previous(source.mutation_) {
+    source.mutation_ = this;
+  }
+
+  ~MutationObservation() {
+    if (alive) {
+      property.mutation_ = previous;
+    }
+  }
+
+  void save(const TextProperty &operation) const {
+    if (alive) {
+      property.result_ = operation.result_;
+    }
+  }
+};
+
 namespace detail {
 std::expected<NodeGeometry, ManagedError> geometry(const std::shared_ptr<RefTarget> &target) {
   auto owner = eventScene(target);
@@ -582,14 +604,28 @@ struct RefAccess {
     return binding ? binding->historyAvailability() : std::unexpected(TreeError::INVALID_ARGUMENT);
   }
 
-  static TextProperty mutate(TextProperty &property, const TextValue *expression, std::string_view literal, bool append,
+  static TextProperty mutate(TextProperty &source, const TextValue *expression, std::string_view literal, bool append,
                              std::source_location origin) {
+    // Copying a proxy pins the existing shared resolver; no user functor copy runs here.
+    // Resolve, publication and diagnostic callbacks can retire the original independently.
+    TextProperty::MutationObservation observation(source);
+    auto operation = mutateOwned(source, expression, literal, append, origin, observation);
+
+    observation.save(operation);
+
+    return operation;
+  }
+
+  static TextProperty mutateOwned(TextProperty property, const TextValue *expression, std::string_view literal,
+                                  bool append, std::source_location origin,
+                                  const TextProperty::MutationObservation &observation) {
     auto target = property.target_;
     auto resolver = property.resolver_;
     auto owner = scene(target);
 
     if (!owner) {
       property.result_ = std::unexpected(owner.error());
+      observation.save(property);
       property.report(append ? "text.append" : "text.set", {}, origin);
 
       return property;
@@ -644,6 +680,7 @@ struct RefAccess {
         }
       }
 
+      observation.save(property);
       property.report(append ? "text.append" : "text.set", key, origin);
 
       return property;
@@ -655,6 +692,7 @@ struct RefAccess {
       property.result_ = std::unexpected(failure(target->node, TreeError::CALLBACK_FAILED));
     }
 
+    observation.save(property);
     property.report(append ? "text.append" : "text.set", {}, origin);
 
     return property;
@@ -1179,6 +1217,25 @@ TextProperty::TextProperty(std::shared_ptr<detail::RefTarget> target, TextResolv
       expectedType_(expectedType), origin_(origin), change_(change) {
 }
 
+TextProperty::TextProperty(const TextProperty &other) noexcept
+    : target_(other.target_), resolver_(other.resolver_), expectedType_(other.expectedType_), origin_(other.origin_),
+      result_(other.result_), change_(other.change_) {
+  static_assert(std::is_nothrow_copy_constructible_v<decltype(result_)>);
+}
+
+TextProperty::TextProperty(TextProperty &&other) noexcept
+    : target_(std::move(other.target_)), resolver_(std::move(other.resolver_)), expectedType_(other.expectedType_),
+      origin_(other.origin_), result_(std::move(other.result_)), change_(other.change_) {
+  static_assert(std::is_nothrow_move_constructible_v<decltype(result_)>);
+}
+
+TextProperty::~TextProperty() {
+  // Stack guards belong to this proxy identity, never to its copied/moved observations.
+  for (auto *operation = mutation_; operation; operation = operation->previous) {
+    operation->alive = false;
+  }
+}
+
 std::expected<std::string, ManagedError> TextProperty::get() const {
   auto owner = detail::RefAccess::scene(target_);
 
@@ -1293,12 +1350,16 @@ TextProperty TextProperty::mutate(const TextResult &value, bool append) {
     return mutate(value.value_->bytes(), append, origin_);
   }
 
-  auto owner = detail::RefAccess::scene(target_);
+  MutationObservation observation(*this);
+  TextProperty operation(*this);
+  auto owner = detail::RefAccess::scene(operation.target_);
 
-  result_ = std::unexpected(owner ? value.value_.error() : owner.error());
-  report(append ? "text.append.concat" : "text.assign.concat", {}, value.origin_);
+  operation.result_ = std::unexpected(owner ? value.value_.error() : owner.error());
+  observation.save(operation);
+  operation.report(append ? "text.append.concat" : "text.assign.concat", {}, value.origin_);
+  observation.save(operation);
 
-  return *this;
+  return operation;
 }
 
 TextProperty TextProperty::operator=(const TextResult &value) {
@@ -1379,22 +1440,27 @@ TextResult TextResult::operator+(const TextValue &value) const {
     return *this;
   }
 
+  auto resolver = resolver_;
+  const auto origin = origin_;
+
   try {
+    // The resolver can retire both operands and its last public owner during this call.
+    const auto left = *this;
     const auto owned = value;
     const TextLimits limits{TextLimits{}.max_input_bytes, TextLimits{}.max_input_bytes, TextLimits{}.max_input_bytes,
                             static_cast<std::size_t>(INT32_MAX)};
     auto resolved =
-      resolver_ ? owned.resolve(value_->policy(), *resolver_, limits) : owned.resolve(value_->policy(), limits);
+      resolver ? owned.resolve(left.value_->policy(), *resolver, limits) : owned.resolve(left.value_->policy(), limits);
 
     if (!resolved) {
-      return TextResult(std::unexpected(detail::textFailure({}, resolved.error())), resolver_, origin_);
+      return TextResult(std::unexpected(detail::textFailure({}, resolved.error())), resolver, origin);
     }
 
-    return join(resolved->bytes());
+    return left.join(resolved->bytes());
   } catch (const std::bad_alloc &) {
-    return TextResult(std::unexpected(detail::failure({}, TreeError::NO_MEMORY)), resolver_, origin_);
+    return TextResult(std::unexpected(detail::failure({}, TreeError::NO_MEMORY)), resolver, origin);
   } catch (const std::length_error &) {
-    return TextResult(std::unexpected(detail::failure({}, TreeError::NODE_LIMIT)), resolver_, origin_);
+    return TextResult(std::unexpected(detail::failure({}, TreeError::NODE_LIMIT)), resolver, origin);
   }
 }
 

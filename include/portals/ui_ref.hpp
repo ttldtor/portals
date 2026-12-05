@@ -592,8 +592,10 @@ private:
  * returns. It never notifies a foreign owner; outside setup, existing runtime recovery remains unchanged.
  * Each successful operation stands independently; a later failure does not roll back earlier changes.
  * Methods return an owning proxy value so chains and saved results never borrow a temporary proxy.
+ * Callbacks may destroy the original proxy; the returned observation keeps its exact result. If the original
+ * survives a nested mutation, completing the outer operation preserves its existing last-result precedence.
  * Resolver capture construction can throw before entry. Internally allocation/extension exceptions are
- * translated to typed errors. Copy/move/assignment of this proxy may allocate in standard error storage.
+ * translated to typed errors. Copy/move construction shares resolver ownership without copying its functor.
  */
 class TextProperty {
 public:
@@ -608,10 +610,13 @@ public:
   }
 
   /** @param other Observing proxy copied without reading or changing a widget; errors/resolver are copied too. */
-  TextProperty(const TextProperty &other) = default;
+  TextProperty(const TextProperty &other) noexcept;
 
   /** @param other Proxy transferred without reading or changing a widget; its source becomes empty. */
-  TextProperty(TextProperty &&other) = default;
+  TextProperty(TextProperty &&other) noexcept;
+
+  /** @brief Retire this observing identity; active operations retain their own inputs and results. */
+  ~TextProperty();
 
   /** @param value Property read into an owning snapshot before replacing this proxy's target value.
    * @return Owning proxy after value assignment; copying observations uses the copy constructor instead.
@@ -710,6 +715,8 @@ private:
   friend struct detail::RefAccess;
   friend class TextResult;
 
+  struct MutationObservation;
+
   TextProperty(std::shared_ptr<detail::RefTarget> target, TextResolver resolver, std::string_view expectedType,
 
                std::source_location origin, std::optional<ProgrammaticChange> change = {});
@@ -726,6 +733,7 @@ private:
   std::source_location origin_;
   std::expected<void, ManagedError> result_;
   std::optional<ProgrammaticChange> change_;
+  MutationObservation *mutation_{};
 };
 
 /** @brief Shared observing slot published only after a complete successful description mount.

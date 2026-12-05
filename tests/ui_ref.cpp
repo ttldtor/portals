@@ -1116,6 +1116,246 @@ TEST_CASE("error observer self-removal and reuse of the same proxy preserve oute
   CHECK(property.result().error().text == TextError{TextErrorKind::INVALID_UTF8, 0});
 }
 
+TEST_CASE("TextProperty error observers may destroy the proxy without losing the exact failure") {
+  Fixture fixture;
+  ui::Ref<LineEdit> edit;
+  const auto model = take(fixture.scene->state(std::string("initial")));
+
+  take(ui::mount(*fixture.scene, ui::lineEdit(edit, model)));
+
+  auto proxy = std::make_unique<ui::TextProperty>(edit.text());
+  int reports{};
+
+  take(fixture.scene->onError([&](const ManagedDiagnostic &) {
+    ++reports;
+    proxy.reset();
+  }));
+
+  const auto failed = proxy->set(std::string_view("\xff", 1));
+  const auto result = failed.result();
+
+  CHECK_FALSE(proxy);
+  CHECK(reports == 1);
+  REQUIRE_FALSE(result);
+  CHECK(result.error().text == TextError{TextErrorKind::INVALID_UTF8, 0});
+  CHECK(take(model.snapshot())->value == "initial");
+  CHECK(take(edit.text().get()) == "initial");
+}
+
+TEST_CASE("TextProperty publication validators may destroy the proxy for accepted and rejected candidates") {
+  for (const bool valid : {false, true}) {
+    Fixture fixture;
+    ui::Ref<LineEdit> edit;
+    const auto model = take(fixture.scene->state(std::string("initial")));
+    std::unique_ptr<ui::TextProperty> proxy;
+    int validations{};
+    ui::LineEditConfig config;
+
+    config.validate = [&](std::string_view candidate) {
+      CHECK(candidate == "candidate");
+      ++validations;
+      proxy.reset();
+
+      return valid;
+    };
+    take(ui::mount(*fixture.scene, ui::lineEdit(edit, model, std::move(config))));
+
+    proxy = std::make_unique<ui::TextProperty>(edit.text());
+
+    const auto operation = proxy->set("candidate");
+
+    CHECK_FALSE(proxy);
+    REQUIRE(operation.result());
+    CHECK(validations == 1);
+    CHECK(take(edit.text().get()) == "candidate");
+    CHECK(take(model.snapshot())->value == (valid ? "candidate" : "initial"));
+  }
+}
+
+TEST_CASE("TextProperty operations pin the shared mutable resolver without copying its callable") {
+  Fixture fixture;
+  ui::Ref<LineEdit> edit;
+  const auto model = take(fixture.scene->state(std::string("initial")));
+  std::unique_ptr<ui::TextProperty> proxy;
+
+  take(ui::mount(*fixture.scene, ui::lineEdit(edit, model)));
+
+  struct Resolver {
+    std::unique_ptr<ui::TextProperty> *proxy;
+    int *copies;
+    int calls{};
+
+    Resolver(std::unique_ptr<ui::TextProperty> &value, int &count) : proxy(&value), copies(&count) {
+    }
+
+    Resolver(const Resolver &other) : proxy(other.proxy), copies(other.copies), calls(other.calls) {
+      ++*copies;
+    }
+
+    std::expected<std::string, TextResourceError> operator()(std::string_view) {
+      ++calls;
+      proxy->reset();
+
+      return calls == 1 ? "first" : "second";
+    }
+  };
+
+  int copies{};
+  ui::TextResolver resolver = Resolver(proxy, copies);
+
+  proxy = std::make_unique<ui::TextProperty>(edit.text(std::move(resolver)));
+
+  auto sharedObservation = *proxy;
+  const auto previousCopies = copies;
+  const auto resolved = proxy->set(i18n("value"));
+  const auto resolvedAgain = sharedObservation.set(i18n("value"));
+
+  CHECK_FALSE(proxy);
+  REQUIRE(resolved.result());
+  REQUIRE(resolvedAgain.result());
+  CHECK(copies == previousCopies);
+  CHECK(take(edit.text().get()) == "second");
+  CHECK(take(model.snapshot())->value == "second");
+}
+
+TEST_CASE("TextProperty retirement revokes nested operations without losing either result") {
+  Fixture fixture;
+  ui::Ref<LineEdit> edit;
+  const auto model = take(fixture.scene->state(std::string("initial")));
+  std::unique_ptr<ui::TextProperty> proxy;
+  std::optional<ui::TextProperty> nested;
+
+  take(ui::mount(*fixture.scene, ui::lineEdit(edit, model)));
+  take(fixture.scene->onError([&](const ManagedDiagnostic &) {
+    proxy.reset();
+  }));
+
+  proxy = std::make_unique<ui::TextProperty>(
+    edit.text([&](std::string_view) -> std::expected<std::string, TextResourceError> {
+      nested.emplace(proxy->set("nested"));
+
+      return "outer";
+    }));
+
+  const auto outer = proxy->set(i18n("value"));
+
+  CHECK_FALSE(proxy);
+  REQUIRE(outer.result());
+  REQUIRE(nested);
+  REQUIRE_FALSE(nested->result());
+  CHECK(hasCause(nested->result().error(), TreeError::WOULD_BLOCK));
+  CHECK(take(edit.text().get()) == "outer");
+  CHECK(take(model.snapshot())->value == "outer");
+}
+
+TEST_CASE("TextProperty failed concatenation survives deletion by its error observer") {
+  Fixture fixture;
+  ui::Ref<LineEdit> edit;
+  const auto model = take(fixture.scene->state(std::string("initial")));
+
+  take(ui::mount(*fixture.scene, ui::lineEdit(edit, model)));
+
+  const auto invalid = edit.text() + std::string_view("\xff", 1);
+
+  REQUIRE_FALSE(invalid.result());
+  CHECK(invalid.result().error().text == TextError{TextErrorKind::INVALID_UTF8, 7});
+  auto proxy = std::make_unique<ui::TextProperty>(edit.text());
+
+  take(fixture.scene->onError([&](const ManagedDiagnostic &) {
+    proxy.reset();
+  }));
+
+  const auto failed = *proxy = invalid;
+
+  CHECK_FALSE(proxy);
+  REQUIRE_FALSE(failed.result());
+  CHECK(failed.result().error().text == TextError{TextErrorKind::INVALID_UTF8, 7});
+  CHECK(take(edit.text().get()) == "initial");
+  CHECK(take(model.snapshot())->value == "initial");
+}
+
+TEST_CASE("TextResult resource resolution pins both operands through successful and failed callbacks") {
+  for (const bool fail : {false, true}) {
+    Fixture fixture;
+    ui::Ref<Label> label;
+
+    take(ui::mount(*fixture.scene, ui::label(label, "left")));
+
+    std::unique_ptr<ui::TextResult> held;
+    auto right = std::make_unique<TextValue>(i18n("suffix"));
+
+    held = std::make_unique<ui::TextResult>(
+      label.text([&, fail](std::string_view key) -> std::expected<std::string, TextResourceError> {
+        const bool failed = fail;
+
+        held.reset();
+        right.reset();
+        CHECK(key == "suffix");
+
+        if (failed) {
+          return std::unexpected(TextResourceError::MISSING_RESOURCE);
+        }
+
+        return "right";
+      }) + std::string_view{});
+
+    const auto result = (*held + *right).result();
+
+    CHECK_FALSE(held);
+    CHECK_FALSE(right);
+
+    if (fail) {
+      REQUIRE_FALSE(result);
+      CHECK(result.error().resource == TextResourceError::MISSING_RESOURCE);
+    } else {
+      REQUIRE(result);
+      CHECK(result->bytes() == "leftright");
+    }
+
+    CHECK(take(label.text().get()) == "left");
+  }
+}
+
+TEST_CASE("TextProperty setup reporting survives proxy deletion with one exact stopped receipt") {
+  ui::Ref<LineEdit> edit;
+  std::unique_ptr<ui::TextProperty> proxy;
+  std::optional<ManagedError> returned;
+  int reports{};
+  auto scene = ui::scene(ui::lineEdit(edit, "initial"));
+
+  scene.onError([&](const ManagedDiagnostic &) {
+    ++reports;
+    proxy.reset();
+  });
+  scene.configure([&](ManagedScene &) -> std::expected<void, ManagedError> {
+    proxy = std::make_unique<ui::TextProperty>(edit.text());
+
+    const auto operation = proxy->set(std::string_view("\xff", 1));
+    const auto result = operation.result();
+
+    if (!result) {
+      returned = result.error();
+    }
+
+    return result;
+  });
+
+  const auto prepared = scene.prepareChecked();
+  const auto diagnostics = take(scene.diagnostics());
+
+  CHECK_FALSE(prepared);
+  CHECK_FALSE(proxy);
+  REQUIRE(returned);
+  CHECK(returned->text == TextError{TextErrorKind::INVALID_UTF8, 0});
+  CHECK(returned->setupStopped);
+  CHECK(returned->operation == std::string_view("text.set"));
+  CHECK(returned->operationOrigin.has_value());
+  CHECK(reports == 1);
+  REQUIRE(diagnostics.errors.size() == 1);
+  CHECK(diagnostics.errors.front().error.text == returned->text);
+  CHECK(diagnostics.errors.front().error.setupStopped);
+}
+
 TEST_CASE("compact ref-first factories publish complete observations and void clicks") {
   Fixture fixture;
   ui::Ref<Label> caption;
