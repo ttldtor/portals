@@ -213,8 +213,11 @@ std::expected<InputMask, MaskFailure> InputMask::compile(std::string_view patter
       }
 
       hasSlots = hasSlots || slot != Slot::LITERAL;
-      state->tokens.push_back(
-        {slot, cluster.byte_begin, slot == Slot::LITERAL ? std::string(bytes) : std::string(0, '\0')});
+
+      // Keep the conditional non-owning: older MSVC Debug string moves can allocate inside noexcept.
+      const auto literalBytes = slot == Slot::LITERAL ? bytes : std::string_view{};
+
+      state->tokens.push_back({slot, cluster.byte_begin, std::string(literalBytes)});
       escaped = false;
     }
 
