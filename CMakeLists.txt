@@ -51,6 +51,7 @@ target_include_directories(portals_utf8proc PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}
 add_library(portals_core STATIC src/version.cpp src/geometry.cpp src/text.cpp src/input.cpp src/cell_buffer.cpp src/render.cpp src/render/diff.cpp src/terminal/writer.cpp src/runtime/scheduler.cpp src/runtime/application.cpp src/runtime/native_application.cpp src/runtime/diagnostics.cpp src/widgets/widget.cpp src/layout/linear.cpp src/layout/grid.cpp src/layout/overlay.cpp src/widgets/focus.cpp src/widgets/event_routing.cpp src/models/model.cpp src/widgets/radio_group.cpp src/widgets/basic_controls.cpp src/widgets/numeric.cpp src/widgets/slider.cpp src/widgets/spin_box.cpp src/widgets/line_edit.cpp src/widgets/ui_ref.cpp src/widgets/managed.cpp src/views/virtual_list.cpp src/views/virtual_table.cpp src/views/scroll.cpp src/styles/style.cpp src/styles/pss.cpp src/charts/canvas.cpp src/charts/chart.cpp src/charts/chart_fine.cpp)
 target_sources(portals_core PRIVATE src/terminal/legacy.cpp)
 target_sources(portals_core PRIVATE src/widgets/input_mask.cpp src/widgets/masked_input.cpp)
+target_sources(portals_core PRIVATE src/widgets/text_area_layout.cpp src/widgets/text_area.cpp src/widgets/ui_text_area.cpp)
 
 target_sources(portals_core PRIVATE
   src/widgets/managed_numeric.cpp
@@ -347,6 +348,16 @@ if(PORTALS_BUILD_EXAMPLES)
 endif()
 
 if(PORTALS_BUILD_EXAMPLES OR PORTALS_BUILD_TESTS)
+  add_executable(portals_text_area_example docs/examples/guide_text_area.cpp)
+  target_link_libraries(portals_text_area_example PRIVATE portals::core)
+  portals_enable_warnings(portals_text_area_example)
+  if(PORTALS_BUILD_TESTS)
+    add_test(NAME portals.text-area.help COMMAND portals_text_area_example --help)
+    set_tests_properties(portals.text-area.help PROPERTIES TIMEOUT 5 PASS_REGULAR_EXPRESSION "1 MiB source")
+    add_test(NAME portals.text-area.bad-arguments COMMAND portals_text_area_example --unknown)
+    set_tests_properties(portals.text-area.bad-arguments PROPERTIES TIMEOUT 5 WILL_FAIL TRUE)
+  endif()
+
   add_executable(portals_docs_masked_input docs/examples/guide_masked_input.cpp)
   target_link_libraries(portals_docs_masked_input PRIVATE portals::core)
   portals_enable_warnings(portals_docs_masked_input)
@@ -934,6 +945,24 @@ if(PORTALS_BUILD_TESTS)
   target_link_libraries(portals_text_history PRIVATE portals::core)
   portals_enable_warnings(portals_text_history)
   add_test(NAME portals.text-history COMMAND portals_text_history)
+
+  add_executable(portals_text_area_layout tests/text_area_layout.cpp)
+  target_include_directories(portals_text_area_layout SYSTEM PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/vendor/doctest")
+  target_link_libraries(portals_text_area_layout PRIVATE portals::core)
+  portals_enable_warnings(portals_text_area_layout)
+  add_test(NAME portals.text-area-layout COMMAND portals_text_area_layout)
+
+  add_executable(portals_text_area tests/text_area.cpp)
+  target_include_directories(portals_text_area SYSTEM PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/vendor/doctest")
+  target_link_libraries(portals_text_area PRIVATE portals::core)
+  portals_enable_warnings(portals_text_area)
+  add_test(NAME portals.text-area COMMAND portals_text_area)
+
+  add_executable(portals_ui_text_area tests/ui_text_area.cpp)
+  target_include_directories(portals_ui_text_area SYSTEM PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/vendor/doctest")
+  target_link_libraries(portals_ui_text_area PRIVATE portals::core)
+  portals_enable_warnings(portals_ui_text_area)
+  add_test(NAME portals.ui-text-area COMMAND portals_ui_text_area)
 
   add_executable(portals_text_document tests/text_document.cpp)
   target_include_directories(portals_text_document SYSTEM PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/vendor/doctest")
@@ -2232,6 +2261,8 @@ if(PORTALS_BUILD_DOCS)
   list(APPEND portals_documentation_inputs docs/menus.md docs/ru/menus.md)
   list(APPEND portals_documentation_inputs docs/sliders.md docs/ru/sliders.md docs/spin-boxes.md docs/ru/spin-boxes.md)
   list(APPEND portals_documentation_inputs docs/masked-input.md docs/ru/masked-input.md)
+  list(APPEND portals_documentation_inputs docs/text-area.md docs/ru/text-area.md
+    docs/text-annotations.md docs/ru/text-annotations.md)
   list(APPEND portals_documentation_inputs vendor/zlib/README.md)
   list(APPEND portals_documentation_inputs docs/api-groups.dox)
   set(portals_language_config "${CMAKE_CURRENT_BINARY_DIR}/docs/languages")

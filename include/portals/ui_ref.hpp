@@ -13,6 +13,7 @@
 #include <portals/text_value.hpp>
 #include <portals/ui_delivery.hpp>
 #include <portals/windowed_line_edit.hpp>
+#include <portals/text_area.hpp>
 
 #include <typeinfo>
 
@@ -114,6 +115,13 @@ std::expected<void, ManagedError> windowedEditorRefresh(const std::shared_ptr<Re
                                                         std::source_location);
 std::expected<void, ManagedError> windowedEditorHistory(const std::shared_ptr<RefTarget> &, Node<WindowedLineEdit>,
                                                         bool, std::source_location);
+
+std::expected<TextAreaStatus, ManagedError> textAreaStatus(const std::shared_ptr<RefTarget> &, Node<TextArea>);
+std::expected<TextAreaTextSnapshot, ManagedError> textAreaText(const std::shared_ptr<RefTarget> &, Node<TextArea>);
+std::expected<TextAreaResult, ManagedError> textAreaCommand(const std::shared_ptr<RefTarget> &, Node<TextArea>,
+    TextAreaCommand, std::string_view, std::optional<TextSelection>, std::source_location);
+std::expected<TextAreaResult, ManagedError> textAreaReadOnly(const std::shared_ptr<RefTarget> &, Node<TextArea>,
+    bool, std::source_location);
 
 struct RefAccess;
 std::expected<bool, ManagedError> checkedValue(std::shared_ptr<RefTarget> target,
@@ -2273,6 +2281,90 @@ public:
     requires std::derived_from<T, LineEdit>
   {
     return TextProperty(target(), std::move(resolver), "LineEdit", origin, change);
+  }
+
+  /** @return Current exact attachment and viewport status, or a checked UI/lifetime failure. */
+  std::expected<TextAreaStatus, ManagedError> status() const
+    requires std::same_as<T, TextArea>
+  {
+    return detail::textAreaStatus(target(), this->node());
+  }
+
+  /** @return Owning exact raw source bytes and revision; the snapshot survives later edits or view removal. */
+  std::expected<TextAreaTextSnapshot, ManagedError> textSnapshot() const
+    requires std::same_as<T, TextArea>
+  {
+    return detail::textAreaText(target(), this->node());
+  }
+
+  /** @param input Borrowed UTF-8 copied before acceptance. @param origin Command call site.
+   * @return Owning direct-document outcome; model errors remain separate from presentation errors.
+   */
+  std::expected<TextAreaResult, ManagedError> insertText(std::string_view input,
+      std::source_location origin = std::source_location::current()) const
+    requires std::same_as<T, TextArea>
+  {
+    return detail::textAreaCommand(target(), this->node(), TextAreaCommand::INSERT, input, {}, origin);
+  }
+
+  /** @param selected Exact current source EGC endpoints. @param origin Command call site.
+   * @return Checked view-local selection outcome; source and history remain unchanged.
+   */
+  std::expected<TextAreaResult, ManagedError> setSelection(TextSelection selected,
+      std::source_location origin = std::source_location::current()) const
+    requires std::same_as<T, TextArea>
+  {
+    return detail::textAreaCommand(target(), this->node(), TextAreaCommand::SELECT, {}, selected, origin);
+  }
+
+  /** @param value New view-local write gate. @param origin Command call site.
+   * @return Checked presentation outcome; shared document policy is unchanged.
+   */
+  std::expected<TextAreaResult, ManagedError> setReadOnly(bool value,
+      std::source_location origin = std::source_location::current()) const
+    requires std::same_as<T, TextArea>
+  {
+    return detail::textAreaReadOnly(target(), this->node(), value, origin);
+  }
+
+  /** @brief Traverse the shared history in the Undo direction.
+   * @param origin Command call site. @return Owning command outcome or checked UI/lifetime failure.
+   */
+  std::expected<TextAreaResult, ManagedError> undo(
+      std::source_location origin = std::source_location::current()) const
+    requires std::same_as<T, TextArea>
+  {
+    return detail::textAreaCommand(target(), this->node(), TextAreaCommand::UNDO, {}, {}, origin);
+  }
+
+  /** @brief Traverse the shared history in the Redo direction.
+   * @param origin Command call site. @return Owning command outcome or checked UI/lifetime failure.
+   */
+  std::expected<TextAreaResult, ManagedError> redo(
+      std::source_location origin = std::source_location::current()) const
+    requires std::same_as<T, TextArea>
+  {
+    return detail::textAreaCommand(target(), this->node(), TextAreaCommand::REDO, {}, {}, origin);
+  }
+
+  /** @brief Clear the document as one separate reversible operation.
+   * @param origin Command call site. @return Owning command outcome or checked UI/lifetime failure.
+   */
+  std::expected<TextAreaResult, ManagedError> clear(
+      std::source_location origin = std::source_location::current()) const
+    requires std::same_as<T, TextArea>
+  {
+    return detail::textAreaCommand(target(), this->node(), TextAreaCommand::CLEAR, {}, {}, origin);
+  }
+
+  /** @brief Prepare current source without editing it.
+   * @param origin Command call site. @return Owning command outcome or checked UI/lifetime failure.
+   */
+  std::expected<TextAreaResult, ManagedError> refresh(
+      std::source_location origin = std::source_location::current()) const
+    requires std::same_as<T, TextArea>
+  {
+    return detail::textAreaCommand(target(), this->node(), TextAreaCommand::REFRESH, {}, {}, origin);
   }
 
   /** @param source Owning logical document. @param origin Original call site.

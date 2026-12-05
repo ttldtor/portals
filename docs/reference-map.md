@@ -35,6 +35,8 @@ Use style layers when palette changes must preserve application and user overrid
 ## Controls and data
 
 - [Masked input](masked-input.md): required Unicode slots, shared draft/history and field validation.
+- [TextArea](text-area.md): finite multiline editing, independent views and shared Undo.
+- [Text annotation design](text-annotations.md): shared source, role and publication boundaries.
 
 - [Model workspaces](model-workflows.md): complete list/table/form, log and document applications.
 

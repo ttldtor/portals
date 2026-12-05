@@ -444,7 +444,7 @@ private:
     if (path == "mode") {
       return &MODE;
     }
-    for (const auto type : {"FindBar",      "FormField",  "Password",      "LineEdit",      "MaskedInput",
+    for (const auto type : {"FindBar",      "FormField",  "Password",      "LineEdit",      "MaskedInput", "TextArea",
                             "ComboBox",     "DropDown",   "CheckBox",      "Switch",        "RadioGroup",
                             "Slider",       "SpinBox",    "VBox",          "Button",        "Border",
                             "Gauge",        "Spinner",    "ScrollArea",    "ScrollBar",     "DocumentView",

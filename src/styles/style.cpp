@@ -711,6 +711,25 @@ StyleSheet themeFromTokens(ThemeTokens tokens) {
   documentSurface.declarations.bold = false;
   sheet.rules.push_back(std::move(documentSurface));
 
+  // A multiline editing surface stays readable; focus belongs to chrome and caret.
+  StyleRule textAreaFocus;
+
+  textAreaFocus.selector.type = "TextArea";
+  textAreaFocus.selector.state = StyleState::FOCUSED;
+  textAreaFocus.declarations.foreground = tokens.foreground;
+  textAreaFocus.declarations.background = tokens.background;
+  textAreaFocus.declarations.bold = false;
+  sheet.rules.push_back(std::move(textAreaFocus));
+
+  StyleRule textAreaCaret;
+
+  textAreaCaret.selector.type = "TextArea";
+  textAreaCaret.selector.state = StyleState::CARET;
+  textAreaCaret.declarations.foreground = tokens.background;
+  textAreaCaret.declarations.background = tokens.accent;
+  textAreaCaret.declarations.bold = false;
+  sheet.rules.push_back(std::move(textAreaCaret));
+
   StyleRule syntax;
   syntax.selector.type = "DocumentView";
   syntax.roles = std::make_shared<const std::vector<StyleRolePatch>>(

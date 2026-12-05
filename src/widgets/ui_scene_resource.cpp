@@ -169,6 +169,9 @@ SceneResourceRegistry::SceneResourceRegistry() {
   (void)add<SpinBox>("SpinBox", [](SceneResourceArguments) {
     return spinBox();
   });
+  (void)add<TextArea>("TextArea", [](SceneResourceArguments arguments) {
+    return textArea().settings(arguments.settings);
+  });
   (void)add<MaskedInput>("MaskedInput", [](SceneResourceArguments) {
     return detail::maskedInputRecipe({});
   });

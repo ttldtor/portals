@@ -9,6 +9,7 @@
 #include <portals/line_edit.hpp>
 #include <portals/scroll_controls.hpp>
 #include <portals/style.hpp>
+#include <portals/text_area.hpp>
 #include <portals/virtual_table.hpp>
 
 #include <array>
@@ -701,6 +702,63 @@ void focusedLogRetainsTextSurface() {
     customized.rules.push_back(std::move(override));
     check(resolveStyle(customized, {.type = "LogView"}).focused.background == RgbColor{0x12, 0x34, 0x56},
           "an explicit focused LogView override remains customizable");
+  }
+}
+
+void focusedTextAreaRetainsTextSurfaceAndCaret() {
+  constexpr auto FOCUSED_INDEX = static_cast<std::size_t>(StyleState::FOCUSED) - 1;
+
+  for (const auto &theme :
+       {modernTheme(), turboTheme(), nordTheme(), gruvboxTheme(), tokyoNightTheme(), catppuccinLatteTheme()}) {
+    const auto area = resolveStyle(theme, {.type = "TextArea", .control = true});
+    const auto ordinary = resolveStyle(theme, {.type = "Control", .control = true});
+
+    check(area.focused.foreground == area.normal.foreground && area.focused.background == area.normal.background &&
+            !area.focused.bold,
+          "focused TextArea keeps the readable text surface in every built-in palette");
+    check(area.disabled == ordinary.disabled && area.selected == ordinary.selected &&
+            area.frame[FOCUSED_INDEX] == ordinary.frame[FOCUSED_INDEX],
+          "TextArea keeps disabled/selection behavior and focused frame chrome");
+
+    auto customized = theme;
+    StyleRule override;
+
+    override.selector.type = "TextArea";
+    override.selector.state = StyleState::FOCUSED;
+    override.declarations.background = RgbColor{0x12, 0x34, 0x56};
+    customized.rules.push_back(std::move(override));
+    check(resolveStyle(customized, {.type = "TextArea", .control = true}).focused.background == RgbColor{0x12, 0x34, 0x56},
+          "application TextArea focus styling can override the default reading surface");
+
+    Fixture fixture;
+    auto document = std::shared_ptr<FiniteTextDocument>(take(FiniteTextDocument::create("Portals\n")));
+    auto editor = take(fixture.tree->emplace<TextArea>(fixture.root, document));
+
+    take(fixture.styles.bind(editor, {.type = "TextArea", .control = true}));
+    take(fixture.styles.replace(theme));
+
+    for (const std::size_t position : {5u, 8u}) {
+      take(fixture.tree->edit(editor, [&](TextArea &widget) {
+        check(widget.sync(true, true).hasValue(), "finite text preparation succeeds before themed paint");
+        check(widget.command(TextAreaCommand::SELECT, {}, false, TextSelection{position, position}).hasValue(),
+              "caret selection remains on source grapheme boundaries");
+      }));
+      const auto buffer = paint(fixture, editor, {16, 3});
+      const auto cell = position == 5 ? 5u : 16u;
+
+      for (const auto mode : {ColorMode::TRUE_COLOR, ColorMode::ANSI16}) {
+        test_support::VtOracle terminal(16, 3);
+
+        terminal.feed(take(encodeDiff(nullptr, buffer, 8192, mode)));
+
+        const auto snapshot = terminal.snapshot();
+        const auto &caret = snapshot.cells[cell].style;
+        const auto &body = snapshot.cells[0].style;
+
+        check(caret.background != body.background && caret.foreground != caret.background,
+              "TextArea caret contrasts on a glyph and an empty final line in both color modes");
+      }
+    }
   }
 }
 
@@ -1629,6 +1687,7 @@ int main(int argc, char **argv) {
   adaptedPaletteVariants();
   focusedLogRetainsTextSurface();
   focusedEditorCaretIsVisible();
+  focusedTextAreaRetainsTextSurfaceAndCaret();
   ansiOutput();
   allocationRollback();
 

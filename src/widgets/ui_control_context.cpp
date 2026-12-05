@@ -433,6 +433,7 @@ constexpr Mask EDIT_MASK = SIZE_MASK | TEXT_MASK | propertyMask(7, 8, 9, 10, 11,
 constexpr Mask SPIN_BOX_MASK =
   EDIT_MASK | propertyMask(40, 41, 42, SLIDER_STEP_PROPERTY, SLIDER_PAGE_STEPS_PROPERTY, 281);
 constexpr Mask MASKED_INPUT_MASK = EDIT_MASK | propertyMask(MASK_PROPERTY);
+constexpr Mask TEXT_AREA_MASK = SIZE_MASK | TEXT_MASK | propertyMask(8, 12, 13, 14, 15, 16, 33, 34, 35, 36);
 constexpr Mask CHOICE_MASK = EDIT_MASK | propertyMask(230);
 constexpr Mask FORM_FIELD_MASK = EDIT_MASK | LAYOUT_MASK | propertyMask(200, 216, 217, 218);
 constexpr Mask FIND_BAR_MASK = EDIT_MASK | LAYOUT_MASK | propertyMask(219, 220, 221, 222, 223, 224);
@@ -575,6 +576,9 @@ constexpr auto EDIT_SCHEMA = withFrame(
   std::to_array({PROPERTIES[0], PROPERTIES[1], PROPERTIES[2], PROPERTIES[3], PROPERTIES[7], PROPERTIES[8],
                  PROPERTIES[9], PROPERTIES[10], PROPERTIES[11], PROPERTIES[12], PROPERTIES[13], PROPERTIES[14],
                  PROPERTIES[15], PROPERTIES[16], PROPERTIES[33], PROPERTIES[34], PROPERTIES[35], PROPERTIES[36]}));
+constexpr auto TEXT_AREA_SCHEMA = withFrame(std::to_array({PROPERTIES[0], PROPERTIES[1], PROPERTIES[2],
+  PROPERTIES[3], PROPERTIES[8], PROPERTIES[12], PROPERTIES[13], PROPERTIES[14], PROPERTIES[15],
+  PROPERTIES[16], PROPERTIES[33], PROPERTIES[34], PROPERTIES[35], PROPERTIES[36]}));
 constexpr auto SPIN_BOX_SCHEMA = [] {
   std::array<ControlPropertyDescriptor, EDIT_SCHEMA.size() + 6> schema{};
   std::ranges::copy(EDIT_SCHEMA, schema.begin());
@@ -676,6 +680,7 @@ static_assert(schemaMatchesMask(THEME_CATALOG_SCHEMA, THEME_CATALOG_MASK));
 static_assert(schemaMatchesMask(EDIT_SCHEMA, EDIT_MASK));
 static_assert(schemaMatchesMask(SPIN_BOX_SCHEMA, SPIN_BOX_MASK));
 static_assert(schemaMatchesMask(MASKED_INPUT_SCHEMA, MASKED_INPUT_MASK));
+static_assert(schemaMatchesMask(TEXT_AREA_SCHEMA, TEXT_AREA_MASK));
 static_assert(schemaMatchesMask(CHOICE_SCHEMA, CHOICE_MASK));
 static_assert(schemaMatchesMask(FORM_FIELD_SCHEMA, FORM_FIELD_MASK));
 static_assert(schemaMatchesMask(FIND_BAR_SCHEMA, FIND_BAR_MASK));
@@ -686,7 +691,7 @@ bool builtin(std::string_view name) noexcept {
   return name == "Spacer" || name == "Spacing" || name == "VBox" || name == "HBox" || name == "Label" ||
          name == "Switch" || name == "Button" || name == "CheckBox" || name == "LineEdit" || name == "ThreeState" ||
          name == "Password" || name == "FormField" || name == "FindBar" || name == "ComboBox" || name == "DropDown" ||
-         name == "StatusBar" || name == "RadioGroup" || name == "Slider" || name == "SpinBox" || name == "MaskedInput";
+         name == "StatusBar" || name == "RadioGroup" || name == "Slider" || name == "SpinBox" || name == "MaskedInput" || name == "TextArea";
 }
 
 Mask builtinMask(std::string_view name) noexcept {
@@ -709,6 +714,10 @@ Mask builtinMask(std::string_view name) noexcept {
   }
   if (name == "MaskedInput") {
     return MASKED_INPUT_MASK;
+  }
+
+  if (name == "TextArea") {
+    return TEXT_AREA_MASK;
   }
   if (name == "Slider") {
     return SLIDER_MASK;
@@ -2465,6 +2474,10 @@ std::span<const ControlPropertyDescriptor> controlPropertySchema(std::string_vie
   }
   if (type == "MaskedInput") {
     return MASKED_INPUT_SCHEMA;
+  }
+
+  if (type == "TextArea") {
+    return TEXT_AREA_SCHEMA;
   }
   if (type == "Slider") {
     return SLIDER_SCHEMA;

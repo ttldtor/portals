@@ -89,12 +89,12 @@ stageHistoryEdit(const Data &current, Data &next, const Content *previousContent
   const bool canGroup = historyGroupable(kind, before, after, options);
   const bool merge = canGroup && current.groupOpen && next.cursor && next.entries.back()->kind == kind &&
                      equalSnapshot(next.entries.back()->after, before);
-  auto entry = makeEntry(merge ? next.entries.back()->before : before, after, kind);
+  auto entry = makeEntry(merge ? next.entries.back()->before : before, after, kind, merge);
   bool merged = merge;
   auto beforeState = content ? (merge ? content->entries.back().first : previousContent->current) : 0;
 
   if (!entry && merge && entry.error() == TextHistoryError::WOULD_BLOCK) {
-    entry = makeEntry(before, after, kind);
+    entry = makeEntry(before, after, kind, false);
     merged = false;
     beforeState = content ? previousContent->current : 0;
   }

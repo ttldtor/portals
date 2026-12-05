@@ -9,6 +9,8 @@
 #include <cstdint>
 #include <expected>
 #include <memory>
+#include <optional>
+#include <span>
 #include <string>
 
 namespace portals {
@@ -54,6 +56,18 @@ enum class TextHistoryKind {
   PROGRAMMATIC
 };
 
+/** @brief One proven source-byte replacement in a history group's forward sequence.
+ * Offsets refer to the text immediately before this step. Reverse traversal applies
+ * the sequence backwards with erased/inserted exchanged; no text diff is inferred.
+ */
+struct TextHistorySplice {
+  std::size_t offset{};   ///< First replaced source byte.
+  std::size_t erased{};   ///< Removed byte count.
+  std::size_t inserted{}; ///< Inserted byte count.
+  /** @param other Proven step to compare. @return Equality of all byte coordinates. */
+  bool operator==(const TextHistorySplice &other) const noexcept = default;
+};
+
 /** @brief Owning UTF-8 bytes and byte offsets validated during preparation. */
 struct TextHistorySnapshot {
   /** @brief Original UTF-8 text; no normalization is performed. */
@@ -63,6 +77,7 @@ struct TextHistorySnapshot {
   std::size_t cursor{};
   /** @brief Fixed end of selection, at an extended grapheme boundary. */
   std::size_t anchor{};
+  std::uint64_t viewIdentity{}; ///< Original owner-local view lifetime; zero denotes legacy/programmatic input.
 };
 
 /** @brief Technical history failure; no state is changed on failure. */
@@ -124,6 +139,12 @@ public:
    * Undo/Redo restore earlier tokens; tokens identify content states, not resources.
    */
   [[nodiscard]] std::uint64_t contentState() const noexcept;
+  /** @return Original initiating view identity, or zero for legacy/programmatic history. */
+  [[nodiscard]] std::uint64_t viewIdentity() const noexcept;
+  /** @return Proven forward steps, borrowed until this staging is moved/destroyed; empty without proof. */
+  [[nodiscard]] std::span<const TextHistorySplice> splices() const noexcept;
+  /** @return True when splices must be applied backwards with erased/inserted exchanged. */
+  [[nodiscard]] bool inverseSplices() const noexcept;
   /** @brief Borrow the already segmented target before publication.
    * @return Target text, or nullptr for an empty handle or after takeText; expires on transfer/destruction.
    */
@@ -149,7 +170,8 @@ private:
  * The caller synchronizes operations; editor owners normally use their UI thread.
  * All retained undo and redo groups share one count and logical memory budget.
  * Memory counts sizeof(entry), both string capacities, and an optional pair of
- * content-state tokens per group when tracking is enabled. Container storage,
+ * content-state tokens per group when tracking is enabled. Proven splice-vector
+ * capacity and its owning descriptor are charged when the caller supplies proof. Other container storage,
  * shared ownership control blocks, allocator bookkeeping, the current editor
  * text and temporary staging allocations are excluded; this is not an RSS cap.
  * Staging copies only shared entry handles, never all retained strings.
@@ -172,14 +194,27 @@ public:
   TextHistory(const TextHistory &) = delete;
   TextHistory &operator=(const TextHistory &) = delete;
 
+  /** @brief Preserve the original unproven-history overload for existing clients.
+   * @param before Current owning text and selection.
+   * @param after Candidate owning text and selection.
+   * @param kind Existing grouping category.
+   * @return Owning staging or typed failure, without splice metadata allocation.
+   */
+  [[nodiscard]] std::expected<PreparedTextHistory, TextHistoryError>
+  prepareEdit(const TextHistorySnapshot &before, const TextHistorySnapshot &after, TextHistoryKind kind) const;
   /** @brief Prepare a whole edit without changing this history.
    * @param before Current text and selection; selection changes prevent merging.
    * @param after Accepted candidate text and selection.
    * @param kind Editing category; paste, cut, replacement and programmatic edits are separate.
-   * @return Owning staging or a typed failure. Equal bytes preserve redo.
+   * @param splice Optional exact single-replacement proof. Prefix/suffix and source boundaries
+   * are checked against both snapshots; malformed proof returns INVALID_TEXT. Existing callers
+   * may omit proof and retain their prior history behavior. Proof storage shares maxBytes.
+   * @return Owning staging or a typed failure. Equal bytes preserve redo. Different initiating
+   * view identities or proof availability prevent grouping without mutating this history.
    */
   [[nodiscard]] std::expected<PreparedTextHistory, TextHistoryError>
-  prepareEdit(const TextHistorySnapshot &before, const TextHistorySnapshot &after, TextHistoryKind kind) const;
+  prepareEdit(const TextHistorySnapshot &before, const TextHistorySnapshot &after, TextHistoryKind kind,
+              std::optional<TextHistorySplice> splice) const;
   /** @brief Stage one undo with restoration segmentation under captured settings.
    * @return Owning target text and staged cursor, or EMPTY/technical failure.
    */
