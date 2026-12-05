@@ -306,6 +306,11 @@ planned work is not included. An **Unreleased** heading has no publication date.
 
 ### Fixed
 
+- Text-property mutations and resource concatenation retain their inputs when a
+  synchronous callback destroys the original observing proxy or operands. Exact
+  errors, shared mutable resolvers and outer-operation result ordering are retained.
+  The text-proxy layout changed; rebuild the SDK and its consumers together.
+
 - Popup menus keep their root anchored when taller submenus open, align child
   content with the selected parent row while viewport space permits, and continue
   a cascade away from its ancestors after flipping at the right edge. The complete
