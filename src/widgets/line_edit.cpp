@@ -1,5 +1,6 @@
 // Copyright (c) 2026 ttldtor.
 // SPDX-License-Identifier: BSL-1.0
+#include "input_mask_state.hpp"
 #include "line_edit_source.hpp"
 #include "line_edit_validation.hpp"
 #include <portals/detail/line_edit_text.hpp>
@@ -16,6 +17,12 @@ namespace portals {
 namespace {
 LineEditResult failed(TreeError error) {
   return {LineEditStatus::FAILED, {}, error};
+}
+
+LineEditResult failed(const detail::LineEditSourceFailure &error) {
+  auto result = failed(error.cause);
+  result.mask = error.mask;
+  return result;
 }
 
 LineEditResult validationGateFailed(TreeError error) {
@@ -451,12 +458,27 @@ struct LineEditBinding::State {
     return stored ? stored->initialized : localInitialized;
   }
 
-  std::expected<std::shared_ptr<const PropertyChange<std::string>>, TreeError> sourceSnapshot() {
+  std::expected<std::shared_ptr<const PropertyChange<std::string>>, detail::LineEditSourceFailure>
+  sourceSnapshot(bool cancel = false) {
     return std::visit(
-      [](auto &source) {
-        return source->snapshot();
+      [cancel](auto source)
+        -> std::expected<std::shared_ptr<const PropertyChange<std::string>>, detail::LineEditSourceFailure> {
+        if constexpr (std::same_as<std::remove_cvref_t<decltype(source)>, std::shared_ptr<Property<std::string>>>) {
+          auto value = source->snapshot();
+          return value
+                   ? std::expected<std::shared_ptr<const PropertyChange<std::string>>, detail::LineEditSourceFailure>(
+                       *value)
+                   : std::unexpected(detail::LineEditSourceFailure{value.error()});
+        } else {
+          return cancel ? source->checkedCancelSnapshot() : source->checkedSnapshot();
+        }
       },
       model);
+  }
+
+  const InputMask *inputMask() const noexcept {
+    const auto *adapted = std::get_if<std::shared_ptr<detail::LineEditSource>>(&model);
+    return adapted ? (*adapted)->inputMask() : nullptr;
   }
 
   std::expected<std::optional<PropertyUpdate<std::string>>, TreeError> sourceSet(const std::string &candidate) {
@@ -685,7 +707,7 @@ struct LineEditBinding::State {
     return {};
   }
 
-  std::expected<void, TreeError> syncModel(LineEdit &edit) {
+  std::expected<void, detail::LineEditSourceFailure> syncModel(LineEdit &edit) {
     auto snapshot = sourceSnapshot();
 
     if (!snapshot) {
@@ -699,7 +721,7 @@ struct LineEditBinding::State {
     return {};
   }
 
-  std::expected<void, TreeError> sync(std::optional<Node<Widget>> focused) {
+  std::expected<void, detail::LineEditSourceFailure> sync(std::optional<Node<Widget>> focused) {
     ValidationFlush flush{*this, false};
     auto allowed = alive();
 
@@ -710,7 +732,7 @@ struct LineEditBinding::State {
       return std::unexpected(TreeError::WOULD_BLOCK);
     }
 
-    std::expected<void, TreeError> result;
+    std::expected<void, detail::LineEditSourceFailure> result;
     auto edited = tree.edit(node, [&](LineEdit &edit) {
       try {
         result = syncModel(edit);
@@ -759,20 +781,44 @@ struct LineEditBinding::State {
       return {LineEditStatus::INVALID_TEXT};
     }
 
-    std::string candidate(old.substr(0, begin));
+    std::string candidate(0, '\0');
+    auto requested = begin + inserted.size();
+    const auto *mask = inputMask();
 
-    candidate.append(inserted);
-    candidate.append(old.substr(end));
+    if (mask) {
+      auto prepared = detail::InputMaskAccess::prepare(*mask, edit.editText(), begin, end, inserted, kind,
+                                                       edit.options_.widthPolicy, edit.options_.limits);
+      if (!prepared) {
+        auto result = prepared.error().text
+                        ? LineEditResult{textStatus(*prepared.error().text)}
+                        : failed(prepared.error().code == MaskError::NO_MEMORY ? TreeError::NO_MEMORY
+                                                                               : TreeError::INVALID_ARGUMENT);
+        result.mask = prepared.error();
+        result.text = prepared.error().text;
+        return result;
+      }
+      requested = prepared->cursor;
+      candidate = std::move(prepared->text);
+    } else {
+      candidate.assign(old.substr(0, begin));
+      candidate.append(inserted);
+      candidate.append(old.substr(end));
+    }
 
     auto text = GraphemeText::from(candidate, edit.options_.widthPolicy, edit.options_.limits);
 
     if (!text) {
-      return {textStatus(text.error())};
+      LineEditResult result{textStatus(text.error())};
+
+      if (mask) {
+        result.text = text.error();
+      }
+
+      return result;
     }
 
     // Inserted scalars can merge with either adjacent cluster (combining marks, ZWJ,
     // regional indicators). Re-segment first and choose the next legal byte boundary.
-    const auto requested = begin + inserted.size();
     auto cursor = requested;
 
     for (const auto &cluster : text->graphemes()) {
@@ -846,6 +892,12 @@ struct LineEditBinding::State {
     // The predicate may reenter or remove the node. Own the candidate and revalidate
     // both node and model before committing; never borrow widget text across user code.
     std::string candidate(edit.editText().bytes());
+
+    if (const auto *mask = inputMask(); mask && !mask->check(edit.editText())) {
+      LineEditResult rejected{LineEditStatus::VALIDATION_FAILED};
+      rejected.operation = detail::MASKED_INPUT_VALIDATION_OPERATION;
+      return rejected;
+    }
 
     if (validate) {
       bool valid{};
@@ -946,17 +998,12 @@ struct LineEditBinding::State {
     }
 
     if (event.action == Action::CANCEL) {
-      auto snapshot = std::visit(
-        [](auto &source) {
-          if constexpr (std::same_as<std::remove_cvref_t<decltype(source)>, std::shared_ptr<Property<std::string>>>) {
-            return source->snapshot();
-          } else {
-            return source->cancelSnapshot();
-          }
-        },
-        model);
-      const bool changed = snapshot && edit.editText().bytes() != (*snapshot)->value;
-      auto status = snapshot ? adopt(edit, **snapshot) : std::unexpected(snapshot.error());
+      auto snapshot = sourceSnapshot(true);
+      if (!snapshot) {
+        return failed(snapshot.error());
+      }
+      const bool changed = edit.editText().bytes() != (*snapshot)->value;
+      auto status = adopt(edit, **snapshot);
       userTextChanged = status && changed;
 
       return status ? LineEditResult{LineEditStatus::CANCELLED} : failed(status.error());
@@ -1169,7 +1216,7 @@ struct LineEditBinding::State {
     auto latest = sourceSnapshot();
 
     if (!latest) {
-      return {std::unexpected(latest.error()), {}};
+      return {std::unexpected(latest.error().cause), failed(latest.error())};
     }
 
     if (baseRevision() != (*latest)->revision) {
@@ -1423,7 +1470,7 @@ struct LineEditBinding::State {
       auto eligible = tree.inputEligible(node);
 
       if (!latest) {
-        outcome = validationGateFailed(latest.error());
+        outcome = latest.error().mask ? failed(latest.error()) : validationGateFailed(latest.error().cause);
       } else if (baseRevision() != (*latest)->revision) {
         outcome = LineEditResult{LineEditStatus::CONFLICT};
       } else if (!eligible || !*eligible ||
@@ -1504,6 +1551,56 @@ LineEditBinding::LineEditBinding(std::shared_ptr<State> state, ActionBinding act
     : state_(std::move(state)), action_(std::move(action)), subscription_(std::move(subscription)) {
 }
 
+std::expected<std::function<bool(std::string_view)>, TreeError> detail::LineEditValidationAccess::fieldCallbacks(
+  LineEditBinding &binding, std::function<bool(std::string_view)> validate,
+  std::function<std::expected<void, TreeError>(LineEditResult)> observe) {
+  auto state = binding.state_;
+  if (!state || !validate || !observe || state->busy) {
+    return std::unexpected(TreeError::INVALID_ARGUMENT);
+  }
+  try {
+    auto previous = state->validate;
+    auto result = [original = state->onResult, observe = std::move(observe)](LineEditResult receipt) {
+      try {
+        auto published = observe(receipt);
+        if (!published) {
+          receipt.status = LineEditStatus::FAILED;
+          receipt.error = published.error();
+        }
+      } catch (const std::bad_alloc &) {
+        receipt.status = LineEditStatus::FAILED;
+        receipt.error = TreeError::NO_MEMORY;
+      } catch (...) {
+        receipt.status = LineEditStatus::FAILED;
+        receipt.error = TreeError::CALLBACK_FAILED;
+      }
+      original(std::move(receipt));
+    };
+    std::function<void(LineEditResult)> prepared(std::move(result));
+    auto allowed = state->alive();
+    if (!allowed) {
+      return std::unexpected(allowed.error());
+    }
+    state->validate.swap(validate);
+    state->onResult.swap(prepared);
+    return previous;
+  } catch (const std::bad_alloc &) {
+    return std::unexpected(TreeError::NO_MEMORY);
+  } catch (...) {
+    return std::unexpected(TreeError::CALLBACK_FAILED);
+  }
+}
+
+std::expected<bool, TreeError> detail::LineEditValidationAccess::acceptsShape(const LineEditBinding &binding,
+                                                                              const GraphemeText &text) {
+  auto state = binding.state_;
+  if (!state) {
+    return std::unexpected(TreeError::INVALID_ARGUMENT);
+  }
+  const auto *mask = state->inputMask();
+  return !mask || mask->check(text).has_value();
+}
+
 LineEditBinding::~LineEditBinding() = default;
 LineEditBinding::LineEditBinding(LineEditBinding &&) noexcept = default;
 
@@ -1531,7 +1628,14 @@ std::expected<void, TreeError> LineEditBinding::sync(Node<Widget> focused) {
     return std::unexpected(TreeError::INVALID_ARGUMENT);
   }
 
-  return state->sync(focused);
+  auto synced = state->sync(focused);
+  return synced ? std::expected<void, TreeError>{} : std::unexpected(synced.error().cause);
+}
+
+std::expected<void, detail::LineEditSourceFailure> detail::LineEditSourceAccess::sync(LineEditBinding &binding,
+                                                                                      Node<Widget> focused) {
+  auto state = binding.state_;
+  return state ? state->sync(focused) : std::unexpected(LineEditSourceFailure{TreeError::INVALID_ARGUMENT});
 }
 
 std::expected<std::uint64_t, TreeError> LineEditBinding::draftRevision() const {
@@ -1593,7 +1697,11 @@ std::expected<void, TreeError> LineEditBinding::setDraft(GraphemeText text, std:
       auto latest = state->sourceSnapshot();
 
       if (!latest) {
-        updated = std::unexpected(latest.error());
+        updated = std::unexpected(latest.error().cause);
+        if (receipt) {
+          *receipt = failed(latest.error());
+          receipt->trigger = LineEditTrigger::FLUENT;
+        }
 
         return;
       }
@@ -1805,7 +1913,7 @@ std::expected<HistoryAvailability, TreeError> LineEditBinding::historyAvailabili
   auto latest = state->sourceSnapshot();
 
   if (!latest) {
-    return std::unexpected(latest.error());
+    return std::unexpected(latest.error().cause);
   }
 
   HistoryAvailability result;
@@ -1840,7 +1948,7 @@ std::expected<LineEditBinding, TreeError> bindLineEdit(WidgetTree &tree, EventRo
                                 std::move(validate), {});
 }
 
-std::expected<LineEditBinding, TreeError> detail::LineEditSourceAccess::bind(
+std::expected<LineEditBinding, detail::LineEditSourceFailure> detail::LineEditSourceAccess::bind(
   WidgetTree &tree, EventRouter &router, Node<LineEdit> node, std::shared_ptr<detail::LineEditSource> model,
   std::function<void(LineEditResult)> result, std::function<bool(std::string_view)> validate, LineEditEvents events,
   std::shared_ptr<Property<std::string>> legacy, std::shared_ptr<Clipboard> clipboard) {
@@ -1884,8 +1992,8 @@ std::expected<LineEditBinding, TreeError> detail::LineEditSourceAccess::bind(
     auto synchronize = [state] {
       // Read latest rather than replaying a potentially obsolete delivered snapshot.
       auto synced = state->sync({});
-      if (!synced) {
-        throw synced.error();
+      if (!synced && !synced.error().mask) {
+        throw synced.error().cause;
       }
     };
     auto subscription = std::visit(
@@ -1937,8 +2045,10 @@ bindLineEditWithEvents(WidgetTree &tree, EventRouter &router, Node<LineEdit> nod
                        std::shared_ptr<Property<std::string>> model, std::function<void(LineEditResult)> result,
                        std::shared_ptr<Clipboard> clipboard, std::function<bool(std::string_view)> validate,
                        LineEditEvents events) {
-  return detail::LineEditSourceAccess::bind(tree, router, node, {}, std::move(result), std::move(validate),
-                                            std::move(events), std::move(model), std::move(clipboard));
+  auto bound = detail::LineEditSourceAccess::bind(tree, router, node, {}, std::move(result), std::move(validate),
+                                                  std::move(events), std::move(model), std::move(clipboard));
+
+  return bound ? std::expected<LineEditBinding, TreeError>(std::move(*bound)) : std::unexpected(bound.error().cause);
 }
 
 std::expected<std::shared_ptr<const PropertyChange<std::string>>, TreeError> LineEditBinding::modelSnapshot() const {
@@ -1946,7 +2056,9 @@ std::expected<std::shared_ptr<const PropertyChange<std::string>>, TreeError> Lin
   if (!state) {
     return std::unexpected(TreeError::INVALID_ARGUMENT);
   }
-  return state->sourceSnapshot();
+  auto current = state->sourceSnapshot();
+  return current ? std::expected<std::shared_ptr<const PropertyChange<std::string>>, TreeError>(*current)
+                 : std::unexpected(current.error().cause);
 }
 
 std::expected<LineEditResult, TreeError> detail::LineEditSourceAccess::set(LineEditBinding &binding,
@@ -1961,7 +2073,7 @@ std::expected<LineEditResult, TreeError> detail::LineEditSourceAccess::set(LineE
   auto synced = state->sync({});
 
   if (!synced) {
-    return std::unexpected(synced.error());
+    return std::unexpected(synced.error().cause);
   }
   auto revision = binding.draftRevision();
   if (!revision) {
@@ -1998,6 +2110,21 @@ std::expected<void, TreeError> detail::LineEditSourceAccess::step(LineEditBindin
   }
   state->deliver(*result);
   return result->error ? std::unexpected(*result->error) : std::expected<void, TreeError>{};
+}
+
+std::expected<std::shared_ptr<const PropertyChange<std::string>>, detail::LineEditSourceFailure>
+detail::LineEditSourceAccess::snapshot(const LineEditBinding &binding) {
+  auto state = binding.state_;
+  return state ? state->sourceSnapshot() : std::unexpected(LineEditSourceFailure{TreeError::INVALID_ARGUMENT});
+}
+
+std::expected<void, detail::LineEditSourceFailure>
+detail::LineEditSourceAccess::setDraft(LineEditBinding &binding, GraphemeText text, std::uint64_t revision,
+                                       std::optional<ProgrammaticChange> change) {
+  LineEditResult receipt;
+  auto updated = binding.setDraft(std::move(text), revision, change, &receipt);
+  return updated ? std::expected<void, LineEditSourceFailure>{}
+                 : std::unexpected(LineEditSourceFailure{updated.error(), receipt.mask});
 }
 } // namespace portals
 

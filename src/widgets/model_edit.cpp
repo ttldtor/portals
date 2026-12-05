@@ -263,7 +263,7 @@ std::expected<void, ManagedError> Access::bindEditText(ManagedScene &scene, Node
                      }},
       {}, std::move(config.clipboard));
     if (!bound) {
-      return std::unexpected(scene.error(ManagedPhase::BIND, node, bound.error()));
+      return std::unexpected(scene.error(ManagedPhase::BIND, node, bound.error().cause));
     }
     source->complete = portals::detail::LineEditSourceAccess::completion(*bound);
     source->setText = portals::detail::LineEditSourceAccess::setter(*bound);

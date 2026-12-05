@@ -4,6 +4,7 @@
 
 #include <portals/application.hpp>
 #include <portals/detail/pss_data.hpp>
+#include <portals/input_mask.hpp>
 #include <portals/log_file_error.hpp>
 #include <portals/numeric.hpp>
 #include <portals/password.hpp>
@@ -98,6 +99,7 @@ struct ManagedError {
   /** @brief Optional owning document source/decoder detail; allocation failures retain the scalar cause. */
   std::shared_ptr<const DocumentOperationFailure> document{};
   std::optional<FileLogFailure> logFile{}; ///< Original per-operation file cause and native error code.
+  std::optional<MaskFailure> mask{};       ///< Exact allocation-free input-mask/source cause and positions.
 };
 
 namespace detail {

@@ -1,6 +1,7 @@
 // Copyright (c) 2026 ttldtor.
 // SPDX-License-Identifier: BSL-1.0
 #include "key_binding_state.hpp"
+#include "line_edit_source.hpp"
 #include "managed_error_helpers.hpp"
 #include "message_box_state.hpp"
 #include "scroll_preparation_state.hpp"
@@ -1875,6 +1876,39 @@ std::expected<void, ManagedError>
 ManagedScene::bind(Node<LineEdit> node, ManagedState<std::string> model,
                    std::function<std::expected<void, TreeError>(LineEditResult)> result,
                    std::shared_ptr<Clipboard> clipboard, std::function<bool(std::string_view)> validate) {
+  return bindEditor(node, model, std::move(result), std::move(clipboard), std::move(validate), std::nullopt);
+}
+
+std::expected<void, ManagedError>
+ManagedScene::bind(Node<MaskedInput> node, ManagedState<std::string> model, InputMask mask,
+                   std::function<std::expected<void, TreeError>(LineEditResult)> result,
+                   std::shared_ptr<Clipboard> clipboard, std::function<bool(std::string_view)> validate) {
+  return bindEditor(node, model, std::move(result), std::move(clipboard), std::move(validate), std::move(mask));
+}
+
+namespace {
+std::expected<LineEditBinding, detail::LineEditSourceFailure>
+bindManagedEditor(std::optional<InputMask> mask, WidgetTree &tree, EventRouter &router, Node<LineEdit> node,
+                  std::shared_ptr<Property<std::string>> model, std::function<void(LineEditResult)> result,
+                  std::shared_ptr<Clipboard> clipboard, std::function<bool(std::string_view)> validate,
+                  LineEditEvents events) {
+  if (mask) {
+    return detail::bindMaskedLineEdit(tree, router, node, std::move(model), std::move(*mask), std::move(result),
+                                      std::move(clipboard), std::move(validate), std::move(events));
+  }
+  auto bound = bindLineEditWithEvents(tree, router, node, std::move(model), std::move(result), std::move(clipboard),
+                                      std::move(validate), std::move(events));
+  return bound ? std::expected<LineEditBinding, detail::LineEditSourceFailure>(std::move(*bound))
+               : std::unexpected(detail::LineEditSourceFailure{bound.error()});
+}
+} // namespace
+
+std::expected<void, ManagedError>
+ManagedScene::bindEditor(Node<LineEdit> node, ManagedState<std::string> model,
+                         std::function<std::expected<void, TreeError>(LineEditResult)> result,
+                         std::shared_ptr<Clipboard> clipboard, std::function<bool(std::string_view)> validate,
+                         std::optional<InputMask> maskPolicy) {
+  const auto lifetime = std::weak_ptr<const void>(lifetime_);
   ui::detail::SetupFailureScope mask({}, nullptr, nullptr);
   decltype(result) incomingResult;
   decltype(validate) incomingValidate;
@@ -1907,8 +1941,8 @@ ManagedScene::bind(Node<LineEdit> node, ManagedState<std::string> model,
   }
 
   try {
-    auto bound = bindLineEditWithEvents(
-      app_.tree(), app_.router(), node, *property,
+    auto bound = bindManagedEditor(
+      std::move(maskPolicy), app_.tree(), app_.router(), node, *property,
       [this, node, lifetime = std::weak_ptr(lifetime_), feedback,
        result = ui::detail::currentSceneCallback(facadeContext(), std::move(incomingResult))](LineEditResult receipt) {
         const auto report = [this, node, &lifetime, feedback, &receipt,
@@ -1934,6 +1968,7 @@ ManagedScene::bind(Node<LineEdit> node, ManagedState<std::string> model,
             failure.async = receipt.async;
             failure.background = receipt.background;
             failure.text = receipt.text;
+            failure.mask = receipt.mask;
 
             if (receipt.operation) {
               failure.operation = receipt.operation;
@@ -2015,8 +2050,14 @@ ManagedScene::bind(Node<LineEdit> node, ManagedState<std::string> model,
           }
         }});
 
+    if (lifetime.expired()) {
+      return std::unexpected(error(ManagedPhase::BIND, node, TreeError::CLOSED));
+    }
+
     if (!bound) {
-      return std::unexpected(error(ManagedPhase::BIND, node, bound.error()));
+      auto failure = error(ManagedPhase::BIND, node, bound.error().cause);
+      failure.mask = bound.error().mask;
+      return std::unexpected(failure);
     }
 
     bound->commandFeedback(std::move(feedback));
@@ -2742,7 +2783,14 @@ std::expected<void, TreeError> ManagedScene::prepare(Application &app, CellSize)
 
         if (status) {
           if (auto *edit = std::get_if<LineEditBinding>(&entry->binding)) {
-            status = edit->sync(*focused);
+            auto synced = detail::LineEditSourceAccess::sync(*edit, *focused);
+            if (!synced && synced.error().mask) {
+              auto failure = error(ManagedPhase::PREPARE, entry->node, synced.error().cause);
+              failure.mask = synced.error().mask;
+              remember(failure);
+              return std::unexpected(bridge(failure));
+            }
+            status = synced ? std::expected<void, TreeError>{} : std::unexpected(synced.error().cause);
           } else if (auto *password = std::get_if<PasswordBinding>(&entry->binding)) {
             auto synced = password->sync(*focused);
 

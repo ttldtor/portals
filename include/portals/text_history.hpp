@@ -32,6 +32,8 @@ struct TextHistoryOptions {
   bool groupDeletion{true};
   /** @brief Retain opaque content-state tokens for model anchors; default history has no per-entry token storage. */
   bool trackContentStates{false};
+  /** @param other Complete history policy. @return Equality of all bounds and grouping settings. */
+  bool operator==(const TextHistoryOptions &other) const = default;
 };
 
 /** @brief Semantic editing categories; only the first three can form groups. */

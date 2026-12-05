@@ -16,6 +16,7 @@
 #include <portals/managed_diagnostics.hpp>
 #include <portals/managed_model.hpp>
 #include <portals/managed_navigation.hpp>
+#include <portals/masked_input.hpp>
 #include <portals/password.hpp>
 #include <portals/primitives.hpp>
 #include <portals/radio_group.hpp>
@@ -1274,6 +1275,18 @@ public:
                                          std::shared_ptr<Clipboard> clipboard = {},
                                          std::function<bool(std::string_view)> validate = {});
 
+  /** @param node Typed masked editor without a prior event binding.
+   * @param model Existing committed string source; empty is an explicit unset baseline.
+   * @param mask Owning compiled required-slot policy.
+   * @param result Optional legacy operation observation. @param clipboard Optional shared service.
+   * @param validate Optional semantic rule evaluated after the mask shape gate.
+   * @return Existing binding admission or complete typed mask/source/technical error.
+   */
+  std::expected<void, ManagedError> bind(Node<MaskedInput> node, ManagedState<std::string> model, InputMask mask,
+                                         std::function<std::expected<void, TreeError>(LineEditResult)> result = {},
+                                         std::shared_ptr<Clipboard> clipboard = {},
+                                         std::function<bool(std::string_view)> validate = {});
+
   /** @param node Managed protected editor without an existing action binding.
    * @param model Protected state created by this scene; no plaintext snapshots are retained.
    * @param result Optional owning result handler after native editing semantics.
@@ -1302,13 +1315,18 @@ public:
    * @param origin Registration site retained for diagnostics.
    * @return Checked registration or affinity, identity, finite budget or allocation error.
    */
-  template <class Callback>
-    requires detail::ManagedAction<Callback, TextEditedEvent>
-  std::expected<void, ManagedError> onTextEdited(Node<LineEdit> node, Callback callback,
+  template <class Callback, class T>
+    requires(std::derived_from<T, LineEdit> && std::copy_constructible<std::decay_t<Callback>> &&
+             detail::ManagedAction<std::decay_t<Callback>, TextEditedEvent>)
+  std::expected<void, ManagedError> onTextEdited(Node<T> node, const Callback &callback,
                                                  std::source_location origin = std::source_location::current()) {
+    const auto lifetime = std::weak_ptr<const void>(lifetime_);
     try {
-      return registerEditing(node,
-                             EditorEventRecord{actionAdapter<TextEditedEvent>(std::move(callback), origin), origin});
+      auto action = actionAdapter<TextEditedEvent>(callback, origin);
+      if (lifetime.expired()) {
+        return std::unexpected(error(ManagedPhase::BIND, node, TreeError::CLOSED));
+      }
+      return registerEditing(node, EditorEventRecord{std::move(action), origin});
     } catch (const std::bad_alloc &) {
       return std::unexpected(error(ManagedPhase::BIND, node, TreeError::NO_MEMORY));
     } catch (...) {
@@ -1324,12 +1342,17 @@ public:
    * @return Checked registration or affinity, identity, finite budget or allocation error.
    */
   template <class Callback, class T>
-    requires(std::derived_from<T, LineEdit> && detail::ManagedAction<Callback, EditingFinishedEvent>)
-  std::expected<void, ManagedError> onEditingFinished(Node<T> node, Callback callback,
+    requires(std::derived_from<T, LineEdit> && std::copy_constructible<std::decay_t<Callback>> &&
+             detail::ManagedAction<std::decay_t<Callback>, EditingFinishedEvent>)
+  std::expected<void, ManagedError> onEditingFinished(Node<T> node, const Callback &callback,
                                                       std::source_location origin = std::source_location::current()) {
+    const auto lifetime = std::weak_ptr<const void>(lifetime_);
     try {
-      return registerEditing(
-        node, EditorEventRecord{actionAdapter<EditingFinishedEvent>(std::move(callback), origin), origin});
+      auto action = actionAdapter<EditingFinishedEvent>(callback, origin);
+      if (lifetime.expired()) {
+        return std::unexpected(error(ManagedPhase::BIND, node, TreeError::CLOSED));
+      }
+      return registerEditing(node, EditorEventRecord{std::move(action), origin});
     } catch (const std::bad_alloc &) {
       return std::unexpected(error(ManagedPhase::BIND, node, TreeError::NO_MEMORY));
     } catch (...) {
@@ -2438,6 +2461,10 @@ private:
                       const std::weak_ptr<const void> &lifetime, const PropertyUpdate<T> &receipt, std::size_t count);
 
   std::expected<void, ManagedError> registerEditing(Node<LineEdit> node, EditorEventRecord record);
+  std::expected<void, ManagedError> bindEditor(Node<LineEdit>, ManagedState<std::string>,
+                                               std::function<std::expected<void, TreeError>(LineEditResult)>,
+                                               std::shared_ptr<Clipboard>, std::function<bool(std::string_view)>,
+                                               std::optional<InputMask>);
   void retireEditing(Entry &entry) noexcept;
   template <class Event>
   void dispatchEditing(Node<LineEdit> node, const std::shared_ptr<EditorEventChain> &chain,

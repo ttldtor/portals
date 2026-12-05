@@ -23,6 +23,7 @@ static_assert(std::is_aggregate_v<ManagedError>);
 static_assert(std::is_aggregate_v<ui::SceneResourceOptions>);
 static_assert(std::is_nothrow_copy_constructible_v<ManagedError>);
 static_assert(std::is_nothrow_copy_assignable_v<ManagedError>);
+static_assert(std::is_nothrow_copy_constructible_v<MaskFailure>);
 static_assert(requires(ui::Description<Label> &recipe) {
   ui::detail::Access::preparedControl(recipe);
   ui::detail::Access::preparedControl(recipe, {});
@@ -7376,4 +7377,23 @@ TEST_CASE("syntax resources reject unknown policy zero budget and unrelated cont
     REQUIRE(error.sceneResource);
     CHECK(error.sceneResource->code == Code::UNKNOWN_PROPERTY);
   }
+}
+
+TEST_CASE("checked mask compilation retains its typed allocation failure") {
+  std::optional<std::expected<InputMask, MaskFailure>> result;
+  bool escaped{};
+
+  allocationsBeforeFailure = 0;
+  try {
+    result.emplace(InputMask::compile("AA-9999"));
+  } catch (...) {
+    escaped = true;
+  }
+  allocationsBeforeFailure = -1;
+
+  REQUIRE_FALSE(escaped);
+  REQUIRE(result);
+  REQUIRE_FALSE(*result);
+  CHECK(result->error().code == MaskError::NO_MEMORY);
+  CHECK_FALSE(result->error().text);
 }

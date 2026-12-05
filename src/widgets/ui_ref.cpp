@@ -1,5 +1,6 @@
 // Copyright (c) 2026 ttldtor.
 // SPDX-License-Identifier: BSL-1.0
+#include "line_edit_source.hpp"
 #include "managed_error_helpers.hpp"
 #include <portals/detail/line_edit_text.hpp>
 #include <portals/detail/setup_failure.hpp>
@@ -433,7 +434,12 @@ struct RefAccess {
         return std::unexpected(failure(target.node, TreeError::INVALID_ARGUMENT));
       }
 
-      updated = binding->setDraft(std::move(text), revision, change);
+      auto edited = portals::detail::LineEditSourceAccess::setDraft(*binding, std::move(text), revision, change);
+      if (!edited) {
+        auto result = failure(target.node, edited.error().cause);
+        result.mask = edited.error().mask;
+        return std::unexpected(result);
+      }
     } else {
       updated = setControlText(scene.app_.tree(), target.caption, std::move(text));
     }
@@ -448,10 +454,12 @@ struct RefAccess {
       return std::unexpected(failure(target.node, TreeError::INVALID_ARGUMENT));
     }
 
-    auto model = entry->editorBinding()->modelSnapshot();
+    auto model = portals::detail::LineEditSourceAccess::snapshot(*entry->editorBinding());
 
     if (!model) {
-      return std::unexpected(failure(target.node, model.error()));
+      auto result = failure(target.node, model.error().cause);
+      result.mask = model.error().mask;
+      return std::unexpected(result);
     }
 
     WidthPolicy policy;
@@ -487,9 +495,12 @@ struct RefAccess {
       if (!entry || !entry->editorBinding()) {
         return std::unexpected(failure(target.node, TreeError::INVALID_ARGUMENT));
       }
-      auto value = entry->editorBinding()->modelSnapshot();
+      auto value = portals::detail::LineEditSourceAccess::snapshot(*entry->editorBinding());
+
       if (!value) {
-        return std::unexpected(failure(target.node, value.error()));
+        auto result = failure(target.node, value.error().cause);
+        result.mask = value.error().mask;
+        return std::unexpected(result);
       }
       model = *value;
     } else if (target.draft != Node<LineEdit>{}) {

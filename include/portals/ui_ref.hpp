@@ -1987,17 +1987,17 @@ public:
    * Resolver capture/storage allocation may throw before a mutation starts.
    */
   TextProperty text(TextResolver resolver = {}, std::source_location origin = std::source_location::current()) const
-    requires((std::derived_from<T, Control> && !std::derived_from<T, Slider>) || std::same_as<T, LineEdit> ||
+    requires((std::derived_from<T, Control> && !std::derived_from<T, Slider>) || std::derived_from<T, LineEdit> ||
              std::same_as<T, SpinBox>)
   {
     auto target = this->slot_ ? std::shared_ptr<detail::RefTarget>(this->slot_, &this->slot_->target) : nullptr;
-    constexpr std::string_view TYPE = std::same_as<T, LineEdit>     ? "LineEdit"
-                                      : std::same_as<T, Label>      ? "Label"
-                                      : std::same_as<T, Button>     ? "Button"
-                                      : std::same_as<T, Switch>     ? "Switch"
-                                      : std::same_as<T, CheckBox>   ? "CheckBox"
-                                      : std::same_as<T, ThreeState> ? "ThreeState"
-                                                                    : "Control";
+    constexpr std::string_view TYPE = std::derived_from<T, LineEdit> ? "LineEdit"
+                                      : std::same_as<T, Label>       ? "Label"
+                                      : std::same_as<T, Button>      ? "Button"
+                                      : std::same_as<T, Switch>      ? "Switch"
+                                      : std::same_as<T, CheckBox>    ? "CheckBox"
+                                      : std::same_as<T, ThreeState>  ? "ThreeState"
+                                                                     : "Control";
 
     return TextProperty(std::move(target), std::move(resolver), TYPE, origin);
   }
@@ -2270,7 +2270,7 @@ public:
    */
   TextProperty text(ProgrammaticChange change, TextResolver resolver = {},
                     std::source_location origin = std::source_location::current()) const
-    requires std::same_as<T, LineEdit>
+    requires std::derived_from<T, LineEdit>
   {
     return TextProperty(target(), std::move(resolver), "LineEdit", origin, change);
   }
@@ -2346,7 +2346,7 @@ public:
    * @return Owning checked Undo result, with exact reporting provenance for managed button adapters.
    */
   EditorCommandResult undo(std::source_location origin = std::source_location::current()) const
-    requires std::same_as<T, LineEdit>
+    requires std::derived_from<T, LineEdit>
   {
     return detail::editorCommand(target(), false, false, origin);
   }
@@ -2355,7 +2355,7 @@ public:
    * @return Owning checked Redo result; empty history is a no-op without callbacks or redraw.
    */
   EditorCommandResult redo(std::source_location origin = std::source_location::current()) const
-    requires std::same_as<T, LineEdit>
+    requires std::derived_from<T, LineEdit>
   {
     return detail::editorCommand(target(), true, false, origin);
   }
@@ -2367,7 +2367,7 @@ public:
    * EditorCommandResult from managed callbacks to preserve report-once behavior.
    */
   EditorCommandResult clear(std::source_location origin = std::source_location::current()) const
-    requires std::same_as<T, LineEdit>
+    requires std::derived_from<T, LineEdit>
   {
     return detail::editorCommand(target(), false, false, origin, true);
   }
@@ -2376,7 +2376,7 @@ public:
    * @return Owning checked grouping boundary; does not change text or presentation.
    */
   EditorCommandResult stopGrouping(std::source_location origin = std::source_location::current()) const
-    requires std::same_as<T, LineEdit>
+    requires std::derived_from<T, LineEdit>
   {
     return detail::editorCommand(target(), false, true, origin);
   }
@@ -2408,28 +2408,28 @@ public:
 
   /** @return Read-only visible draft source, including uncommitted or semantically rejected text. */
   TextSource draftText() const
-    requires std::same_as<T, LineEdit>
+    requires std::derived_from<T, LineEdit>
   {
     return TextSource(target(), TextSource::Kind::DRAFT);
   }
 
   /** @return Read-only latest accepted model source, independent of the editor's visible draft. */
   TextSource committedText() const
-    requires std::same_as<T, LineEdit>
+    requires std::derived_from<T, LineEdit>
   {
     return TextSource(target(), TextSource::Kind::COMMITTED);
   }
 
   /** @return Effective checked availability without adoption, invalidation or error reporting. */
   std::expected<HistoryAvailability, TreeError> historyAvailability() const
-    requires std::same_as<T, LineEdit>
+    requires std::derived_from<T, LineEdit>
   {
     return detail::editorAvailability(target());
   }
 
   /** @return Effective Undo availability; false on checked errors without reporting. */
   bool canUndo() const
-    requires std::same_as<T, LineEdit>
+    requires std::derived_from<T, LineEdit>
   {
     const auto value = historyAvailability();
 
@@ -2438,7 +2438,7 @@ public:
 
   /** @return Effective Redo availability; false on checked errors without reporting. */
   bool canRedo() const
-    requires std::same_as<T, LineEdit>
+    requires std::derived_from<T, LineEdit>
   {
     const auto value = historyAvailability();
 

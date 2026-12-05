@@ -11,6 +11,7 @@
 #include <portals/ui_form_field.hpp>
 #include <portals/ui_layout.hpp>
 #include <portals/ui_log_view.hpp>
+#include <portals/ui_masked_input.hpp>
 #include <portals/ui_menu.hpp>
 #include <portals/ui_model.hpp>
 #include <portals/ui_modifiers.hpp>

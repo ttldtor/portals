@@ -7,6 +7,7 @@
 #include <portals/ui_find_bar.hpp>
 #include <portals/ui_form_field.hpp>
 #include <portals/ui_layout.hpp>
+#include <portals/ui_masked_input.hpp>
 #include <portals/ui_menu.hpp>
 #include <portals/ui_modifiers.hpp>
 #include <portals/ui_password_controls.hpp>
@@ -247,6 +248,8 @@ private:
       entry.virtualView = "Slider"; // Reuse the cold native-schema identity slot, without new registry payload.
     } else if constexpr (std::same_as<T, SpinBox>) {
       entry.virtualView = "SpinBox";
+    } else if constexpr (std::same_as<T, MaskedInput>) {
+      entry.virtualView = "MaskedInput";
     }
 
     if constexpr (detail::IsVirtualList<T>::value || detail::IsVirtualTable<T>::value || detail::IsChart<T>::value) {
@@ -288,11 +291,28 @@ private:
       const auto enabled = arguments.enabled;
       const auto classes = arguments.classes;
       const auto materialized = detail::controlSettingsPresenceSet(arguments.settings);
-      std::optional<ControlSettings> numericSettings;
+      std::optional<ControlSettings> bindingSettings;
+
+      if constexpr (std::same_as<T, MaskedInput>) {
+        bindingSettings.emplace();
+        auto &patch = *bindingSettings;
+        const auto &source = arguments.settings;
+        patch.mask = source.mask;
+        patch.text = source.text;
+        patch.editMode = source.editMode;
+        patch.readOnly = source.readOnly;
+        patch.programmaticChange = source.programmaticChange;
+        patch.displayMode = source.displayMode;
+        patch.placeholder = source.placeholder;
+        patch.history = source.history;
+        patch.limits = source.limits;
+        patch.origin = source.origin;
+        patch.origins = source.origins;
+      }
 
       if constexpr (std::derived_from<T, Slider> || std::same_as<T, SpinBox>) {
-        numericSettings.emplace();
-        auto &patch = *numericSettings;
+        bindingSettings.emplace();
+        auto &patch = *bindingSettings;
         const auto &source = arguments.settings;
 
         patch.value = source.value;
@@ -386,8 +406,8 @@ private:
         return std::unexpected(recipe.error());
       }
 
-      if constexpr (std::derived_from<T, Slider> || std::same_as<T, SpinBox>) {
-        detail::Access::numericSettings(*recipe, std::move(*numericSettings));
+      if constexpr (std::derived_from<T, Slider> || std::same_as<T, SpinBox> || std::same_as<T, MaskedInput>) {
+        detail::Access::boundControlSettings(*recipe, std::move(*bindingSettings));
       }
 
       if constexpr (std::same_as<T, Switch>) {

@@ -96,4 +96,18 @@ Description<FormField> formField(std::string_view caption, Description<T> editor
   return detail::customFormField(std::string(caption), detail::Access::erase(std::move(editor)), std::move(options));
 }
 
+/** @tparam Config Exactly FormFieldConfig; bare braces retain the existing FormFieldOptions overload.
+ * @tparam T LineEdit view type, including MaskedInput, checked before configuration deduction.
+ * @param caption Owning field caption. @param editor The real single editor recipe, consumed once.
+ * @param config Owning synchronous/async field rules and composition appearances.
+ * Its editor member must be default: configure editor options/services on the supplied recipe instead.
+ * @return Existing field validation/publication pipeline, or checked INVALID_ARGUMENT for competing editor config.
+ */
+template <class Config, class T>
+  requires(std::derived_from<T, LineEdit> && std::same_as<std::remove_cvref_t<Config>, FormFieldConfig>)
+Description<FormField> formField(std::string_view caption, Description<T> editor, Config &&config) {
+  return detail::Access::suppliedTextFormField(std::string(caption), detail::Access::erase(std::move(editor)),
+                                               std::forward<Config>(config));
+}
+
 } // namespace portals::ui

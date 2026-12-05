@@ -40,6 +40,34 @@ constexpr const char *fileLogOperationName(FileLogOperation value) noexcept {
   return index < NAMES.size() ? NAMES[index] : "UNKNOWN";
 }
 
+constexpr const char *maskErrorName(MaskError error) noexcept {
+  switch (error) {
+  case MaskError::INVALID_LIMITS:
+    return "INVALID_LIMITS";
+  case MaskError::PATTERN_LIMIT:
+    return "PATTERN_LIMIT";
+  case MaskError::TOKEN_LIMIT:
+    return "TOKEN_LIMIT";
+  case MaskError::NO_SLOTS:
+    return "NO_SLOTS";
+  case MaskError::DANGLING_ESCAPE:
+    return "DANGLING_ESCAPE";
+  case MaskError::UNSUPPORTED_TOKEN:
+    return "UNSUPPORTED_TOKEN";
+  case MaskError::INVALID_LITERAL:
+    return "INVALID_LITERAL";
+  case MaskError::TEXT:
+    return "TEXT";
+  case MaskError::NO_MEMORY:
+    return "NO_MEMORY";
+  case MaskError::INITIAL_CONFLICT:
+    return "INITIAL_CONFLICT";
+  case MaskError::SOURCE_NOT_ACCEPTABLE:
+    return "SOURCE_NOT_ACCEPTABLE";
+  }
+  return "UNKNOWN";
+}
+
 constexpr const char *numericErrorName(NumericError error) noexcept {
   switch (error) {
   case NumericError::NOT_FINITE:
@@ -719,6 +747,14 @@ void reportFailure(const ManagedError &failure, std::source_location origin, std
   }
   if (failure.numeric) {
     std::fprintf(stderr, " numeric=NumericError(%s)", numericErrorName(*failure.numeric));
+  }
+  if (failure.mask) {
+    std::fprintf(stderr, " mask=(cause=%s, patternOffset=%zu, valueOffset=%zu)", maskErrorName(failure.mask->code),
+                 failure.mask->patternOffset, failure.mask->valueOffset);
+    if (failure.mask->text) {
+      std::fprintf(stderr, " maskText=(kind=%s, offset=%zu)", categoryName(failure.mask->text->kind),
+                   failure.mask->text->byte_offset);
+    }
   }
 
   if (failure.source) {

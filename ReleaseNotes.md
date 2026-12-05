@@ -7,6 +7,14 @@ planned work is not included. An **Unreleased** heading has no publication date.
 
 ### Added
 
+- `MaskedInput` adds required digit, Unicode-letter and visible-grapheme slots,
+  escaped literals and checked owning mask errors. Automatic separators use
+  the existing LineEdit draft and history; incomplete input remains editable.
+  Supplied editor recipes can share FormField validation. The complete shipment
+  example includes shared accepted text and live dark/light theme selection.
+  Editor result/settings and managed-error layouts changed; rebuild the SDK
+  and its consumers together.
+
 - Add `ThemeSelectorRef::requestOpen()` for callback-driven opening after layout changes, with cancellable admission and exact deferred diagnostics. The synchronous `open()` contract is preserved.
 
 - `EditableDocument` adds local UTF-8 edits over read-only byte providers, including
