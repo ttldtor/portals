@@ -50,6 +50,7 @@ target_include_directories(portals_utf8proc PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}
 
 add_library(portals_core STATIC src/version.cpp src/geometry.cpp src/text.cpp src/input.cpp src/cell_buffer.cpp src/render.cpp src/render/diff.cpp src/terminal/writer.cpp src/runtime/scheduler.cpp src/runtime/application.cpp src/runtime/native_application.cpp src/runtime/diagnostics.cpp src/widgets/widget.cpp src/layout/linear.cpp src/layout/grid.cpp src/layout/overlay.cpp src/widgets/focus.cpp src/widgets/event_routing.cpp src/models/model.cpp src/widgets/radio_group.cpp src/widgets/basic_controls.cpp src/widgets/numeric.cpp src/widgets/slider.cpp src/widgets/spin_box.cpp src/widgets/line_edit.cpp src/widgets/ui_ref.cpp src/widgets/managed.cpp src/views/virtual_list.cpp src/views/virtual_table.cpp src/views/scroll.cpp src/styles/style.cpp src/styles/pss.cpp src/charts/canvas.cpp src/charts/chart.cpp src/charts/chart_fine.cpp)
 target_sources(portals_core PRIVATE src/terminal/legacy.cpp)
+target_sources(portals_core PRIVATE src/widgets/input_mask.cpp src/widgets/masked_input.cpp)
 
 target_sources(portals_core PRIVATE
   src/widgets/managed_numeric.cpp
@@ -322,6 +323,7 @@ if(PORTALS_BUILD_EXAMPLES)
   add_subdirectory(examples/document_view)
   add_subdirectory(examples/document_hex)
   add_subdirectory(examples/form_field)
+  add_subdirectory(examples/masked_input)
   add_subdirectory(examples/find_bar)
   add_subdirectory(examples/suggestions)
   add_subdirectory(examples/choices)
@@ -345,6 +347,9 @@ if(PORTALS_BUILD_EXAMPLES)
 endif()
 
 if(PORTALS_BUILD_EXAMPLES OR PORTALS_BUILD_TESTS)
+  add_executable(portals_docs_masked_input docs/examples/guide_masked_input.cpp)
+  target_link_libraries(portals_docs_masked_input PRIVATE portals::core)
+  portals_enable_warnings(portals_docs_masked_input)
   add_subdirectory(examples/numeric_form)
   add_executable(portals_docs_spin_box docs/examples/guide_spin_box.cpp)
   target_link_libraries(portals_docs_spin_box PRIVATE portals::core)
@@ -1159,6 +1164,9 @@ if(PORTALS_BUILD_TESTS)
   add_test(NAME portals.ui-named COMMAND portals_ui_named)
 
   add_executable(portals_ref_headers
+    tests/package_consumer/input_mask_header.cpp
+    tests/package_consumer/masked_input_header.cpp
+    tests/package_consumer/ui_masked_input_header.cpp
     tests/package_consumer/spin_box_header.cpp
     tests/package_consumer/ui_spin_box_header.cpp
     tests/package_consumer/numeric_header.cpp
@@ -1576,6 +1584,18 @@ if(PORTALS_BUILD_TESTS)
   portals_enable_warnings(portals_basic_controls)
   add_test(NAME portals.basic-controls COMMAND portals_basic_controls)
   set_tests_properties(portals.basic-controls PROPERTIES TIMEOUT 15)
+
+  add_executable(portals_masked_input tests/masked_input.cpp)
+  target_link_libraries(portals_masked_input PRIVATE portals::core)
+  portals_enable_warnings(portals_masked_input)
+  add_test(NAME portals.masked-input COMMAND portals_masked_input)
+  set_tests_properties(portals.masked-input PROPERTIES TIMEOUT 20)
+
+  add_executable(portals_input_mask_oom tests/input_mask_oom.cpp)
+  target_link_libraries(portals_input_mask_oom PRIVATE portals::core)
+  portals_enable_warnings(portals_input_mask_oom)
+  add_test(NAME portals.input-mask-oom COMMAND portals_input_mask_oom)
+  set_tests_properties(portals.input-mask-oom PROPERTIES TIMEOUT 30)
 
   add_executable(portals_spin_box tests/spin_box.cpp)
   target_link_libraries(portals_spin_box PRIVATE portals::core)
@@ -2211,6 +2231,7 @@ if(PORTALS_BUILD_DOCS)
   list(APPEND portals_documentation_inputs docs/choices.md docs/ru/choices.md)
   list(APPEND portals_documentation_inputs docs/menus.md docs/ru/menus.md)
   list(APPEND portals_documentation_inputs docs/sliders.md docs/ru/sliders.md docs/spin-boxes.md docs/ru/spin-boxes.md)
+  list(APPEND portals_documentation_inputs docs/masked-input.md docs/ru/masked-input.md)
   list(APPEND portals_documentation_inputs vendor/zlib/README.md)
   list(APPEND portals_documentation_inputs docs/api-groups.dox)
   set(portals_language_config "${CMAKE_CURRENT_BINARY_DIR}/docs/languages")

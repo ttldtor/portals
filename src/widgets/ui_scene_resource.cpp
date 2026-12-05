@@ -169,6 +169,9 @@ SceneResourceRegistry::SceneResourceRegistry() {
   (void)add<SpinBox>("SpinBox", [](SceneResourceArguments) {
     return spinBox();
   });
+  (void)add<MaskedInput>("MaskedInput", [](SceneResourceArguments) {
+    return detail::maskedInputRecipe({});
+  });
   for (auto &entry : entries_) {
     entry.factoryKind = detail::ControlFactoryKind::EXISTING_BUILTIN;
   }

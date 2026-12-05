@@ -25,6 +25,7 @@ constexpr std::size_t SLIDER_PAGE_STEPS_PROPERTY = 262;
 constexpr std::size_t RADIO_SELECTION_MODE_PROPERTY = 263;
 constexpr std::size_t FIRST_DOCUMENT_PROPERTY = 264;
 constexpr std::size_t FIRST_SLIDER_APPEARANCE_PROPERTY = 281;
+constexpr std::size_t MASK_PROPERTY = 285;
 constexpr std::size_t MINIMUM_THUMB_PROPERTY = 47;
 constexpr std::size_t ROW_HEIGHT_PROPERTY = 69;
 constexpr std::size_t STATUS_ROWS_PROPERTY = 81;
@@ -365,7 +366,8 @@ constexpr std::array<ControlPropertyDescriptor, detail::CONTROL_PROPERTY_COUNT> 
    {"skin", Kind::LITERAL_STRING, 1, {}},
    {"glyphs.track", Kind::LITERAL_STRING, 2, {}},
    {"glyphs.fill", Kind::LITERAL_STRING, 2, {}},
-   {"glyphs.thumb", Kind::LITERAL_STRING, 2, {}}}};
+   {"glyphs.thumb", Kind::LITERAL_STRING, 2, {}},
+   {"mask", Kind::LITERAL_STRING, 1, {}}}};
 static_assert(std::ranges::all_of(PROPERTIES, [](const auto &property) {
   return !property.path.empty();
 }));
@@ -430,6 +432,7 @@ constexpr Mask LAYOUT_MASK = SIZE_MASK | propertyMask(4, 22, 23, 24, 25, 30, 31,
 constexpr Mask EDIT_MASK = SIZE_MASK | TEXT_MASK | propertyMask(7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 33, 34, 35, 36);
 constexpr Mask SPIN_BOX_MASK =
   EDIT_MASK | propertyMask(40, 41, 42, SLIDER_STEP_PROPERTY, SLIDER_PAGE_STEPS_PROPERTY, 281);
+constexpr Mask MASKED_INPUT_MASK = EDIT_MASK | propertyMask(MASK_PROPERTY);
 constexpr Mask CHOICE_MASK = EDIT_MASK | propertyMask(230);
 constexpr Mask FORM_FIELD_MASK = EDIT_MASK | LAYOUT_MASK | propertyMask(200, 216, 217, 218);
 constexpr Mask FIND_BAR_MASK = EDIT_MASK | LAYOUT_MASK | propertyMask(219, 220, 221, 222, 223, 224);
@@ -582,6 +585,12 @@ constexpr auto SPIN_BOX_SCHEMA = [] {
   }
   return schema;
 }();
+constexpr auto MASKED_INPUT_SCHEMA = [] {
+  std::array<ControlPropertyDescriptor, EDIT_SCHEMA.size() + 1> schema{};
+  std::ranges::copy(EDIT_SCHEMA, schema.begin());
+  schema.back() = PROPERTIES[MASK_PROPERTY];
+  return schema;
+}();
 constexpr auto CHOICE_SCHEMA = [] {
   std::array<ControlPropertyDescriptor, EDIT_SCHEMA.size() + 1> schema{};
   std::ranges::copy(EDIT_SCHEMA, schema.begin());
@@ -666,6 +675,7 @@ static_assert(schemaMatchesMask(THEME_SELECTOR_SCHEMA, THEME_SELECTOR_MASK));
 static_assert(schemaMatchesMask(THEME_CATALOG_SCHEMA, THEME_CATALOG_MASK));
 static_assert(schemaMatchesMask(EDIT_SCHEMA, EDIT_MASK));
 static_assert(schemaMatchesMask(SPIN_BOX_SCHEMA, SPIN_BOX_MASK));
+static_assert(schemaMatchesMask(MASKED_INPUT_SCHEMA, MASKED_INPUT_MASK));
 static_assert(schemaMatchesMask(CHOICE_SCHEMA, CHOICE_MASK));
 static_assert(schemaMatchesMask(FORM_FIELD_SCHEMA, FORM_FIELD_MASK));
 static_assert(schemaMatchesMask(FIND_BAR_SCHEMA, FIND_BAR_MASK));
@@ -676,7 +686,7 @@ bool builtin(std::string_view name) noexcept {
   return name == "Spacer" || name == "Spacing" || name == "VBox" || name == "HBox" || name == "Label" ||
          name == "Switch" || name == "Button" || name == "CheckBox" || name == "LineEdit" || name == "ThreeState" ||
          name == "Password" || name == "FormField" || name == "FindBar" || name == "ComboBox" || name == "DropDown" ||
-         name == "StatusBar" || name == "RadioGroup" || name == "Slider" || name == "SpinBox";
+         name == "StatusBar" || name == "RadioGroup" || name == "Slider" || name == "SpinBox" || name == "MaskedInput";
 }
 
 Mask builtinMask(std::string_view name) noexcept {
@@ -696,6 +706,9 @@ Mask builtinMask(std::string_view name) noexcept {
   }
   if (name == "SpinBox") {
     return SPIN_BOX_MASK;
+  }
+  if (name == "MaskedInput") {
+    return MASKED_INPUT_MASK;
   }
   if (name == "Slider") {
     return SLIDER_MASK;
@@ -1128,9 +1141,11 @@ ControlContextError exceptionError() noexcept {
   X(sliderFill, 283)                                                                                                   \
   X(sliderThumb, 284)
 
+#define PORTALS_MASK_LEAVES(X) X(mask, 285)
+
 #define LEAF_INDEX(field, index) index,
-constexpr auto LEAF_INDICES = std::to_array<std::size_t>(
-  {PORTALS_CONTROL_LEAVES(LEAF_INDEX) PORTALS_DOCUMENT_LEAVES(LEAF_INDEX) PORTALS_SLIDER_LEAVES(LEAF_INDEX)});
+constexpr auto LEAF_INDICES = std::to_array<std::size_t>({PORTALS_CONTROL_LEAVES(LEAF_INDEX) PORTALS_DOCUMENT_LEAVES(
+  LEAF_INDEX) PORTALS_SLIDER_LEAVES(LEAF_INDEX) PORTALS_MASK_LEAVES(LEAF_INDEX)});
 #undef LEAF_INDEX
 static_assert(LEAF_INDICES.size() == detail::CONTROL_PROPERTY_COUNT);
 static_assert([] {
@@ -1147,7 +1162,7 @@ template <class Visitor> void visitLeaves(const ControlSettings &settings, Visit
 #define VISIT(field, index) visitor(index, settings.field);
   PORTALS_CONTROL_LEAVES(VISIT)
   PORTALS_DOCUMENT_LEAVES(VISIT)
-  PORTALS_SLIDER_LEAVES(VISIT)
+  PORTALS_SLIDER_LEAVES(VISIT) PORTALS_MASK_LEAVES(VISIT)
 #undef VISIT
 }
 
@@ -1241,6 +1256,7 @@ void merge(ControlSettings &target, const ControlSettings &patch) {
 #define ASSIGN(field, index) assign(target.field, patch.field, index);
   PORTALS_CONTROL_LEAVES(ASSIGN)
   PORTALS_SLIDER_LEAVES(ASSIGN)
+  PORTALS_MASK_LEAVES(ASSIGN)
 #undef ASSIGN
   if (patch.document) {
     auto document = std::make_shared<ControlDocumentSettings>(target.documentSettings());
@@ -1287,7 +1303,7 @@ template <class T> bool validValue(const T &value, std::size_t index) noexcept {
     }
     return index == 155 ? value >= 2 : !POSITIVE_UNSIGNED_MASK.test(index) || value > 0;
   } else if constexpr (std::same_as<T, std::string>) {
-    return detail::validControlLiteral(value) && (index != 68 || !value.empty()) &&
+    return (index == MASK_PROPERTY || detail::validControlLiteral(value)) && (index != 68 || !value.empty()) &&
            (index < 282 || index > 284 || (!value.empty() && value.size() <= FRAME_CUSTOM_GLYPH_MAX_BYTES)) &&
            (index < FRAME_FIRST_CUSTOM_GLYPH_PROPERTY || index > 179 ||
             (value.size() <= FRAME_CUSTOM_GLYPH_MAX_BYTES && !value.empty())) &&
@@ -1476,6 +1492,10 @@ std::expected<void, ControlContextError> validateSettings(const ControlSettings 
     }
   }
 
+  if (mask == MASKED_INPUT_MASK && settings.displayMode && settings.displayMode != LineEditDisplayMode::NORMAL) {
+    return std::unexpected(error(Code::INVALID_VALUE, type, "displayMode", sourceFor(settings, "displayMode")));
+  }
+
   if (mask == SPINNER_MASK && settings.spinnerAlignment == LayoutAlign::STRETCH) {
     return std::unexpected(error(Code::INVALID_VALUE, type, "alignment", sourceFor(settings, "alignment")));
   }
@@ -1532,6 +1552,7 @@ void mergeRecipeControlSettings(ControlSettings &target, const ControlSettings &
   PORTALS_CONTROL_DIALOG_ACTION_LEAVES(ASSIGN_RECIPE)
   PORTALS_CONTROL_COMPOSITE_LEAVES(ASSIGN_RECIPE)
   PORTALS_SLIDER_LEAVES(ASSIGN_RECIPE)
+  PORTALS_MASK_LEAVES(ASSIGN_RECIPE)
 #undef ASSIGN_RECIPE
 
   if (patch.document) {
@@ -1573,6 +1594,7 @@ void mergeRecipeControlSettings(ControlSettings &target, const ControlSettings &
 #undef PORTALS_CONTROL_SPINNER_LEAVES
 #undef PORTALS_CONTROL_SCROLLBAR_LEAVES
 #undef PORTALS_SLIDER_LEAVES
+#undef PORTALS_MASK_LEAVES
 
 void applyFluentControlOrigins(ControlSettings &patch, const ControlSettings &previous) {
   if (previous.origin || !previous.origins.empty()) {
@@ -2290,9 +2312,10 @@ resolveData(const Data &data, std::string_view name, const ControlSettings &inst
     result.lineage.emplace_back(styleNames[index]);
   }
 
-  const auto intrinsic = chain->base == "VBox"   ? std::string_view("Column")
-                         : chain->base == "HBox" ? std::string_view("Row")
-                                                 : std::string_view{};
+  const auto intrinsic = chain->base == "VBox"          ? std::string_view("Column")
+                         : chain->base == "HBox"        ? std::string_view("Row")
+                         : chain->base == "MaskedInput" ? std::string_view("LineEdit")
+                                                        : std::string_view{};
 
   if (!intrinsic.empty() && intrinsic != result.type &&
       std::ranges::find(result.lineage, intrinsic) == result.lineage.end()) {
@@ -2439,6 +2462,9 @@ std::span<const ControlPropertyDescriptor> controlPropertySchema(std::string_vie
   }
   if (type == "SpinBox") {
     return SPIN_BOX_SCHEMA;
+  }
+  if (type == "MaskedInput") {
+    return MASKED_INPUT_SCHEMA;
   }
   if (type == "Slider") {
     return SLIDER_SCHEMA;

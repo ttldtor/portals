@@ -2,11 +2,14 @@
 // SPDX-License-Identifier: BSL-1.0
 #pragma once
 #include <portals/line_edit.hpp>
+#include <portals/masked_input.hpp>
 
 namespace portals::detail {
 struct LineEditValidationGate;
 
-// Private seam for the numeric editor. No second text Property or editor policy is retained.
+using LineEditSourceFailure = MaskedInputFailure;
+
+// Private numeric/masked source seam. No second text Property or retained draft is introduced.
 struct LineEditSource {
   virtual ~LineEditSource() = default;
 
@@ -33,6 +36,23 @@ struct LineEditSource {
   virtual std::expected<PropertyUpdate<std::string>, TreeError> set(const std::string &) = 0;
   virtual std::expected<Subscription, TreeError> observe(Node<LineEdit>, std::function<void()>) = 0;
 
+  virtual const InputMask *inputMask() const noexcept {
+    return nullptr;
+  }
+
+  virtual std::expected<std::shared_ptr<const PropertyChange<std::string>>, LineEditSourceFailure> checkedSnapshot() {
+    auto value = snapshot();
+    return value ? std::expected<std::shared_ptr<const PropertyChange<std::string>>, LineEditSourceFailure>(*value)
+                 : std::unexpected(LineEditSourceFailure{value.error()});
+  }
+
+  virtual std::expected<std::shared_ptr<const PropertyChange<std::string>>, LineEditSourceFailure>
+  checkedCancelSnapshot() {
+    auto value = cancelSnapshot();
+    return value ? std::expected<std::shared_ptr<const PropertyChange<std::string>>, LineEditSourceFailure>(*value)
+                 : std::unexpected(LineEditSourceFailure{value.error()});
+  }
+
   virtual bool hasSteps() const noexcept {
     return false;
   }
@@ -43,7 +63,7 @@ struct LineEditSource {
 };
 
 struct LineEditSourceAccess {
-  static std::expected<LineEditBinding, TreeError>
+  static std::expected<LineEditBinding, LineEditSourceFailure>
   bind(WidgetTree &, EventRouter &, Node<LineEdit>, std::shared_ptr<LineEditSource>,
        std::function<void(LineEditResult)>, std::function<bool(std::string_view)>, LineEditEvents = {},
        std::shared_ptr<Property<std::string>> legacy = {}, std::shared_ptr<Clipboard> clipboard = {});
@@ -57,5 +77,16 @@ struct LineEditSourceAccess {
 
   static std::expected<LineEditResult, TreeError> set(LineEditBinding &, GraphemeText);
   static std::expected<void, TreeError> step(LineEditBinding &, int, bool = false);
+  static std::expected<void, LineEditSourceFailure> sync(LineEditBinding &, Node<Widget>);
+  static std::expected<std::shared_ptr<const PropertyChange<std::string>>, LineEditSourceFailure>
+  snapshot(const LineEditBinding &);
+  static std::expected<void, LineEditSourceFailure> setDraft(LineEditBinding &, GraphemeText, std::uint64_t,
+                                                             std::optional<ProgrammaticChange>);
 };
+
+// Shared checked source attachment for managed and typed-native MaskedInput. No public editor state is copied.
+std::expected<LineEditBinding, LineEditSourceFailure>
+bindMaskedLineEdit(WidgetTree &, EventRouter &, Node<LineEdit>, std::shared_ptr<Property<std::string>>, InputMask,
+                   std::function<void(LineEditResult)>, std::shared_ptr<Clipboard>,
+                   std::function<bool(std::string_view)>, LineEditEvents);
 } // namespace portals::detail

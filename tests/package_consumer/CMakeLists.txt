@@ -270,6 +270,7 @@ endif()
 add_test(NAME consumer.ui-delivery COMMAND portals_ui_delivery_consumer)
 set_tests_properties(consumer.ui-delivery PROPERTIES TIMEOUT 15)
 add_executable(portals_ref_headers_consumer
+  input_mask_header.cpp masked_input_header.cpp ui_masked_input_header.cpp
   numeric_header.cpp slider_header.cpp ui_slider_header.cpp spin_box_header.cpp ui_spin_box_header.cpp
   ref_header.cpp scene_header.cpp
   ui_controls_header.cpp ui_layout_header.cpp ui_scene_pipeline_header.cpp
@@ -1317,6 +1318,21 @@ if(WIN32)
   target_sources(portals_spin_box_consumer PRIVATE no_dialogs.cpp)
 endif()
 add_test(NAME consumer.spin-box COMMAND portals_spin_box_consumer)
+
+add_executable(portals_masked_input_consumer masked_input.cpp)
+target_link_libraries(portals_masked_input_consumer PRIVATE portals::core)
+set_target_properties(portals_masked_input_consumer PROPERTIES CXX_EXTENSIONS OFF)
+if(WIN32)
+  target_sources(portals_masked_input_consumer PRIVATE no_dialogs.cpp)
+endif()
+add_test(NAME consumer.masked-input COMMAND portals_masked_input_consumer)
+set_tests_properties(consumer.masked-input PROPERTIES TIMEOUT 20)
+add_executable(portals_masked_input_example_consumer examples/masked_input/main.cpp)
+target_link_libraries(portals_masked_input_example_consumer PRIVATE portals::core)
+set_target_properties(portals_masked_input_example_consumer PROPERTIES CXX_EXTENSIONS OFF)
+if(WIN32)
+  target_sources(portals_masked_input_example_consumer PRIVATE no_dialogs.cpp)
+endif()
 set_tests_properties(consumer.spin-box PROPERTIES TIMEOUT 15)
 
 add_executable(portals_window_source_consumer window_source.cpp)
@@ -1409,7 +1425,7 @@ if(WIN32)
   target_sources(portals_docs_view_models_consumer PRIVATE no_dialogs.cpp)
 endif()
 
-foreach(guide IN ITEMS value_models value_captions owned_rows record_edit record_form city_form text_anchors)
+foreach(guide IN ITEMS value_models value_captions owned_rows record_edit record_form city_form text_anchors masked_input)
   add_executable(portals_docs_${guide}_consumer docs/examples/guide_${guide}.cpp)
   target_link_libraries(portals_docs_${guide}_consumer PRIVATE portals::core)
   set_target_properties(portals_docs_${guide}_consumer PROPERTIES CXX_EXTENSIONS OFF)

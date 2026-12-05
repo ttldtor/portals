@@ -512,6 +512,12 @@ struct Access {
   static Description<FormField> formField(std::string caption, std::string initial, FormFieldConfig config);
   static Description<FormField> formField(std::string caption, Description<Widget> editor, FormFieldOptions options,
                                           std::function<Description<Label>(ControlStyle)> captionRecipe = {});
+  static Description<FormField> suppliedTextFormField(std::string caption, Description<Widget> editor,
+                                                      FormFieldConfig config);
+  using FieldEditorFactory = portals::detail::MoveOnlyFunction<std::expected<Description<Widget>, ManagedError>(
+    LineEditConfig, const ControlSettings &, std::shared_ptr<std::function<FieldValidation(std::string_view)>>)>;
+  static Description<FormField> textFormField(std::string caption, FormFieldConfig &&config, FieldEditorFactory editor,
+                                              std::shared_ptr<RecipeLayout> layout = {});
   static std::expected<std::shared_ptr<portals::detail::FormFieldRecord>, ManagedError> fieldRecord(ManagedScene &scene,
                                                                                                     Node<Widget> node);
   static std::expected<FieldValidation, ManagedError> fieldValidation(ManagedScene &scene, Node<Widget> node);
@@ -700,11 +706,11 @@ struct Access {
    * @return Cold failed recipe preserving the cause before any construction or binding work.
    */
   template <class T> static Description<T> failed(ManagedError failure);
-  /** @tparam T Slider view type. @param description Receiving cold recipe.
-   * @param patch Present resource numeric/input leaves with their original provenance.
+  /** @tparam T Existing numeric or masked editor family. @param description Receiving cold recipe.
+   * @param patch Present resource binding leaves with their original provenance.
    * Preserve factory settings for every absent resource leaf.
    */
-  template <class T> static void numericSettings(Description<T> &description, ControlSettings patch);
+  template <class T> static void boundControlSettings(Description<T> &description, ControlSettings patch);
   /** @tparam Parent Parent widget type. @tparam Child Child widget type.
    * @param parent Receiving cold recipe. @param child Consumed child recipe, inspected before transfer.
    * @param structural Retain every child relationship, including default placements.
@@ -820,6 +826,8 @@ struct Access {
       return "FormField";
     } else if constexpr (std::same_as<T, FindBar>) {
       return "FindBar";
+    } else if constexpr (std::same_as<T, MaskedInput>) {
+      return "MaskedInput";
     } else if constexpr (std::same_as<T, LineEdit>) {
       return "LineEdit";
     } else if constexpr (std::same_as<T, Password>) {

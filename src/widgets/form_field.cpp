@@ -1,6 +1,7 @@
 // Copyright (c) 2026 ttldtor.
 // SPDX-License-Identifier: BSL-1.0
 #include "form_field_async.hpp"
+#include "line_edit_validation.hpp"
 #include <portals/detail/model_edit.hpp>
 #include <portals/ui_form_field.hpp>
 
@@ -271,14 +272,31 @@ std::expected<bool, ManagedError> detail::Access::validateField(ManagedScene &sc
 
   try {
     std::string candidate;
+    auto editorEntry = scene.find(record->editor);
+    const auto *binding = editorEntry ? editorEntry->editorBinding() : nullptr;
+    if (!binding) {
+      return std::unexpected(fieldError(node, TreeError::INVALID_ARGUMENT));
+    }
+    std::expected<bool, TreeError> shape = true;
     auto copied = scene.app_.tree().read(record->editor, [&](const Widget &widget) {
       if (const auto *editor = dynamic_cast<const LineEdit *>(&widget)) {
-        candidate = editor->text().bytes();
+        shape = portals::detail::LineEditValidationAccess::acceptsShape(*binding, editor->text());
+        if (shape && *shape) {
+          candidate = editor->text().bytes();
+        }
       }
     });
 
     if (!copied) {
       return std::unexpected(fieldError(node, copied.error()));
+    }
+
+    if (!shape) {
+      return std::unexpected(fieldError(node, shape.error()));
+    }
+    if (!*shape) {
+      auto updated = setFormFieldValidation(scene.app_.tree(), record->field, FieldValidation::invalid());
+      return updated ? std::expected<bool, ManagedError>(false) : std::unexpected(fieldError(node, updated.error()));
     }
 
     auto value = evaluate(record, candidate);
@@ -290,6 +308,13 @@ std::expected<bool, ManagedError> detail::Access::validateField(ManagedScene &sc
     if (record->lifetime.expired()) {
       return std::unexpected(fieldError(node, TreeError::CLOSED));
     }
+    auto editorAlive = record->tree->withScope(record->editor, [](const UiScope &) {
+    });
+
+    if (!editorAlive) {
+      return std::unexpected(fieldError(node, editorAlive.error()));
+    }
+
     const bool valid = value.status == FieldStatus::VALID;
     auto updated = setFormFieldValidation(scene.app_.tree(), record->field, std::move(value));
 
@@ -544,6 +569,98 @@ Description<FormField>
 detail::Access::formField(std::string caption,
                           std::function<Description<Widget>(LineEditConfig, ControlSettings)> editor,
                           FormFieldConfig config) {
+  auto factory = [editor = std::move(editor)](LineEditConfig editorConfig, const ControlSettings &settings,
+                                              std::shared_ptr<std::function<FieldValidation(std::string_view)>>) mutable
+    -> std::expected<Description<Widget>, ManagedError> {
+    ControlSettings patch{.text = settings.text,
+                          .editMode = settings.editMode,
+                          .readOnly = settings.readOnly,
+                          .programmaticChange = settings.programmaticChange,
+                          .displayMode = settings.displayMode,
+                          .placeholder = settings.placeholder,
+                          .history = settings.history,
+                          .limits = settings.limits};
+
+    return editor(std::move(editorConfig), std::move(patch));
+  };
+
+  return textFormField(std::move(caption), std::move(config), std::move(factory));
+}
+
+Description<FormField> detail::Access::suppliedTextFormField(std::string caption, Description<Widget> editor,
+                                                             FormFieldConfig config) {
+  if (config.editor.result || config.editor.clipboard || config.editor.validate ||
+      config.editor.options != LineEditOptions{} || config.editor.policy != DEFAULT_EDITOR_POLICY) {
+    return failed<FormField>(fieldError({}, TreeError::INVALID_ARGUMENT));
+  }
+  auto layout = captureLayouts(editor);
+  auto factory = [editor =
+                    std::move(editor)](LineEditConfig editorConfig, const ControlSettings &settings,
+                                       std::shared_ptr<std::function<FieldValidation(std::string_view)>> rule) mutable
+    -> std::expected<Description<Widget>, ManagedError> {
+    const auto editorOnly = controlSettingsPresenceSet(ControlSettings{.text = TextValue(""),
+                                                                       .editMode = EditMode::IMMEDIATE,
+                                                                       .readOnly = false,
+                                                                       .programmaticChange = ProgrammaticChange::RECORD,
+                                                                       .displayMode = LineEditDisplayMode::NORMAL,
+                                                                       .placeholder = TextValue(""),
+                                                                       .history = {false, 0, 0, false, false},
+                                                                       .limits = {0, 0, 0, 0}});
+    if ((controlSettingsPresenceSet(settings) & editorOnly).any()) {
+      return std::unexpected(fieldError({}, TreeError::INVALID_ARGUMENT));
+    }
+    return std::move(editor).setup(
+      [validate = std::move(editorConfig.validate), result = std::move(editorConfig.result),
+       rule = std::move(rule)](ManagedScene &scene, Node<Widget> node) mutable -> std::expected<void, ManagedError> {
+        const auto token = lifetime(scene);
+        auto entry = scene.find(node);
+        auto *binding = entry ? entry->editorBinding() : nullptr;
+        if (!binding) {
+          return std::unexpected(fieldError(node, TreeError::INVALID_ARGUMENT));
+        }
+        auto prior =
+          portals::detail::LineEditValidationAccess::fieldCallbacks(*binding, std::move(validate), std::move(result));
+        if (token.expired()) {
+          return std::unexpected(fieldError(node, TreeError::CLOSED));
+        }
+        if (!prior) {
+          return std::unexpected(fieldError(node, prior.error()));
+        }
+        if (*prior) {
+          auto *tree = &scene.app_.tree();
+          auto current = std::move(*rule);
+
+          *rule = [current = std::move(current), legacy = std::move(*prior), token, tree,
+                   node](std::string_view candidate) {
+            auto result = current(candidate);
+
+            if (token.expired()) {
+              throw portals::detail::EditTextFailure{TreeError::CLOSED};
+            }
+
+            auto alive = tree->withScope(node, [](const UiScope &) {
+            });
+
+            if (!alive) {
+              throw portals::detail::EditTextFailure{alive.error()};
+            }
+
+            if (result.status == FieldStatus::VALID && !legacy(candidate)) {
+              return FieldValidation::invalid();
+            }
+
+            return result;
+          };
+        }
+        return {};
+      });
+  };
+  return textFormField(std::move(caption), std::move(config), std::move(factory), std::move(layout));
+}
+
+Description<FormField> detail::Access::textFormField(std::string caption, FormFieldConfig &&config,
+                                                     FieldEditorFactory makeEditor,
+                                                     std::shared_ptr<RecipeLayout> layout) {
   auto async = std::move(config.validateAsync);
   const auto limits = config.validationLimits;
   auto bridge = std::make_shared<std::weak_ptr<portals::detail::FormFieldRecord>>();
@@ -599,6 +716,13 @@ detail::Access::formField(std::string caption,
 
   config.editor.result = [bridge, result = std::move(config.editor.result)](LineEditResult receipt) {
     auto record = bridge->lock();
+
+    if (record && record->active && !record->lifetime.expired() && receipt.operation &&
+        std::string_view(receipt.operation) == portals::detail::MASKED_INPUT_VALIDATION_OPERATION) {
+      // The mask gate rejected this draft before any semantic rule or worker ran.
+      record->pending = std::make_shared<const FieldValidation>();
+    }
+
     auto updated = record ? publish(record) : std::expected<void, TreeError>{};
     auto delivered = result ? result(std::move(receipt)) : std::expected<void, TreeError>{};
 
@@ -609,21 +733,12 @@ detail::Access::formField(std::string caption,
                            .required = config.required,
                            .requiredMessage = std::move(config.requiredMessage),
                            .appearance = std::move(config.appearance)};
-  auto factory = [editor = std::move(editor), config = std::move(config.editor)](
-                   const ControlSettings &settings) mutable -> std::expected<Description<Widget>, ManagedError> {
-    ControlSettings patch{.text = settings.text,
-                          .editMode = settings.editMode,
-                          .readOnly = settings.readOnly,
-                          .programmaticChange = settings.programmaticChange,
-                          .displayMode = settings.displayMode,
-                          .placeholder = settings.placeholder,
-                          .history = settings.history,
-                          .limits = settings.limits};
-
-    return editor(std::move(config), std::move(patch));
+  auto factory = [editor = std::move(makeEditor), config = std::move(config.editor),
+                  rule](const ControlSettings &settings) mutable -> std::expected<Description<Widget>, ManagedError> {
+    return editor(std::move(config), settings, rule);
   };
-  auto recipe = formFieldComposition(std::move(caption), std::move(factory), std::move(options), {}, bridge,
-                                     std::move(config.captionRecipe));
+  auto recipe = formFieldComposition(std::move(caption), std::move(factory), std::move(options), std::move(layout),
+                                     bridge, std::move(config.captionRecipe));
 
   // Parent setup runs after the composition has mounted its real children, before Ref publication.
   return std::move(recipe).setup([bridge, rule = std::move(rule), async = std::move(async),

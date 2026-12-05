@@ -508,6 +508,8 @@ struct ControlSettings {
   std::optional<std::string> sliderFill{};  ///< Owning custom filled glyph.
   std::optional<std::string> sliderThumb{}; ///< Owning custom thumb glyph.
 
+  std::optional<std::string> mask{}; ///< MaskedInput required-slot pattern; appended for compatibility.
+
   /** @return Immutable document settings, or a shared empty value when absent. */
   const ControlDocumentSettings &documentSettings() const noexcept {
     static const ControlDocumentSettings EMPTY;

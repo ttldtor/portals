@@ -444,23 +444,13 @@ private:
     if (path == "mode") {
       return &MODE;
     }
-    for (const auto type : {"FindBar",       "FormField",
-                            "Password",      "LineEdit",
-                            "ComboBox",      "DropDown",
-                            "CheckBox",      "Switch",
-                            "RadioGroup",    "Slider",
-                            "SpinBox",       "VBox",
-                            "Button",        "Border",
-                            "Gauge",         "Spinner",
-                            "ScrollArea",    "ScrollBar",
-                            "DocumentView",  "LogView",
-                            "Overlay",       "HelpView",
-                            "KeyHints",      "VirtualList",
-                            "VirtualTable",  "StatusBar",
-                            "Chart",         "DataStateView",
-                            "OverlayHost",   "Dialog",
-                            "MessageBox",    "Notifications",
-                            "ThemeSelector", "ThemeSelectorCatalog"}) {
+    for (const auto type : {"FindBar",      "FormField",  "Password",      "LineEdit",      "MaskedInput",
+                            "ComboBox",     "DropDown",   "CheckBox",      "Switch",        "RadioGroup",
+                            "Slider",       "SpinBox",    "VBox",          "Button",        "Border",
+                            "Gauge",        "Spinner",    "ScrollArea",    "ScrollBar",     "DocumentView",
+                            "LogView",      "Overlay",    "HelpView",      "KeyHints",      "VirtualList",
+                            "VirtualTable", "StatusBar",  "Chart",         "DataStateView", "OverlayHost",
+                            "Dialog",       "MessageBox", "Notifications", "ThemeSelector", "ThemeSelectorCatalog"}) {
       const auto schema = controlPropertySchema(type);
       const auto found = std::ranges::find(schema, path, &ControlPropertyDescriptor::path);
 
@@ -718,6 +708,8 @@ private:
         settings.emptyText = std::move(value);
       } else if (path == "unavailableText") {
         settings.unavailableText = std::move(value);
+      } else if (path == "mask") {
+        settings.mask = std::move(value);
       } else if (path == "entrySeparator") {
         settings.entrySeparator = std::move(value);
       } else if (path == "overflowMarker") {

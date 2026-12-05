@@ -31,6 +31,7 @@ The [first application](first-application.md) develops a quick-note form in four
 | Keep text bookmarks through edits | [Text anchors](text-anchors.md) |
 | Save navigation metadata across reopen | [Navigation checkpoints](navigation-checkpoint.md) |
 | Edit text | [LineEdit](line-edit.md) |
+| Enter a required text shape | [MaskedInput](masked-input.md) |
 | Adjust a bounded numeric value | [Numeric sliders](sliders.md) |
 | Enter a bounded numeric value | [Numeric editors](spin-boxes.md) |
 | Choose a source row | [ComboBox and DropDown](choices.md) |

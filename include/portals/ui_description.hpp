@@ -449,7 +449,7 @@ public:
    * @return Consuming recipe using its native read-only policy.
    */
   Description &&readOnly(bool value = true) &&
-    requires(std::same_as<T, LineEdit> || std::same_as<T, Password> || std::same_as<T, ScrollArea> ||
+    requires(std::derived_from<T, LineEdit> || std::same_as<T, Password> || std::same_as<T, ScrollArea> ||
              std::same_as<T, ScrollBar> || std::same_as<T, Slider> || std::same_as<T, RadioGroup> ||
              std::same_as<T, SpinBox>)
   {
@@ -504,7 +504,7 @@ public:
 
   /** @param value Publication mode shared by input and fluent changes. @return Consuming editor recipe. */
   Description &&editMode(EditMode value) &&
-    requires(std::same_as<T, LineEdit> || std::same_as<T, Password> || std::same_as<T, SpinBox>)
+    requires(std::derived_from<T, LineEdit> || std::same_as<T, Password> || std::same_as<T, SpinBox>)
   {
     return std::move(*this).scalarSettings({.editMode = value});
   }
@@ -512,14 +512,14 @@ public:
   /** @param value Public placeholder expression; never used as protected model data. @return Consuming editor recipe.
    */
   Description &&placeholder(TextValue value) &&
-    requires(std::same_as<T, LineEdit> || std::same_as<T, Password> || std::same_as<T, SpinBox>)
+    requires(std::derived_from<T, LineEdit> || std::same_as<T, Password> || std::same_as<T, SpinBox>)
   {
     return std::move(*this).scalarSettings({.placeholder = std::move(value)});
   }
 
   /** @param value Public placeholder bytes copied now. @return Consuming editor recipe. */
   Description &&placeholder(std::string_view value) &&
-    requires(std::same_as<T, LineEdit> || std::same_as<T, Password> || std::same_as<T, SpinBox>)
+    requires(std::derived_from<T, LineEdit> || std::same_as<T, Password> || std::same_as<T, SpinBox>)
   {
     return std::move(*this).placeholder(TextValue(value));
   }
@@ -2310,7 +2310,7 @@ private:
 
       state.intrinsicStyle = StyleTarget{.type = identity.type,
                                          .control = std::same_as<T, RadioGroup> || std::derived_from<T, Control> ||
-                                                    std::same_as<T, LineEdit> || std::same_as<T, Password>,
+                                                    std::derived_from<T, LineEdit> || std::same_as<T, Password>,
                                          .baseTypes = identity.lineage};
 
       if constexpr (std::same_as<T, Row> || std::same_as<T, Column>) {
@@ -2732,7 +2732,7 @@ private:
 
           if constexpr (std::derived_from<T, Control>) {
             slot->target.caption = value;
-          } else if constexpr (std::same_as<T, LineEdit>) {
+          } else if constexpr (std::derived_from<T, LineEdit>) {
             slot->target.draft = value;
           } else if constexpr (std::same_as<T, FormField> || std::same_as<T, FindBar> || std::same_as<T, SpinBox> ||
                                std::derived_from<T, ComboBox>) {
@@ -2747,7 +2747,7 @@ private:
       pending.lifetime = detail::Access::lifetime(scene);
       if constexpr (std::derived_from<T, Control>) {
         pending.caption = *node;
-      } else if constexpr (std::same_as<T, LineEdit>) {
+      } else if constexpr (std::derived_from<T, LineEdit>) {
         pending.draft = *node;
       } else if constexpr (std::same_as<T, FormField> || std::same_as<T, FindBar> || std::same_as<T, SpinBox> ||
                            std::derived_from<T, ComboBox>) {
@@ -3503,8 +3503,8 @@ inline Description<Widget> Access::forwardOuter(Description<Widget> description)
   return description;
 }
 
-template <class T> void Access::numericSettings(Description<T> &description, ControlSettings patch) {
-  static_assert(std::derived_from<T, Slider> || std::same_as<T, SpinBox>);
+template <class T> void Access::boundControlSettings(Description<T> &description, ControlSettings patch) {
+  static_assert(std::derived_from<T, Slider> || std::same_as<T, SpinBox> || std::same_as<T, MaskedInput>);
 
   if (!description.state_ || description.state_->prerequisiteFailure ||
       detail::controlSettingsPresenceSet(patch).count() == 0) {

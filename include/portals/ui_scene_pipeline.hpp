@@ -582,10 +582,9 @@ auto onChange(Ref<T> reference, Callback callback, std::source_location origin =
  * The legacy result runs first; node/scene removal suppresses subsequent typed delivery. Callback errors stop
  * this event's remaining chain and use existing diagnostics. Appending during delivery affects the next event.
  */
-template <class Callback>
-  requires portals::detail::ManagedAction<Callback, TextEditedEvent>
-auto onTextEdited(Ref<LineEdit> reference, Callback callback,
-                  std::source_location origin = std::source_location::current()) {
+template <class Callback, class T>
+  requires(std::derived_from<T, LineEdit> && portals::detail::ManagedAction<Callback, TextEditedEvent>)
+auto onTextEdited(Ref<T> reference, Callback callback, std::source_location origin = std::source_location::current()) {
   return detail::SceneStage{[registration = [reference = std::move(reference), callback = std::move(callback),
                                              origin](ManagedScene &scene) mutable -> std::expected<void, ManagedError> {
     return detail::EditorEventAccess::attach<TextEditedEvent>(scene, reference, std::move(callback), origin);

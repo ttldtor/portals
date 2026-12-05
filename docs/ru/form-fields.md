@@ -160,3 +160,21 @@ Label.form-field-label { bold: true; }
 Label.form-field-help { italic: true; }
 Label.form-field-message { foreground: #ff7777; }
 ```
+
+## Готовый рецепт редактора
+
+Передайте явно типизированный `FormFieldConfig` с рецептом наследника LineEdit,
+включая [MaskedInput](masked-input.md), чтобы использовать тот же синхронный и
+асинхронный путь применения:
+
+```cpp
+ui::formField("Code", ui::maskedInput(code, "AA-9999"),
+  ui::FormFieldConfig{.validateAsync = checkCode});
+```
+
+Рецепт задаёт настройки и сервисы редактора. Нестандартный `config.editor`
+отклоняется с `INVALID_ARGUMENT`; пустая конфигурация `{}` по-прежнему выбирает
+`FormFieldOptions`. Маска проверяет форму до предметных правил и запуска
+фоновой проверки. Неполный черновик сохраняет источник и отзывает старые заявки.
+[Полная форма идентификаторов](../../examples/masked_input/main.cpp) показывает
+общее принятое значение, обычную историю и проверку поля.
