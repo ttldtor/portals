@@ -2874,6 +2874,8 @@ private:
                                                          std::optional<std::string_view> expectedId = std::nullopt);
   std::expected<void, ManagedError> attachThemeSelector(const std::optional<ManagedError> *setupFailure = nullptr);
   std::expected<void, ManagedError> prepareThemeSelector();
+  std::expected<bool, ManagedError> preparePendingThemeSelectorOpen();
+  std::expected<void, ManagedError> cancelPendingThemeSelectorOpen(Node<Widget> node);
   void retireThemeSelector() noexcept;
   std::expected<void, ManagedError> changeThemeSelector(const std::shared_ptr<detail::ThemeSelectorRecord> &record,
                                                         detail::ThemeSelectorCommand command, std::size_t index,

@@ -37,7 +37,7 @@ int main() {
             discount.value() = 0;
             status.text() = "Defaults staged; Enter confirms the discount draft";
           }),
-          ui::button("Themes", [selector] { return selector.open(); }))).framed("rounded"),
+          ui::button("Themes", [selector] { return selector.requestOpen(); }))).framed("rounded"),
       ui::themeSelector(selector, {
         {"nord", "Nord", nordTheme},
         {"latte", "Latte", catppuccinLatteTheme}}))

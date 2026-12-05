@@ -47,7 +47,7 @@ int main() {
         ui::button(bottom, "File below", [=] { commands.open(bottom); }).fitWidth(),
         ui::button(save).fitWidth(),
         ui::spacer(),
-        ui::button("Themes", [themes] { return themes.open(); }).fitWidth()),
+        ui::button("Themes", [themes] { return themes.requestOpen(); }).fitWidth()),
       ui::label(status, "Open File, then Export and Format. Escape returns to the opener."),
       ui::label("F2: File | F3: right | F4: below | Ctrl+S: save | F10: quit")),
     ui::popupMenu(commands, {

@@ -7,6 +7,8 @@ planned work is not included. An **Unreleased** heading has no publication date.
 
 ### Added
 
+- Add `ThemeSelectorRef::requestOpen()` for callback-driven opening after layout changes, with cancellable admission and exact deferred diagnostics. The synchronous `open()` contract is preserved.
+
 - `EditableDocument` adds local UTF-8 edits over read-only byte providers, including
   sources with an unknown total size. Bounded Unicode preparation and exact-version
   publication support multi-range replacements, shared Undo/Redo and reading anchors

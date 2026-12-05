@@ -17,7 +17,7 @@ int main() {
   // clang-format off
   auto scene = ui::scene([=](ManagedScene &owner) {
     return ui::vbox(
-      ui::hbox(LinearOptions{.gap = 2, .padding = {}}, ui::button("Themes", [themes] { return themes.open(); }),
+      ui::hbox(LinearOptions{.gap = 2, .padding = {}}, ui::button("Themes", [themes] { return themes.requestOpen(); }),
         ui::label("Device settings | F10: quit")),
       ui::label("Space, Enter or a click toggles the focused switch."),
       ui::vbox(

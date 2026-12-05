@@ -23,7 +23,7 @@ key-binding machinery. Application and user style overrides remain in place.
 
 ## Complete native example
 
-Open Themes with the button or `Ctrl+K, Ctrl+T`. Moving through the choices
+Edit the value, then open Themes with the button or `Ctrl+K, Ctrl+T`. The edit-completion callback changes the status label before the chooser opens. Moving through the choices
 previews a theme. Apply keeps it; Cancel restores the saved theme. F10 exits
 from the main form. The modal dialog handles its own cancellation keys.
 
@@ -67,9 +67,33 @@ the scene or controls alive. Its checked commands return
 | Command | Behavior |
 |---|---|
 | `open()` | Opens or refocuses the view; opening alone invokes no theme factory. |
+| `requestOpen()` | Opens now when geometry is ready, otherwise admits one opening request after the next layout. |
 | `apply()` | Commits the selected active preview, invokes the optional callback once, then attempts to close. |
 | `cancel()` | Restores the saved theme before attempting to close. |
 | `closeKeepingPreview()` | Hides the view without applying or restoring the preview. |
+
+`requestOpen()` is intended for input callbacks. Changing focus can finish an
+edit and update a label before the opening action runs; that update invalidates
+the current layout. A successful request then means admission, not that the
+dialog is already visible. The normal scene preparation cycle completes it
+after a fresh layout. Repeated pending requests coalesce and keep the first
+call site and error delivery policy. No timer, worker or additional event loop
+is created.
+
+Immediate affinity, lifetime, reentry and fresh-geometry errors remain checked
+return values. Completion retains the first request's call site and delivery
+policy. A first public request sends its owning failure through the existing
+scene preparation error channel. A first built-in shortcut keeps recoverable,
+report-only delivery even when a later public call joins that pending request.
+A deferred failure is delivered once under that retained policy, without retrying
+the same request every frame. Cancel, Close (keep preview), a direct Dialog
+close, removal and scene retirement revoke a pending request.
+
+`open()` retains its synchronous checked contract and does not enqueue a request.
+Use it when the host already has valid arranged geometry. A fresh synchronous
+attempt consumes an earlier request; an invalid-geometry rejection leaves an
+independently admitted request pending. Neither method invokes a theme factory
+merely to show the chooser.
 
 The same reference provides checked `preview(id)` and `commit()` for programmatic
 theme changes through its existing model. `commit()` promotes an active preview;
@@ -84,7 +108,7 @@ keeps the view usable. **Close (keep preview)** is an explicit recovery action
 when restoration is unavailable. Closing this way leaves the model's preview
 session active; it does not claim to have cancelled it.
 
-Commands alone do not report an error or stop the application. Returning a
+Synchronous commands alone do not report an error or stop the application. Returning a
 checked result from an application handler uses the runner's normal error
 policy. The selector's built-in actions report recoverable failures through the
 existing diagnostics mechanism and leave recovery controls available.
@@ -97,7 +121,7 @@ The default dialog is centered, modal, 60 by 20 cells with a one-cell margin.
 The default opening shortcut is `Ctrl+K, Ctrl+T`; `std::nullopt` disables it.
 Retiring the view retires its shortcut, including an unfinished sequence.
 
-Opening requires attachment, a completed layout pass and a valid arranged host
+Synchronous `open()` requires attachment, a completed layout pass and a valid arranged host
 viewport. `prepareChecked()` alone does not perform that layout pass.
 The available panel must be
 at least 4 by 9 cells after the dialog's margin and maximum-size constraints.

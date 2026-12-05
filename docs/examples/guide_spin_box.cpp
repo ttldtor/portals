@@ -36,7 +36,7 @@ int main() {
           discount.value() = 10;
           status.text() = "Defaults restored";
         }),
-        ui::button("Themes", [themes] { return themes.open(); })),
+        ui::button("Themes", [themes] { return themes.requestOpen(); })),
       ui::label(status, "Adjust an order value."),
       ui::label("Tab: focus | Up/Down: adjust | F10: quit"))
       .maxWidth(64),

@@ -76,15 +76,29 @@ struct ThemeSelectorCatalog {
 };
 
 /** @brief Weak UI-affine observation of one scene-owned selector view.
- * Commands are checked only: they never report, remember or stop the application. Built-in controls use report-only
- * diagnostics separately. Copy/destruction never restores a theme. An active model may outlive a retired view.
+ * open/preview/commit/apply/cancel/closeKeepingPreview are checked-only commands. requestOpen additionally admits
+ * or joins a deferred attempt with the first request's documented error delivery policy. Built-in controls use
+ * report-only diagnostics for immediate and deferred failures. Copy/destruction never restores a theme; a model may
+ * outlive its view.
  */
 class ThemeSelectorRef {
 public:
   /** @brief Create a cold identity; allocation may throw before a scene owner exists. */
   ThemeSelectorRef();
-  /** @param origin Original checked command site. @return Open/refocus without invoking a factory, or full failure. */
+  /** @param origin Original checked command site. @return Open/refocus without invoking a factory, or full failure.
+   * Invalid geometry leaves an independently admitted request pending; an immediate attempt consumes it.
+   */
   std::expected<void, ManagedError> open(std::source_location origin = std::source_location::current()) const;
+  /** @brief Open from an input callback, admitting one attempt after layout when live geometry is invalid.
+   * @param origin Original request site, retained for any deferred preparation failure.
+   * @return Immediate checked open/refocus result, or success admitting or joining one pending request.
+   * Admission does not promise a visible view: a normal scene preparation cycle must complete it, and cancellation
+   * or owner retirement may revoke it. Fresh minimum-size failures stay synchronous. Coalesced requests retain both
+   * the first origin and error delivery policy. A first public request uses the normal preparation error channel;
+   * a first built-in shortcut keeps recoverable report-only delivery, including for later coalesced public calls.
+   * A deferred failure is delivered once under that retained policy.
+   */
+  std::expected<void, ManagedError> requestOpen(std::source_location origin = std::source_location::current()) const;
   /** @param id Exact catalog ID, borrowed only for the existing synchronous model preview.
    * @param origin Original checked command site.
    * @return Existing model preview result without opening the view or selecting a different UI row.
@@ -107,9 +121,12 @@ public:
    */
   std::expected<void, ManagedError> apply(std::source_location origin = std::source_location::current()) const;
   /** @param origin Original checked command site. @return Checked restoration before close; failure leaves view usable.
+   * A pending opening is revoked before restoration, including when restoration fails.
    */
   std::expected<void, ManagedError> cancel(std::source_location origin = std::source_location::current()) const;
-  /** @param origin Original checked command site. @return Hide only, retaining the model preview/session. */
+  /** @param origin Original checked command site. @return Hide only, retaining the model preview/session.
+   * Revokes a pending opening even while the view is already closed.
+   */
   std::expected<void, ManagedError>
   closeKeepingPreview(std::source_location origin = std::source_location::current()) const;
   /** @return Allocation-free owning completed result; null success before any committed Apply.
@@ -125,7 +142,8 @@ private:
 
 /** @brief Canonical typed observation of the existing scene-owned selector facade.
  * Copies and moves share/transfer the legacy weak identity without adding a slot or retaining a view/model.
- * Commands remain checked-only; lastApply retains its owning metadata under the existing retirement policy.
+ * Synchronous commands remain checked-only; requestOpen also admits deferred preparation as documented above.
+ * lastApply retains its owning metadata under the existing retirement policy.
  * No generic node(), text() or focus() is exposed; use a separate Ref<Dialog> for the real view when needed.
  */
 template <> class Ref<ThemeSelectorRef> : public ThemeSelectorRef {

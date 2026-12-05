@@ -50,7 +50,7 @@ int main() {
   // clang-format off
   return ui::scene(ui::vbox(
     ui::hbox(ui::label("Travel notebook"), ui::spacing(3),
-      ui::button("Themes", [themes] { return themes.open(); }).fitWidth()).fitWidth(),
+      ui::button("Themes", [themes] { return themes.requestOpen(); }).fitWidth()).fitWidth(),
     ui::vbox(
       ui::label("Search all 3 notes | Literal, case-sensitive"),
       ui::findBar(find, RowCollection<Note>::from(NOTES),
