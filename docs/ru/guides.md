@@ -59,7 +59,7 @@
 
 ## Распространённые сценарии взаимодействия
 
-[Диалоги](dialogs.md) · [Уведомления](notifications.md) · [Подсказки клавиш](key-help.md) · [Предпросмотр темы](theme-selection.md) · [Каталог тем](theme-selector.md)
+[Подсказки](tooltips.md) · [Диалоги](dialogs.md) · [Уведомления](notifications.md) · [Подсказки клавиш](key-help.md) · [Предпросмотр темы](theme-selection.md) · [Каталог тем](theme-selector.md)
 
 ## Примеры
 

@@ -427,7 +427,8 @@ std::expected<void, ManagedError> ManagedScene::dismissDialog(Node<Widget> node)
 }
 
 std::expected<void, ManagedError> ManagedScene::dialogCommand(Node<Widget> node, bool opening,
-                                                              DialogDismissReason reason) {
+                                                              DialogDismissReason reason,
+                                                              detail::PassiveDialogGeometry *geometry) {
   if (!opening) {
     auto cancelled = cancelPendingThemeSelectorOpen(node);
 
@@ -443,7 +444,7 @@ std::expected<void, ManagedError> ManagedScene::dialogCommand(Node<Widget> node,
 
   FocusReport report(*this);
   const auto before = message ? message->dialog->activationRevision : 0;
-  auto result = changeDialog(node, opening, reason);
+  auto result = changeDialog(node, opening, reason, geometry);
   std::expected<void, ManagedError> full =
     result ? std::expected<void, ManagedError>{} : std::unexpected(report.failure(node, result.error()));
 
@@ -571,6 +572,12 @@ std::expected<void, ManagedError> ManagedScene::remove(Node<Widget> node) {
         return std::unexpected(error(ManagedPhase::CLEANUP, entry->companion, companion.error()));
       }
     }
+  }
+
+  auto tips = removeTooltips(node);
+
+  if (!tips) {
+    return std::unexpected(error(ManagedPhase::CLEANUP, node, tips.error()));
   }
 
   auto removed = app_.tree().remove(node);
@@ -1285,6 +1292,12 @@ std::expected<void, TreeError> ManagedScene::afterDispatch(Application &app) {
   if (&app != &app_ || owner_ != std::this_thread::get_id()) {
     return std::unexpected(owner_ != std::this_thread::get_id() ? TreeError::WRONG_THREAD
                                                                 : TreeError::INVALID_ARGUMENT);
+  }
+
+  auto tips = prepareTooltips();
+
+  if (!tips) {
+    return tips;
   }
 
   auto activities = visitActivities(false);
@@ -3022,6 +3035,35 @@ std::expected<void, TreeError> ManagedScene::prepareViews(Application &app, cons
     return app_.tree().invalidate(app_.root(), Invalidation::LAYOUT);
   }
 
+  if (tooltips_) {
+    auto before = app_.tree().geometryRevision();
+
+    if (!before) {
+      return std::unexpected(before.error());
+    }
+
+    auto tips = prepareTooltips();
+
+    if (!tips) {
+      return tips;
+    }
+
+    if (lifetime.expired() || closed_) {
+      return {};
+    }
+
+    auto after = app_.tree().geometryRevision();
+
+    if (!after) {
+      return std::unexpected(after.error());
+    }
+
+    if (*before != *after) {
+      // A passive opening changed layout. Every view must receive the next completed snapshot.
+      return {};
+    }
+  }
+
   struct Preparing {
     bool &flag;
 
@@ -3116,6 +3158,12 @@ std::expected<bool, TreeError> ManagedScene::input(Application &app, const Input
   }
 
   try {
+    auto tips = tooltipInput(event);
+
+    if (!tips) {
+      return std::unexpected(tips.error());
+    }
+
     // Pin the callback even if it replaces the interceptor or closes its subtree.
     const auto activityCount = asyncActivities_.size();
     const auto activityRevision = activityRevision_;
@@ -3236,6 +3284,7 @@ std::expected<void, ManagedError> ManagedScene::close() {
     dataStateOwner_->scene = nullptr;
   }
   dataStateOwner_.reset();
+  tooltips_.reset();
   retireDialogs();
   retireNotifications();
 

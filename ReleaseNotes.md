@@ -432,6 +432,10 @@ planned work is not included. An **Unreleased** heading has no publication date.
   gesture completion, keyboard/mouse input and checked numeric references.
   Scene resources share range, increment, read-only and sizing settings; external
   numeric sources reject competing initial values and retain newer writes during drag.
+- Add passive plain-text tooltips to ordinary recipes and loaded scene properties.
+  Focus and hover share a configurable delay; automatic host ownership, Unicode
+  wrapping, clipping and cancellation reuse the existing scene and overlay lifecycle.
+
 
 - Add boolean `Switch` and `ui::toggle` with model-backed input, read-only policy,
   configurable equal-width ASCII decorations and observing `checked()` properties.

@@ -1776,7 +1776,8 @@ private:
     }
 
     if (protectedEditor && options_.format != SceneResourceFormat::CONFIGURATION && key != "text" && key != "width" &&
-        key != "height" && key != "flex" && key != "classes" && key != "visible" && key != "enabled") {
+        key != "height" && key != "flex" && key != "classes" && key != "visible" && key != "enabled" &&
+        key != "tooltip") {
       const auto schema = controlPropertySchema("Password");
 
       if (std::ranges::find(schema, key, &ControlPropertyDescriptor::path) == schema.end()) {
@@ -1816,7 +1817,12 @@ private:
       }
     }
 
-    if (key == "classes") {
+    if (key == "classes" || key == "tooltip") {
+      if (key == "tooltip") {
+        target.hasTooltip = true;
+        target.tooltipOffset = begin;
+      }
+
       std::string value(0, '\0');
       auto parsed = string(value);
 
@@ -1824,7 +1830,7 @@ private:
         return std::unexpected(withProperty(parsed.error(), type, key));
       }
 
-      target.arguments.classes = std::move(value);
+      (key == "classes" ? target.arguments.classes : target.arguments.tooltip) = std::move(value);
 
       return {};
     }

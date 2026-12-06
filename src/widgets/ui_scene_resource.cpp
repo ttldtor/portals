@@ -678,6 +678,10 @@ std::expected<Description<Widget>, ManagedError> gridRecipe(ResourceNode &node) 
 
                     return {};
                   });
+  if (node.arguments.tooltip) {
+    (void)std::move(recipe).tooltip(*node.arguments.tooltip);
+  }
+
   if (node.arguments.classes) {
     (void)std::move(recipe).classes(*node.arguments.classes);
   }
@@ -865,6 +869,10 @@ template <class T> Description<Widget> linearRecipe(const ResourceNode &node) {
   detail::Access::frameSettings(recipe, node.arguments.settings);
   detail::Access::preparedControlPresence(recipe, detail::controlSettingsPresenceSet(node.arguments.settings));
 
+  if (node.arguments.tooltip) {
+    (void)std::move(recipe).tooltip(*node.arguments.tooltip);
+  }
+
   if (node.arguments.classes) {
     (void)std::move(recipe).classes(*node.arguments.classes);
   }
@@ -901,6 +909,10 @@ Description<Widget> dataStateRecipe(const ResourceNode &node, Description<Widget
   if (node.arguments.enabled) {
     (void)std::move(recipe).enabled(*node.arguments.enabled);
   }
+  if (node.arguments.tooltip) {
+    (void)std::move(recipe).tooltip(*node.arguments.tooltip);
+  }
+
   if (node.arguments.classes) {
     (void)std::move(recipe).classes(*node.arguments.classes);
   }
@@ -929,6 +941,10 @@ template <class T> Description<Widget> preparedDialogRecipe(const ResourceNode &
     (void)std::move(recipe).enabled(*node.arguments.enabled);
   }
 
+  if (node.arguments.tooltip) {
+    (void)std::move(recipe).tooltip(*node.arguments.tooltip);
+  }
+
   if (node.arguments.classes) {
     (void)std::move(recipe).classes(*node.arguments.classes);
   }
@@ -944,13 +960,50 @@ ManagedError attributed(ResourceDocument &document, std::size_t index, ManagedEr
   return failure;
 }
 
-std::expected<Node<Widget>, ManagedError> compile(ManagedScene &owner, ResourceDocument &document,
-                                                  const SceneResourceOptions &options, Node<Widget> parent,
+struct PreparedResource {
+  detail::resource::ResourceDocument document;
+  SceneResourceOptions effectiveOptions;
+  ControlContext controls;
+  bool typed{};
+  std::weak_ptr<PreparedResource> self;
+  std::vector<std::optional<Ref<Widget>>> helpObservers = std::vector<std::optional<Ref<Widget>>>(0);
+  std::vector<Node<Widget>> mounted = std::vector<Node<Widget>>(0);
+  std::vector<Node<Widget>> layoutRoots = std::vector<Node<Widget>>(0);
+  std::vector<bool> insideComposite = std::vector<bool>(0);
+  std::vector<std::vector<std::size_t>> children = std::vector<std::vector<std::size_t>>(0);
+  std::vector<Description<Widget>> recipes = std::vector<Description<Widget>>(0);
+
+  PreparedResource(std::shared_ptr<const std::string> source, const SceneResourceOptions &options,
+                   const ControlContext &inherited)
+      : document{std::move(source)}, effectiveOptions(options), controls(options.controls.value_or(inherited)),
+        typed(options.format == SceneResourceFormat::CONFIGURATION ||
+              detail::ControlContextAccess::hasUserConfiguration(controls)) {
+  }
+
+  void rememberMounted(std::size_t index, Node<Widget> source, Node<Widget> outer) {
+    mounted[index] = source;
+
+    if (outer == Node<Widget>{}) {
+      outer = source;
+    }
+
+    if (layoutRoots.empty() && outer != source) {
+      layoutRoots = mounted;
+    }
+
+    if (!layoutRoots.empty()) {
+      layoutRoots[index] = outer;
+    }
+  }
+};
+
+std::expected<void, ManagedError> prepareResource(PreparedResource &plan, ManagedScene &owner,
+                                                  const SceneResourceOptions &options,
                                                   detail::MountContext &context) try {
-  auto effectiveOptions = options;
-  auto controls = options.controls.value_or(context.controls);
-  const bool typed = options.format == SceneResourceFormat::CONFIGURATION ||
-                     detail::ControlContextAccess::hasUserConfiguration(controls);
+  auto &document = plan.document;
+  auto &effectiveOptions = plan.effectiveOptions;
+  auto &controls = plan.controls;
+  const bool typed = plan.typed;
 
   if (typed) {
     auto registered = registerSchemas(controls, options);
@@ -1050,34 +1103,19 @@ std::expected<Node<Widget>, ManagedError> compile(ManagedScene &owner, ResourceD
     return std::unexpected(resolved.error());
   }
 
-  std::vector<std::optional<Ref<Widget>>> helpObservers(document.nodes.size());
+  plan.helpObservers.resize(document.nodes.size());
+  auto &helpObservers = plan.helpObservers;
   for (const auto &node : document.nodes) {
     if (node.helpTarget && !helpObservers[*node.helpTarget]) {
       helpObservers[*node.helpTarget].emplace();
     }
   }
 
-  const auto existingNodes = context.nodes.size();
-  std::vector<Node<Widget>> mounted(document.nodes.size());
-  std::vector<Node<Widget>> layoutRoots(0);
-  const auto rememberMounted = [&](std::size_t index, Node<Widget> source, Node<Widget> outer) {
-    mounted[index] = source;
-
-    if (outer == Node<Widget>{}) {
-      outer = source;
-    }
-
-    if (layoutRoots.empty() && outer != source) {
-      // Keep source lookup allocation-free until a real wrapper creates a distinct layout root.
-      layoutRoots = mounted;
-    }
-
-    if (!layoutRoots.empty()) {
-      layoutRoots[index] = outer;
-    }
-  };
-  std::vector<bool> insideComposite(document.nodes.size());
-  std::vector<std::vector<std::size_t>> children(document.nodes.size(), std::vector<std::size_t>(0));
+  plan.mounted.resize(document.nodes.size());
+  plan.insideComposite.resize(document.nodes.size());
+  plan.children.resize(document.nodes.size(), std::vector<std::size_t>(0));
+  auto &insideComposite = plan.insideComposite;
+  auto &children = plan.children;
 
   for (std::size_t index = 0; index < document.nodes.size(); ++index) {
     const auto sourceParent = document.nodes[index].parent;
@@ -1094,7 +1132,8 @@ std::expected<Node<Widget>, ManagedError> compile(ManagedScene &owner, ResourceD
     }
   }
 
-  std::vector<Description<Widget>> recipes(document.nodes.size());
+  plan.recipes.resize(document.nodes.size());
+  auto &recipes = plan.recipes;
 
   // Materialize source postorder, but keep every resource edge as an index. The existing
   // typed descriptions mount one at a time in the same transaction rather than recursively
@@ -1213,6 +1252,12 @@ std::expected<Node<Widget>, ManagedError> compile(ManagedScene &owner, ResourceD
         return std::unexpected(attributed(document, index, recipe.error()));
       }
 
+      detail::Access::tooltipSource(*recipe, [&] {
+        return node.hasTooltip
+                 ? document.propertyFailure(Code::FACTORY, node.tooltipOffset, node.name, "tooltip").sceneResource
+                 : document.failure(Code::FACTORY, node.offset).sceneResource;
+      });
+
       if (helpObservers[index]) {
         *recipe = std::move(*recipe).reference(*helpObservers[index]);
       }
@@ -1251,20 +1296,27 @@ std::expected<Node<Widget>, ManagedError> compile(ManagedScene &owner, ResourceD
       if (insideComposite[index]) {
         detail::ResourceAccess::sourceCreate(
           *recipe,
-          [&, index](auto &create, ManagedScene &scene, Node<Widget> parent,
-                     detail::MountContext &mount) -> std::expected<Node<Widget>, ManagedError> {
+          [weak = plan.self, index](auto &create, ManagedScene &scene, Node<Widget> parent,
+                                    detail::MountContext &mount) -> std::expected<Node<Widget>, ManagedError> {
+            auto retained = weak.lock();
+
+            if (!retained) {
+              return std::unexpected(detail::error(parent, TreeError::CLOSED));
+            }
+
+            auto &sourceDocument = retained->document;
             const auto finalizersBefore = mount.finalize.size();
             auto result = create(scene, parent, mount);
 
             if (!result) {
-              return std::unexpected(attributed(document, index, result.error()));
+              return std::unexpected(attributed(sourceDocument, index, result.error()));
             }
 
-            const auto &sourceNode = document.nodes[index];
+            const auto &sourceNode = sourceDocument.nodes[index];
 
             if (sourceNode.helpTarget) {
               auto diagnostic =
-                document
+                sourceDocument
                   .propertyFailure(Code::INVALID_VALUE, sourceNode.helpId ? sourceNode.helpOffset : sourceNode.offset,
                                    sourceNode.name, "help")
                   .sceneResource;
@@ -1285,12 +1337,12 @@ std::expected<Node<Widget>, ManagedError> compile(ManagedScene &owner, ResourceD
               }
             }
 
-            rememberMounted(index, *result, mount.mountedOuter);
+            retained->rememberMounted(index, *result, mount.mountedOuter);
 
             auto checked = detail::Access::check(scene, *result);
 
             if (!checked) {
-              return std::unexpected(attributed(document, index, checked.error()));
+              return std::unexpected(attributed(sourceDocument, index, checked.error()));
             }
 
             return result;
@@ -1304,6 +1356,26 @@ std::expected<Node<Widget>, ManagedError> compile(ManagedScene &owner, ResourceD
     }
   }
 
+  return {};
+} catch (const std::bad_alloc &) {
+  auto failure = plan.document.failure(Code::NO_MEMORY, 0);
+  failure.cause = TreeError::NO_MEMORY;
+  return std::unexpected(std::move(failure));
+} catch (...) {
+  auto failure = plan.document.failure(Code::FACTORY, 0);
+  failure.cause = TreeError::CALLBACK_FAILED;
+  return std::unexpected(std::move(failure));
+}
+
+std::expected<Node<Widget>, ManagedError> mountResource(PreparedResource &plan, ManagedScene &owner,
+                                                        Node<Widget> parent, detail::MountContext &context) try {
+  auto &document = plan.document;
+  auto &controls = plan.controls;
+  auto &recipes = plan.recipes;
+  auto &insideComposite = plan.insideComposite;
+  auto &mounted = plan.mounted;
+  auto &layoutRoots = plan.layoutRoots;
+  const auto existingNodes = context.nodes.size();
   const auto inherited = context.controls;
 
   struct RestoreContext {
@@ -1350,7 +1422,7 @@ std::expected<Node<Widget>, ManagedError> compile(ManagedScene &owner, ResourceD
       }
     }
 
-    rememberMounted(index, *node, context.mountedOuter);
+    plan.rememberMounted(index, *node, context.mountedOuter);
 
     auto checked = detail::Access::check(owner, *node);
 
@@ -1378,17 +1450,19 @@ std::expected<Node<Widget>, ManagedError> compile(ManagedScene &owner, ResourceD
     }
   }
 
-  context.mountedOuter = layoutRoots.empty() ? mounted.front() : layoutRoots.front();
+  const auto bodyRoot = layoutRoots.empty() ? mounted.front() : layoutRoots.front();
+
+  context.mountedOuter = bodyRoot;
 
   return mounted.front();
 } catch (const std::bad_alloc &) {
-  auto failure = document.failure(Code::NO_MEMORY, 0);
+  auto failure = plan.document.failure(Code::NO_MEMORY, 0);
 
   failure.cause = TreeError::NO_MEMORY;
 
   return std::unexpected(std::move(failure));
 } catch (...) {
-  auto failure = document.failure(Code::FACTORY, 0);
+  auto failure = plan.document.failure(Code::FACTORY, 0);
 
   failure.cause = TreeError::CALLBACK_FAILED;
 
@@ -1402,6 +1476,8 @@ struct ChoiceResourceInput {
   std::optional<SceneResourceFile> file;
   std::string bytes;
   bool loaded{};
+  std::shared_ptr<PreparedResource> prepared;
+  bool consumed{};
 
   std::expected<void, ManagedError> load(const SceneResourceOptions &options) {
     ResourceDocument document{identity};
@@ -1433,77 +1509,118 @@ struct ChoiceResourceInput {
   }
 };
 
+std::expected<std::shared_ptr<PreparedResource>, ManagedError>
+prepareChoiceResource(ChoiceResourceInput &input, const SceneResourceOptions &options, ManagedScene &owner,
+                      detail::MountContext &context) {
+  ResourceDocument diagnostic{input.identity};
+
+  if (input.consumed) {
+    return std::unexpected(diagnostic.failure(Code::FACTORY, 0));
+  }
+
+  if (input.prepared) {
+    return input.prepared;
+  }
+
+  if (const auto &registration = detail::ResourceAccess::registrationFailure(options); registration) {
+    auto failure = diagnostic.failure(registration->first, 0, {}, false);
+    failure.cause = registration->second;
+    return std::unexpected(std::move(failure));
+  }
+
+  auto loaded = input.load(options);
+
+  if (!loaded) {
+    return std::unexpected(loaded.error());
+  }
+
+  auto plan = std::make_shared<PreparedResource>(input.identity, options, context.controls);
+
+  plan->self = plan;
+  plan->document.bytes = input.bytes;
+
+  auto prepared = prepareResource(*plan, owner, options, context);
+
+  if (!prepared) {
+    return std::unexpected(prepared.error());
+  }
+
+  input.prepared = plan;
+
+  return plan;
+}
+
 Description<Widget> choiceResource(std::shared_ptr<ChoiceResourceInput> input, SceneResourceOptions options) {
   auto settings = std::make_shared<const SceneResourceOptions>(std::move(options));
   auto recipe = detail::Access::deferControlValidation(detail::Access::forwardOuter(detail::Access::transaction(
     [input, settings](ManagedScene &owner, Node<Widget> parent,
                       detail::MountContext &context) -> std::expected<Node<Widget>, ManagedError> {
-      ResourceDocument document{input->identity};
+      ResourceDocument diagnostic{input->identity};
+
       try {
-        auto loaded = input->load(*settings);
-        if (!loaded) {
-          return std::unexpected(loaded.error());
+        auto prepared = prepareChoiceResource(*input, *settings, owner, context);
+
+        if (!prepared) {
+          return std::unexpected(prepared.error());
         }
-        document.bytes = input->bytes;
-        return compile(owner, document, *settings, parent, context);
+
+        input->consumed = true;
+        auto result = mountResource(**prepared, owner, parent, context);
+        input->prepared.reset();
+
+        return result;
       } catch (const std::bad_alloc &) {
-        auto failure = document.failure(Code::NO_MEMORY, 0);
+        auto failure = diagnostic.failure(Code::NO_MEMORY, 0);
         failure.cause = TreeError::NO_MEMORY;
         return std::unexpected(std::move(failure));
       } catch (const std::filesystem::filesystem_error &failure) {
-        return std::unexpected(document.failure(Code::FILE_IO, 0, failure.code()));
+        return std::unexpected(diagnostic.failure(Code::FILE_IO, 0, failure.code()));
       }
     })));
-  return detail::Access::choiceProbe(
-    std::move(recipe),
-    [input, settings](ControlContext inherited) -> std::expected<std::pair<bool, bool>, ManagedError> {
-      ResourceDocument document{input->identity};
-      try {
-        if (const auto &registration = detail::ResourceAccess::registrationFailure(*settings); registration) {
-          auto failure = document.failure(registration->first, 0, {}, false);
-          failure.cause = registration->second;
-          return std::unexpected(std::move(failure));
-        }
-        auto loaded = input->load(*settings);
-        if (!loaded) {
-          return std::unexpected(loaded.error());
-        }
-        document.bytes = input->bytes;
-        auto effective = *settings;
-        auto controls = settings->controls.value_or(inherited);
-        const bool typed = settings->format == SceneResourceFormat::CONFIGURATION ||
-                           detail::ControlContextAccess::hasUserConfiguration(controls);
-        if (typed) {
-          auto registered = registerSchemas(controls, *settings);
-          if (!registered) {
-            return std::unexpected(registered.error());
-          }
-        }
-        auto parsed = parseResourceDocument(document, effective, controls, typed);
-        if (!parsed) {
-          return std::unexpected(parsed.error());
-        }
-        bool choice{}, host{};
-        for (const auto &node : document.nodes) {
-          if (node.factory.kind == detail::ControlFactoryKind::USER ||
-              node.factory.kind == detail::ControlFactoryKind::EXISTING_BUILTIN) {
-            const auto &entry = detail::ResourceAccess::entry(effective.registry, node.factory.index);
-            choice = choice || entry.declaredChoice;
-            host = host || entry.declaredHost;
-          }
-          choice = choice || node.name == "ComboBox" || node.name == "DropDown" ||
-                   std::ranges::contains(node.lineage, "ComboBox") || std::ranges::contains(node.lineage, "DropDown");
-          host = host || node.name == "OverlayHost" || std::ranges::contains(node.lineage, "OverlayHost");
-        }
-        return std::pair(choice, host);
-      } catch (const std::bad_alloc &) {
-        auto failure = document.failure(Code::NO_MEMORY, 0);
-        failure.cause = TreeError::NO_MEMORY;
-        return std::unexpected(std::move(failure));
-      } catch (const std::filesystem::filesystem_error &failure) {
-        return std::unexpected(document.failure(Code::FILE_IO, 0, failure.code()));
-      }
-    });
+
+  return detail::Access::choiceProbe(std::move(recipe),
+                                     [input, settings](ManagedScene &owner, detail::MountContext &context)
+                                       -> std::expected<std::pair<bool, bool>, ManagedError> {
+                                       ResourceDocument diagnostic{input->identity};
+
+                                       try {
+                                         auto prepared = prepareChoiceResource(*input, *settings, owner, context);
+
+                                         if (!prepared) {
+                                           return std::unexpected(prepared.error());
+                                         }
+
+                                         struct RestoreControls {
+                                           detail::MountContext &context;
+                                           ControlContext inherited;
+                                           ~RestoreControls() {
+                                             context.controls = inherited;
+                                           }
+                                         } restore{context, context.controls};
+
+                                         context.controls = (*prepared)->controls;
+                                         bool needed{}, hosted{};
+
+                                         for (auto &item : (*prepared)->recipes) {
+                                           auto requirements = detail::Access::hostRequirements(item, owner, context);
+
+                                           if (!requirements) {
+                                             return std::unexpected(requirements.error());
+                                           }
+
+                                           needed = needed || requirements->first;
+                                           hosted = hosted || requirements->second;
+                                         }
+
+                                         return std::pair(needed, hosted);
+                                       } catch (const std::bad_alloc &) {
+                                         auto failure = diagnostic.failure(Code::NO_MEMORY, 0);
+                                         failure.cause = TreeError::NO_MEMORY;
+                                         return std::unexpected(std::move(failure));
+                                       } catch (const std::filesystem::filesystem_error &failure) {
+                                         return std::unexpected(diagnostic.failure(Code::FILE_IO, 0, failure.code()));
+                                       }
+                                     });
 }
 } // namespace
 

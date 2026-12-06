@@ -146,7 +146,9 @@ std::expected<Node<T>, ManagedError> detail::mountAt(ManagedScene &scene, Node<W
   try {
     Node<OverlayHost> automaticHost;
 
-    auto needsHost = detail::Access::prepareChoiceHost(description, context.controls);
+    auto layout = detail::Access::prepareMountLayout(description, mountParent, context);
+    auto needsHost = layout ? detail::Access::prepareChoiceHost(description, scene, context)
+                            : std::expected<bool, ManagedError>(std::unexpected(layout.error()));
     if (!needsHost) {
       result = std::unexpected(needsHost.error());
     } else if (*needsHost) {
