@@ -15,6 +15,8 @@ auto scene = ui::scene(ui::button("Save").tooltip("Write changes to disk"));
 
 \include guide_tooltip.cpp
 
+[Скачать полный исходник](../examples/guide_tooltip.cpp).
+
 Соберите `portals_docs_tooltip` с включёнными тестами и запустите в терминале.
 Tab переводит фокус между действиями. Наведите указатель или оставьте фокус на
 Save на 500 миллисекунд, чтобы прочитать Unicode-подсказку. У Export задержка
