@@ -133,7 +133,7 @@ target_sources(portals_core PRIVATE
   src/widgets/scroll_controls_paint.cpp
   src/widgets/scroll_motion.cpp
   src/widgets/scroll_controls_input.cpp)
-target_sources(portals_core PRIVATE src/widgets/dialog.cpp src/widgets/managed_dialog.cpp)
+target_sources(portals_core PRIVATE src/widgets/dialog.cpp src/widgets/managed_dialog.cpp src/widgets/tooltip.cpp)
 target_sources(portals_core PRIVATE src/widgets/message_box.cpp src/widgets/managed_message.cpp)
 target_sources(portals_core PRIVATE src/widgets/toast.cpp src/widgets/managed_toast.cpp)
 target_sources(portals_core PRIVATE src/widgets/key_binding.cpp src/widgets/key_hints.cpp src/widgets/help_view.cpp)
@@ -569,6 +569,13 @@ if(PORTALS_BUILD_TESTS)
   add_executable(portals_docs_toast docs/examples/guide_toast.cpp)
   target_link_libraries(portals_docs_toast PRIVATE portals::core)
   portals_enable_warnings(portals_docs_toast)
+  add_executable(portals_docs_tooltip docs/examples/guide_tooltip.cpp)
+  target_link_libraries(portals_docs_tooltip PRIVATE portals::core)
+  portals_enable_warnings(portals_docs_tooltip)
+  add_executable(portals_docs_tooltip_full examples/tooltip/main.cpp)
+  target_link_libraries(portals_docs_tooltip_full PRIVATE portals::core)
+  portals_enable_warnings(portals_docs_tooltip_full)
+
   add_executable(portals_docs_switch docs/examples/guide_switch.cpp)
   target_link_libraries(portals_docs_switch PRIVATE portals::core)
   portals_enable_warnings(portals_docs_switch)
@@ -1213,6 +1220,7 @@ if(PORTALS_BUILD_TESTS)
     tests/package_consumer/ref_header_order_after.cpp)
   target_sources(portals_ref_headers PRIVATE tests/package_consumer/switch_header.cpp tests/package_consumer/ui_switch_header.cpp)
   target_sources(portals_ref_headers PRIVATE tests/package_consumer/virtual_rows_header.cpp tests/package_consumer/ui_virtual_rows_header.cpp)
+  target_sources(portals_ref_headers PRIVATE tests/package_consumer/tooltip_header.cpp tests/package_consumer/ui_tooltip_header.cpp)
   target_link_libraries(portals_ref_headers PRIVATE portals::core)
   portals_enable_warnings(portals_ref_headers)
   add_test(NAME portals.ref-headers COMMAND portals_ref_headers)
@@ -1453,6 +1461,18 @@ if(PORTALS_BUILD_TESTS)
   set_tests_properties(portals.chart-fine PROPERTIES TIMEOUT 20)
 
   set_tests_properties(portals.chart PROPERTIES TIMEOUT 15)
+
+  add_executable(portals_tooltip_oom tests/tooltip_oom.cpp)
+  target_link_libraries(portals_tooltip_oom PRIVATE portals::core)
+  portals_enable_warnings(portals_tooltip_oom)
+  add_test(NAME portals.tooltip-oom COMMAND portals_tooltip_oom)
+  set_tests_properties(portals.tooltip-oom PROPERTIES TIMEOUT 30)
+
+  add_executable(portals_tooltip tests/tooltip.cpp)
+  target_link_libraries(portals_tooltip PRIVATE portals::core)
+  portals_enable_warnings(portals_tooltip)
+  add_test(NAME portals.tooltip COMMAND portals_tooltip)
+  set_tests_properties(portals.tooltip PROPERTIES TIMEOUT 30)
 
   add_executable(portals_dialog_layout tests/dialog_layout.cpp)
   target_link_libraries(portals_dialog_layout PRIVATE portals::core)
@@ -2236,7 +2256,7 @@ if(PORTALS_BUILD_DOCS)
   set(DOXYGEN_WARN_IF_UNDOC_ENUM_VAL YES)
   set(DOXYGEN_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/docs")
 
-  set(portals_documentation_inputs include docs/switch.md docs/ru/switch.md docs/live-search.md docs/ru/live-search.md docs/form-fields.md docs/ru/form-fields.md docs/find-bar.md docs/ru/find-bar.md docs/control-examples.md docs/ru/control-examples.md docs/actions.md docs/ru/actions.md docs/loading-indicators.md docs/ru/loading-indicators.md docs/theme-selector.md docs/ru/theme-selector.md docs/theme-selection.md docs/ru/theme-selection.md docs/key-help.md docs/ru/key-help.md docs/dialogs.md docs/ru/dialogs.md docs/scroll-controls.md docs/ru/scroll-controls.md docs/wasm-gallery.md docs/ru/wasm-gallery.md docs/first-application.md docs/ru/first-application.md docs/developer-tools.md docs/ru/developer-tools.md docs/developer-tools-build.md docs/ru/developer-tools-build.md docs/developer-tools-measure.md docs/ru/developer-tools-measure.md docs/developer-tools-release.md docs/ru/developer-tools-release.md docs/ru/development.md docs/declarative-reference.md docs/ru/declarative-reference.md docs/ru/compact-examples.md docs/compile-time-pss.md docs/style-layers.md docs/model-queries.md docs/ui-coroutines.md docs/compile-time-styles.md docs/compile-time-scenes.md ReleaseNotes.md docs/index.md docs/reference-map.md docs/guides.md docs/dependencies.md docs/planned-features.md docs/ru/application.md docs/ru/architecture.md docs/ru/bindings-guide.md docs/ru/cell-buffer.md docs/ru/chart.md docs/ru/cli.md docs/ru/compile-time-pss.md docs/ru/compile-time-scenes.md docs/ru/compile-time-styles.md docs/ru/controls.md docs/ru/declarative-ui.md docs/ru/dependencies.md docs/ru/diagnostics.md docs/ru/diff.md docs/ru/editor-history-demo.md docs/ru/editor-history.md docs/ru/examples.md docs/ru/focus.md docs/ru/geometry.md docs/ru/getting-started.md docs/ru/glossary.md docs/ru/grid.md docs/ru/guides.md docs/ru/index.md docs/ru/input.md docs/ru/layout.md docs/ru/limitations.md docs/ru/line-edit.md docs/ru/managed-controls.md docs/ru/model-queries.md docs/ru/model.md docs/ru/package.md docs/ru/planned-features.md docs/ru/property.md docs/ru/reference-map.md docs/ru/render.md docs/ru/scene-loading-guide.md docs/ru/scheduler.md docs/ru/scroll.md docs/ru/style-layers.md docs/ru/styles.md docs/ru/styling-guide.md docs/ru/terminal-probe.md docs/ru/terminal.md docs/ru/text-history.md docs/ru/text-property.md docs/ru/text.md docs/ru/themes-guide.md docs/ru/ui-coroutines.md docs/ru/virtual-list.md docs/ru/virtual-preparation.md docs/ru/virtual-table.md docs/ru/widget-tree.md docs/glossary.md docs/styling-guide.md docs/themes-guide.md docs/bindings-guide.md docs/scene-loading-guide.md docs/development.md docs/releasing.md docs/geometry.md docs/text.md docs/cell-buffer.md docs/render.md docs/diff.md docs/testing.md docs/scheduler.md docs/widget-tree.md docs/layout.md docs/grid.md docs/property.md docs/diagnostics.md docs/focus.md docs/model.md docs/input.md docs/terminal.md docs/terminal-probe.md docs/controls.md docs/line-edit.md docs/virtual-list.md docs/virtual-table.md docs/scroll.md docs/chart.md
+  set(portals_documentation_inputs include docs/tooltips.md docs/ru/tooltips.md docs/switch.md docs/ru/switch.md docs/live-search.md docs/ru/live-search.md docs/form-fields.md docs/ru/form-fields.md docs/find-bar.md docs/ru/find-bar.md docs/control-examples.md docs/ru/control-examples.md docs/actions.md docs/ru/actions.md docs/loading-indicators.md docs/ru/loading-indicators.md docs/theme-selector.md docs/ru/theme-selector.md docs/theme-selection.md docs/ru/theme-selection.md docs/key-help.md docs/ru/key-help.md docs/dialogs.md docs/ru/dialogs.md docs/scroll-controls.md docs/ru/scroll-controls.md docs/wasm-gallery.md docs/ru/wasm-gallery.md docs/first-application.md docs/ru/first-application.md docs/developer-tools.md docs/ru/developer-tools.md docs/developer-tools-build.md docs/ru/developer-tools-build.md docs/developer-tools-measure.md docs/ru/developer-tools-measure.md docs/developer-tools-release.md docs/ru/developer-tools-release.md docs/ru/development.md docs/declarative-reference.md docs/ru/declarative-reference.md docs/ru/compact-examples.md docs/compile-time-pss.md docs/style-layers.md docs/model-queries.md docs/ui-coroutines.md docs/compile-time-styles.md docs/compile-time-scenes.md ReleaseNotes.md docs/index.md docs/reference-map.md docs/guides.md docs/dependencies.md docs/planned-features.md docs/ru/application.md docs/ru/architecture.md docs/ru/bindings-guide.md docs/ru/cell-buffer.md docs/ru/chart.md docs/ru/cli.md docs/ru/compile-time-pss.md docs/ru/compile-time-scenes.md docs/ru/compile-time-styles.md docs/ru/controls.md docs/ru/declarative-ui.md docs/ru/dependencies.md docs/ru/diagnostics.md docs/ru/diff.md docs/ru/editor-history-demo.md docs/ru/editor-history.md docs/ru/examples.md docs/ru/focus.md docs/ru/geometry.md docs/ru/getting-started.md docs/ru/glossary.md docs/ru/grid.md docs/ru/guides.md docs/ru/index.md docs/ru/input.md docs/ru/layout.md docs/ru/limitations.md docs/ru/line-edit.md docs/ru/managed-controls.md docs/ru/model-queries.md docs/ru/model.md docs/ru/package.md docs/ru/planned-features.md docs/ru/property.md docs/ru/reference-map.md docs/ru/render.md docs/ru/scene-loading-guide.md docs/ru/scheduler.md docs/ru/scroll.md docs/ru/style-layers.md docs/ru/styles.md docs/ru/styling-guide.md docs/ru/terminal-probe.md docs/ru/terminal.md docs/ru/text-history.md docs/ru/text-property.md docs/ru/text.md docs/ru/themes-guide.md docs/ru/ui-coroutines.md docs/ru/virtual-list.md docs/ru/virtual-preparation.md docs/ru/virtual-table.md docs/ru/widget-tree.md docs/glossary.md docs/styling-guide.md docs/themes-guide.md docs/bindings-guide.md docs/scene-loading-guide.md docs/development.md docs/releasing.md docs/geometry.md docs/text.md docs/cell-buffer.md docs/render.md docs/diff.md docs/testing.md docs/scheduler.md docs/widget-tree.md docs/layout.md docs/grid.md docs/property.md docs/diagnostics.md docs/focus.md docs/model.md docs/input.md docs/terminal.md docs/terminal-probe.md docs/controls.md docs/line-edit.md docs/virtual-list.md docs/virtual-table.md docs/scroll.md docs/chart.md
     docs/notifications.md docs/ru/notifications.md
     docs/compact-primitives.md docs/ru/compact-primitives.md docs/styles.md docs/legacy.md docs/managed-controls.md docs/radio-group.md docs/ru/radio-group.md docs/declarative-ui.md docs/data-presentation.md docs/ru/data-presentation.md docs/text-property.md docs/text-history.md docs/editor-history.md docs/editor-history-demo.md docs/compact-examples.md docs/compactness.md docs/quality.md tools/compactness/compactness.hpp docs/managed-performance.md docs/package.md docs/application.md docs/virtual-preparation.md docs/examples.md docs/architecture.md docs/getting-started.md docs/limitations.md docs/api-design.md fuzz/README.md
     tools/benchmarks/README.md vendor/utf8proc/README.md vendor/utf8proc/LICENSE.md vendor/textual/README.md vendor/monocypher/README.md vendor/monocypher/LICENCE.md vendor/doctest/README.md vendor/pfr/README.md vendor/lyra/README.md vendor/whatwg-encoding/README.md docs/cli.md)
@@ -2400,4 +2420,10 @@ endif()
 
 if(PORTALS_BUILD_FUZZERS)
   add_subdirectory(fuzz)
+endif()
+
+if(PORTALS_BUILD_EXAMPLES)
+  add_executable(portals_tooltip_example examples/tooltip/main.cpp)
+  target_link_libraries(portals_tooltip_example PRIVATE portals::core)
+  portals_enable_warnings(portals_tooltip_example)
 endif()

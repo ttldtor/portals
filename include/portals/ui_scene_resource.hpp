@@ -56,6 +56,7 @@ struct SceneResourceArguments {
   std::optional<std::string> classes; ///< Owning literal class list; absent preserves factory classes, empty clears.
   std::optional<std::int32_t> weight; ///< Node-local positive Spacer weight; absent means one.
   std::optional<std::int32_t> cells;  ///< Node-local nonnegative Spacing cells; absent means zero.
+  std::optional<std::string> tooltip; ///< Owning UTF-8 hint; absent preserves a factory attachment, empty clears it.
 };
 
 namespace detail {
@@ -291,6 +292,7 @@ private:
       const auto visible = arguments.visible;
       const auto enabled = arguments.enabled;
       const auto classes = arguments.classes;
+      const auto tooltip = arguments.tooltip;
       const auto materialized = detail::controlSettingsPresenceSet(arguments.settings);
       std::optional<ControlSettings> bindingSettings;
 
@@ -465,6 +467,10 @@ private:
       if constexpr (detail::IsChart<T>::value) {
         detail::Access::chartSettings(
           *recipe, {.mode = mode, .chartGlyphSet = chartGlyphSet, .candleGap = candleGap, .yRange = yRange});
+      }
+
+      if (tooltip) {
+        (void)std::move(*recipe).tooltip(*tooltip);
       }
 
       if (visible) {

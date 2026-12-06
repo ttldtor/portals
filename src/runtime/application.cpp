@@ -541,7 +541,7 @@ struct Application::State::Run {
   DiagnosticContext pendingContext;
   std::size_t byteOffset{}, eventOffset{};
   SchedulerTime arrival{}, nextFrame{};
-  bool ending{}, finished{}, drain{};
+  bool ending{}, finished{}, drain{}, hoverMotionEnabled{};
   const std::uint32_t frameInterval;
 
   static InputOptions inputOptions(const State &owner) {
@@ -840,6 +840,11 @@ struct Application::State::Run {
 
       require(scene.afterDispatch(app));
       app.prepareBackground(scene, state.ready != nullptr);
+
+      if (!state.stop.stop_requested() && !hoverMotionEnabled && scene.requiresHoverMotion()) {
+        hoverMotionEnabled =
+          require(state.ready ? state.ready->enableHoverMotion() : state.legacy->enableHoverMotion());
+      }
     }
 
     return !dispatched.stopped && !state.stop.stop_requested();
@@ -1040,12 +1045,24 @@ bool ApplicationScene::usesGeometrySnapshot() const noexcept {
   return false;
 }
 
+bool ApplicationScene::requiresHoverMotion() const noexcept {
+  return false;
+}
+
 bool ApplicationScene::requiresPointerMotion() const noexcept {
   return false;
 }
 
 std::expected<void, TerminalError> ApplicationTerminal::protocol(const InputProtocolEvent &) {
   return {};
+}
+
+std::expected<bool, TerminalError> ApplicationTerminal::enableHoverMotion() {
+  return true;
+}
+
+std::expected<bool, TerminalError> ApplicationReadyTerminal::enableHoverMotion() {
+  return true;
 }
 
 std::expected<void, TerminalError> ApplicationTerminal::pointerMetrics(bool) {
@@ -1243,7 +1260,7 @@ std::expected<ApplicationStats, ApplicationError> Application::run(ApplicationSc
 
     auto opened = openNativeApplicationTerminal(handles, state_->options.terminal, state_->options.outputSlice,
                                                 state_->options.nativeMouseReporting, state_->options.nativeScreen,
-                                                buttonMotion, pointer);
+                                                buttonMotion, pointer, scene.requiresHoverMotion());
 
     if (!opened) {
       state_->ran = true;

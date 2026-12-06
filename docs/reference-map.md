@@ -50,7 +50,7 @@ Use style layers when palette changes must preserve application and user overrid
 - [Menus](menus.md): shared commands with keyboard and mouse selection.
 - [Virtual lists](virtual-list.md), [virtual tables](virtual-table.md), [interactive virtual rows](virtual-rows.md).
 - [Retained-content scrolling](scroll-controls.md), [virtual-data scrolling](scroll.md).
-- [Dialogs](dialogs.md), [notifications](notifications.md), [keyboard help](key-help.md).
+- [Tooltips](tooltips.md), [Dialogs](dialogs.md), [notifications](notifications.md), [keyboard help](key-help.md).
 - [Theme preview](theme-selection.md), [theme selector](theme-selector.md).
 - [UI coroutines](ui-coroutines.md), [scheduler](scheduler.md).
 

@@ -609,7 +609,16 @@ struct Access {
   template <class T> static bool needsGridContext(const Description<T> &description);
   /// @cond INTERNAL
   template <class T> static bool needsChoiceHost(const Description<T> &description);
-  template <class T> static std::expected<bool, ManagedError> prepareChoiceHost(Description<T> &, ControlContext);
+  template <class T>
+  static std::expected<void, ManagedError> prepareMountLayout(Description<T> &, Node<Widget>, MountContext &);
+  template <class T, class Source> static void tooltipSource(Description<T> &, Source);
+  template <class T>
+  static std::expected<std::pair<bool, bool>, ManagedError> hostRequirements(Description<T> &, ManagedScene &,
+                                                                             MountContext &);
+  template <class T>
+  static std::expected<bool, ManagedError> prepareChoiceHost(Description<T> &, ManagedScene &, MountContext &);
+  static std::expected<void, ManagedError> attachTooltip(ManagedScene &, Node<Widget>,
+                                                         const portals::detail::TooltipSpec &, MountContext &);
   template <class T, class Probe> static Description<T> choiceProbe(Description<T>, Probe);
   template <class T> static Description<T> choiceHost(Description<T> description, bool explicitHost = false);
   /// @endcond

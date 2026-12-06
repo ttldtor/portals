@@ -279,10 +279,10 @@ std::string observedNativeQueries;
 std::expected<std::unique_ptr<ApplicationTerminal>, TerminalError>
 openMouseTestTerminal(Pty &pty, TerminalOptions options = {}, std::chrono::milliseconds timeout = 100ms,
                       std::string replies = std::string(ENCODING_REPLIES), bool buttonMotion = false,
-                      int motionStatus = 2) {
+                      int motionStatus = 2, bool hoverMotion = false) {
   observedNativeQueries.clear();
-  if (buttonMotion && motionStatus >= 0) {
-    replies += "\x1b[?1002;" + std::to_string(motionStatus) + "$y";
+  if ((buttonMotion || hoverMotion) && motionStatus >= 0) {
+    replies += std::string(hoverMotion ? "\x1b[?1003;" : "\x1b[?1002;") + std::to_string(motionStatus) + "$y";
   }
   std::jthread responder([&] {
     std::string received;
@@ -291,7 +291,9 @@ openMouseTestTerminal(Pty &pty, TerminalOptions options = {}, std::chrono::milli
     while (Clock::now() < deadline) {
       received += drainOutput(pty);
 
-      if (received.find(buttonMotion ? "\x1b[?1002$p" : "\x1b[?1016$p") != std::string::npos) {
+      if (received.find(hoverMotion    ? "\x1b[?1003$p"
+                        : buttonMotion ? "\x1b[?1002$p"
+                                       : "\x1b[?1016$p") != std::string::npos) {
         observedNativeQueries = received;
         // Deliberately split replies across native reads; preserve ordinary input.
         for (const char byte : replies) {
@@ -308,6 +310,11 @@ openMouseTestTerminal(Pty &pty, TerminalOptions options = {}, std::chrono::milli
       std::this_thread::yield();
     }
   });
+
+  if (hoverMotion) {
+    return openNativeApplicationTerminal(pty.handles(), options, timeout, true, NativeScreenMode::MAIN_SCREEN,
+                                         buttonMotion, NativePointerOptions{NativePointerPolicy::OFF}, true);
+  }
 
   return buttonMotion
            ? openNativeApplicationTerminal(pty.handles(), options, timeout, true, NativeScreenMode::MAIN_SCREEN, true)
@@ -839,6 +846,216 @@ void managedMouse() {
   }
 
   check(drainOutput(pty).ends_with("r") && pty.restored(), "managed destructor restores without explicit close");
+}
+
+struct HoverCapture {
+  std::unique_ptr<Scheduler> scheduler = Scheduler::create().value();
+  std::unique_ptr<WidgetTree> tree = WidgetTree::create(*scheduler).value();
+  Node<Widget> root = tree->root().value();
+  Node<Widget> owner = tree->emplace<Widget>(root).value();
+  std::unique_ptr<EventRouter> router = EventRouter::create(*tree).value();
+  PointerCapture capture;
+  int releases{};
+  ActionBinding binding;
+
+  explicit HoverCapture(PointerCaptureCapabilities capabilities) {
+    router->setPointerCaptureCapabilities(capabilities).value();
+
+    const auto bounds = CellRect::from({}, {80, 25}).value();
+    tree->arrange(root, bounds, bounds).value();
+    tree->arrange(owner, CellRect::from({}, {4, 2}).value(), bounds).value();
+    binding = router
+                ->bind(
+                  owner,
+                  [&](Widget &, const RoutedEvent &event) {
+                    if (const auto *mouse = std::get_if<MouseInputEvent>(&event)) {
+                      if (mouse->action == MouseAction::PRESS) {
+                        capture = router->capturePointer(owner).value();
+                      } else if (mouse->action == MouseAction::RELEASE) {
+                        ++releases;
+                      }
+                    }
+                    return EventReply::HANDLED;
+                  },
+                  false)
+                .value();
+  }
+};
+
+std::optional<MouseInputEvent> readHoverMouse(Pty &pty, ApplicationTerminal &terminal, InputDecoder &decoder,
+                                              std::string_view bytes) {
+  check(::write(pty.master.get(), bytes.data(), bytes.size()) == static_cast<ssize_t>(bytes.size()),
+        "peer injects one physical SGR button transition");
+  const auto deadline = Clock::now() + 200ms;
+
+  while (Clock::now() < deadline) {
+    auto batch = terminal.read(Clock::now() + 20ms, {});
+    check(!batch.coordinate_mode, "tracking-only request emits no coordinate notice");
+
+    if (batch.error) {
+      check(false, "tracking-only native read succeeds");
+      return {};
+    }
+
+    std::size_t offset{};
+
+    while (offset < batch.bytes.size()) {
+      auto step = decoder.next(std::string_view(batch.bytes).substr(offset), 0);
+
+      if (!step || !step->consumed) {
+        return {};
+      }
+
+      offset += step->consumed;
+
+      if (step->event) {
+        if (const auto *mouse = std::get_if<MouseInputEvent>(&*step->event)) {
+          return *mouse;
+        }
+      }
+    }
+  }
+
+  return {};
+}
+
+void lateHoverTransitions() {
+  for (const bool pixels : {false, true}) {
+    Pty pty;
+    PrecisionHost host(pty);
+    NativePointerOptions pointer;
+
+    pointer.policy = pixels ? NativePointerPolicy::AUTO : NativePointerPolicy::OFF;
+    pointer.ordering = NativeInputOrder::FIFO;
+    auto opened =
+      openNativeApplicationTerminal(pty.handles(), {}, 300ms, true, NativeScreenMode::MAIN_SCREEN, true, pointer);
+    check(opened.has_value(), "late-hover fixture opens in its initial encoding");
+
+    if (!opened) {
+      host.stop();
+      continue;
+    }
+
+    auto &terminal = **opened;
+    check(terminal.terminalReports() == pixels, "fixture negotiated the requested initial cell or pixel encoding");
+    for (int batch = 0; batch < 8; ++batch) {
+      if (terminal.read(Clock::now() + 1ms, {}).status == TerminalStatus::DEADLINE) {
+        break;
+      }
+    }
+
+    InputOptions limits;
+    limits.max_digits = 4;
+    limits.max_parameters = 3;
+    limits.max_sequence_bytes = 16;
+    auto decoder = InputDecoder::create(limits).value();
+
+    if (pixels) {
+      decoder.setPointerContext({InputCoordinateMode::PIXEL, 80, 25, 800, 500, 1});
+    }
+
+    HoverCapture held(terminal.pointerCaptureCapabilities());
+    auto press = readHoverMouse(pty, terminal, decoder, "\x1b[<0;1;1M");
+    check(press.has_value(), "native held-button press survives narrow decoder limits");
+
+    if (press) {
+      held.router->dispatch(*press).value();
+    }
+
+    check(held.router->pointerCapture().value() == held.owner, "press owns capture before late hover");
+    terminal.submit("before-hover").value();
+    check(terminal.flush(Clock::now() + 100ms, {}).completed == std::string_view("before-hover").size(),
+          "old frame is complete before tracking control");
+#ifdef PORTALS_TEST_WRAP_TERMIOS
+    const auto writes = native_write_calls;
+#endif
+    auto accepted = terminal.enableHoverMotion();
+    check(accepted && *accepted, "late hover accepts one ordered tracking-only request");
+#ifdef PORTALS_TEST_WRAP_TERMIOS
+    check(native_write_calls == writes, "late hover request performs no synchronous output");
+#endif
+    terminal.submit("after-hover").value();
+    auto release = readHoverMouse(pty, terminal, decoder, "\x1b[<0;99;99m");
+
+    if (release) {
+      held.router->dispatch(*release).value();
+    }
+
+    check(release && held.releases == 1 && held.router->pointerCapture().value() == Node<Widget>{},
+          "physical release still reaches and ends held capture outside its owner");
+    auto flushed = terminal.flush(Clock::now() + 100ms, {});
+    check(!flushed.error && flushed.completed == std::string_view("after-hover").size() && flushed.pending == 0,
+          "control bytes stay outside deferred frame accounting");
+    check(terminal.close().has_value() && pty.restored(), "late hover restores original native session");
+    host.stop();
+
+    const auto begin = host.output.find("before-hover");
+    const auto after = host.output.find("after-hover", begin);
+    const auto control = begin == std::string::npos || after == std::string::npos
+                           ? std::string_view{}
+                           : std::string_view(host.output)
+                               .substr(begin + std::string_view("before-hover").size(),
+                                       after - begin - std::string_view("before-hover").size());
+    check(control == "\x1b[?1003h", "late hover changes only tracking, without queries or encoding reset");
+    check(host.output.find("\x1b[?9;1000;1001;1002;1003r") != std::string::npos,
+          "late hover restores the initially saved tracking batch");
+  }
+}
+
+void managedHoverMotion() {
+  Pty pty;
+  auto opened = openMouseTestTerminal(pty, {}, 100ms, std::string(ENCODING_REPLIES), false, 2, true);
+
+  check(opened.has_value(), "hover native transport opens");
+
+  if (!opened) {
+    return;
+  }
+
+  const auto startup = drainOutput(pty);
+
+  check(observedNativeQueries.find("\x1b[?1003$p") != std::string::npos &&
+          observedNativeQueries.find("\x1b[?1002$p") == std::string::npos,
+        "hover queries its selected tracking mode");
+  check(startup.find("\x1b[?1003;1006h") != std::string::npos && startup.find("\x1b[?1002;1006h") == std::string::npos,
+        "hover enables unbuttoned SGR motion");
+  check((*opened)->close().has_value(), "hover closes");
+  check(drainOutput(pty).find("\x1b[?9;1000;1001;1002;1003r") != std::string::npos && pty.restored(),
+        "hover restores all tracking and native modes");
+
+  auto disabled = openNativeApplicationTerminal(pty.handles(), {}, 100ms, false, NativeScreenMode::MAIN_SCREEN, false,
+                                                NativePointerOptions{NativePointerPolicy::OFF}, true);
+
+  check(disabled.has_value() && drainOutput(pty).empty(), "mouse opt-out overrides hover without protocol changes");
+
+  if (disabled) {
+    check((*disabled)->close().has_value() && pty.restored(), "hover opt-out restores native modes");
+  }
+}
+
+void managedHoverPrecision() {
+  Pty pty;
+  PrecisionHost host(pty);
+  NativePointerOptions pointer;
+
+  pointer.ordering = NativeInputOrder::FIFO;
+
+  auto opened =
+    openNativeApplicationTerminal(pty.handles(), {}, 300ms, true, NativeScreenMode::MAIN_SCREEN, false, pointer, true);
+
+  check(opened.has_value(), "hover supports optional precise coordinates");
+
+  if (opened) {
+    check((*opened)->close().has_value() && pty.restored(), "precise hover restores native state");
+  }
+
+  host.stop();
+
+  check(host.output.find("\x1b[?1003;1006h") != std::string::npos &&
+          host.output.find("\x1b[?1016h\x1b[?1003h") != std::string::npos,
+        "cell and precise hover keep all-motion tracking");
+  check(host.output.find("\x1b[?9;1000;1001;1002;1003r") != std::string::npos,
+        "precise hover restores saved tracking modes");
 }
 
 void managedButtonMotion() {
@@ -1846,6 +2063,9 @@ int run() {
   managedPrecision();
   managedInitialPixels();
   precisionWriteFailures();
+  managedHoverMotion();
+  lateHoverTransitions();
+  managedHoverPrecision();
   managedButtonMotion();
   confirmedButtonMotion();
   managedMouseQueries();
@@ -1869,6 +2089,12 @@ int main(int argc, char **argv) {
   if (argc == 3 && std::string_view(argv[1]) == "--native-mouse-modes") {
     alarm(8);
     return nativeMouseModes(argv[2]);
+  }
+
+  if (argc == 2 && std::string_view(argv[1]) == "--late-hover-only") {
+    alarm(8);
+    lateHoverTransitions();
+    return failures == 0 ? 0 : 1;
   }
 
   // Only the fixture child owns PTYs, signals and descriptors. Its watchdog also

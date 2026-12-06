@@ -29,6 +29,7 @@
 #include <portals/style_source.hpp>
 #include <portals/text_transform.hpp>
 #include <portals/toast.hpp>
+#include <portals/tooltip.hpp>
 #include <portals/virtual_preparation.hpp>
 
 #include <array>
@@ -179,6 +180,7 @@ struct ScrollIntentRecord;
 struct ManagedScrollTestAccess;
 struct DialogHostRecord;
 struct DialogRecord;
+struct PassiveDialogGeometry;
 struct MessageRecord;
 struct MessageRequest;
 struct NotificationRecord;
@@ -1390,6 +1392,14 @@ public:
    * @return Checked registration errors; failure publishes no host.
    */
   std::expected<void, ManagedError> overlayHost(Node<OverlayHost> host, Node<Widget> body);
+  /** @brief Attach an owning passive tooltip to a live control in the existing overlay host.
+   * @param node Anchor whose effective focus/hover and lifetime control the tooltip.
+   * @param text Complete plain UTF-8 source, copied before return; empty is a checked no-op.
+   * @param options Nonnegative delay and positive maximum width in cells.
+   * @return Typed bind/tree/text/allocation error; existing attachments are unchanged on failure.
+   * Duplicate nonempty attachment is INVALID_ARGUMENT. Low-level callers register their host first.
+   */
+  std::expected<void, ManagedError> tooltip(Node<Widget> node, std::string_view text, TooltipOptions options = {});
   /** @brief Register an initially hidden layer under the declared host.
    * @param node Exact full-host dialog root.
    * @param panel Its sole opaque panel child.
@@ -1925,6 +1935,8 @@ public:
    * including hidden, disabled or read-only controls; ordinary scenes return false without a walk.
    */
   bool requiresPointerMotion() const noexcept override;
+  /** @return True when a registered tooltip requests optional unbuttoned motion from the native adapter. */
+  bool requiresHoverMotion() const noexcept override;
 
   /** @brief Read an owning final arranged value without performing layout or reporting errors.
    * @param node Full identity of a managed widget in this scene.
@@ -2355,9 +2367,15 @@ private:
                                               const detail::ToastPayload &payload, NodeId node,
                                               bool alert) const noexcept;
   Invalidation invalidateNotificationStyles() noexcept;
-  std::expected<void, TreeError> changeDialog(Node<Widget> node, bool open, DialogDismissReason reason);
-  std::expected<void, ManagedError> dialogCommand(Node<Widget> node, bool opening, DialogDismissReason reason);
+  std::expected<void, TreeError> changeDialog(Node<Widget> node, bool open, DialogDismissReason reason,
+                                              detail::PassiveDialogGeometry *geometry = nullptr);
+  std::expected<void, ManagedError> dialogCommand(Node<Widget> node, bool opening, DialogDismissReason reason,
+                                                  detail::PassiveDialogGeometry *geometry = nullptr);
+  bool tooltipGeometryCurrent(const detail::PassiveDialogGeometry &geometry) const noexcept;
   std::expected<void, TreeError> prepareDialogs();
+  std::expected<void, TreeError> prepareTooltips();
+  std::expected<void, TreeError> removeTooltips(Node<Widget> root);
+  std::expected<void, TreeError> tooltipInput(const InputEvent &event);
   bool modalDialogInput();
   void retireDialogs() noexcept;
   std::expected<Node<Widget>, ManagedError> makeDialogPanel(Node<Dialog> node, BorderOptions options);
@@ -3002,6 +3020,7 @@ private:
   std::size_t changeHandlers_{};
   std::vector<std::shared_ptr<LayoutRecord>> layouts_ = std::vector<std::shared_ptr<LayoutRecord>>(0);
   std::shared_ptr<detail::DialogHostRecord> dialogs_;
+  std::shared_ptr<detail::TooltipStore> tooltips_;
   std::vector<std::shared_ptr<detail::MessageRecord>> messages_ =
     std::vector<std::shared_ptr<detail::MessageRecord>>(0);
   std::vector<std::shared_ptr<detail::MessageRequest>> messageRequests_ =

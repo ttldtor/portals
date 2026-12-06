@@ -131,6 +131,12 @@ public:
    * @return Success or a typed transition failure; this hook never waits for I/O.
    */
   virtual std::expected<void, TerminalError> pointerMetrics(bool usable);
+  /** @brief Request unbuttoned motion without waiting; false asks the existing loop to retry.
+   * Native adapters serialize a tracking-only request, preserving the coordinate encoding and capture.
+   * Default true is a host-managed no-op, not a hardware-capability declaration.
+   * @return Accepted request, pending retry, or the original transport error.
+   */
+  virtual std::expected<bool, TerminalError> enableHoverMotion();
   /** @return Whether the adapter needs ordered terminal-report decoding; default is false. */
   virtual bool terminalReports() const noexcept;
 
@@ -178,6 +184,12 @@ public:
    * @return Success or a host transition error; default requests no work and performs no I/O.
    */
   virtual std::expected<void, TerminalError> pointerMetrics(bool usable);
+  /** @brief Request unbuttoned motion without waiting; false asks the existing loop to retry.
+   * Native adapters serialize a tracking-only request, preserving the coordinate encoding and capture.
+   * Default true is a host-managed no-op, not a hardware-capability declaration.
+   * @return Accepted request, pending retry, or the original transport error.
+   */
+  virtual std::expected<bool, TerminalError> enableHoverMotion();
 
   /** @return Current nonnegative viewport, or its original error, without waiting. */
   virtual std::expected<CellSize, TerminalError> size() const = 0;
@@ -271,6 +283,23 @@ openNativeApplicationTerminal(NativeTerminalHandles handles, TerminalOptions opt
                               std::chrono::milliseconds modeTimeout, bool mouseReporting, NativeScreenMode screen,
                               bool buttonMotion, NativePointerOptions pointer);
 
+/** @brief Open the native adapter with explicit unbuttoned hover tracking.
+ * @param handles Exclusively borrowed native input/output handles.
+ * @param options Bounded native I/O policy.
+ * @param modeTimeout Setup/restoration budget in milliseconds.
+ * @param mouseReporting Enable managed mouse input.
+ * @param screen Main or alternate screen ownership policy.
+ * @param buttonMotion Request held-button motion.
+ * @param pointer Precise coordinate negotiation policy.
+ * @param hoverMotion Request unbuttoned motion through POSIX tracking mode 1003.
+ * @return Same checked acquisition/cleanup result as the legacy overload.
+ * Hover uses existing tracking save/restore and does not change mouse-disabled sessions.
+ */
+[[nodiscard]] std::expected<std::unique_ptr<ApplicationTerminal>, TerminalError>
+openNativeApplicationTerminal(NativeTerminalHandles handles, TerminalOptions options,
+                              std::chrono::milliseconds modeTimeout, bool mouseReporting, NativeScreenMode screen,
+                              bool buttonMotion, NativePointerOptions pointer, bool hoverMotion);
+
 class Application;
 
 /** @brief Borrowed scene extension; bindings/models/providers belong to the caller.
@@ -314,6 +343,10 @@ public:
    * ApplicationOptions::nativeMouseReporting=false or dynamically change an already opened transport.
    */
   virtual bool requiresPointerMotion() const noexcept;
+  /** @return True for unbuttoned hover motion; sampled before native open and after dispatch, default false.
+   * Native mouse reporting remains optional; existing scenes keep their tracking mode.
+   */
+  virtual bool requiresHoverMotion() const noexcept;
   /** @return True when the scene requires background work; default false.
    * Synchronous run creates a default pool before native open. A ready host must inject its own
    * executor. The requirement is sampled before scene callbacks and does not change mid-session.

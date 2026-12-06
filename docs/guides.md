@@ -59,7 +59,7 @@ The [first application](first-application.md) develops a quick-note form in four
 
 ## Common interaction patterns
 
-[Dialogs](dialogs.md) · [Notifications](notifications.md) · [Keyboard help](key-help.md) · [Theme preview](theme-selection.md) · [Theme selector](theme-selector.md)
+[Tooltips](tooltips.md) · [Dialogs](dialogs.md) · [Notifications](notifications.md) · [Keyboard help](key-help.md) · [Theme preview](theme-selection.md) · [Theme selector](theme-selector.md)
 
 ## Examples
 
