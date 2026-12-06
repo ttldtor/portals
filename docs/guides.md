@@ -30,7 +30,8 @@ The [first application](first-application.md) develops a quick-note form in four
 | Change a control through a reference | [Control references](text-property.md) |
 | Keep text bookmarks through edits | [Text anchors](text-anchors.md) |
 | Save navigation metadata across reopen | [Navigation checkpoints](navigation-checkpoint.md) |
-| Edit text | [LineEdit](line-edit.md) |
+| Edit a single line | [LineEdit](line-edit.md) |
+| Edit a finite multiline document | [TextArea](text-area.md) |
 | Enter a required text shape | [MaskedInput](masked-input.md) |
 | Adjust a bounded numeric value | [Numeric sliders](sliders.md) |
 | Enter a bounded numeric value | [Numeric editors](spin-boxes.md) |

@@ -109,12 +109,44 @@ struct TextSelection {
   bool operator==(const TextSelection &other) const noexcept = default;
 };
 
+/** @brief Owning scalar observation of one live document attachment; contains no UI references. */
+struct FiniteTextViewSnapshot {
+  ModelResource resource;              ///< Exact document identity and compatible-history generation.
+  std::uint64_t revision{};            ///< Revision qualifying every byte coordinate below.
+  std::uint64_t viewIdentity{};        ///< Nonzero document-local lifetime identity; never reused.
+  std::uint64_t selectionGeneration{}; ///< Monotonic attachment change generation, including source/anchor changes.
+  TextSelection selection;             ///< This attachment's independent extended-grapheme endpoints.
+  std::size_t firstVisibleByte{};      ///< Mapped top source anchor; layout geometry remains view-owned.
+  PositionResolution mapping{PositionResolution::UNAVAILABLE}; ///< Last mapping/fallback outcome; never stale EXACT.
+  bool live{}; ///< False after the document is destroyed; historical coordinates remain qualified.
+  /** @param other Qualified observation to compare. @return Equality of every scalar field. */
+  bool operator==(const FiniteTextViewSnapshot &other) const noexcept = default;
+};
+
+/** @brief View-owned attachment metadata; the document retains only a weak registration.
+ * No widget, callback, source buffer or owning document reference is retained.
+ * All access is serialized by the document's UI owner, including destruction.
+ */
+class FiniteTextView {
+public:
+  /** @return Owning exact-qualified selection/anchor snapshot without allocation or synchronization. */
+  FiniteTextViewSnapshot snapshot() const noexcept;
+  FiniteTextView(const FiniteTextView &) = delete;
+  FiniteTextView &operator=(const FiniteTextView &) = delete;
+
+private:
+  friend class FiniteTextDocument;
+  explicit FiniteTextView(FiniteTextViewSnapshot snapshot) noexcept;
+  FiniteTextViewSnapshot snapshot_;
+};
+
 /** @brief Explicit finite-buffer adapter configuration; not a windowed editor. */
 struct FiniteTextDocumentOptions {
   TextHistoryOptions history; ///< Existing bounded Undo/Redo; content tokens are enabled by this adapter.
   TextAnchorOptions anchors;  ///< Metadata proof capacity independent of text/history size.
   WidthPolicy widthPolicy;    ///< Existing Unicode/display validation policy.
   TextLimits limits;          ///< Existing finite whole-buffer admission limits.
+  std::size_t maxViews{32};   ///< Positive bound on simultaneous weakly registered view lifetimes.
 };
 
 /** @brief Owning save acknowledgement qualification; retains target metadata, never document bytes.
@@ -174,7 +206,41 @@ public:
    */
   std::expected<void, TextDocumentError> replace(std::size_t begin, std::size_t end, std::string_view replacement,
                                                  TextHistoryKind kind = TextHistoryKind::PROGRAMMATIC);
-  /** @return Success or EMPTY/technical failure; restores text and session selection. */
+  /** @param selection Initial independent byte-boundary selection.
+   * @param firstVisibleByte Initial byte-boundary top source anchor, independent of geometry.
+   * @return View-owned attachment or checked failure; dead registrations are pruned on success.
+   * No callbacks run. The document stores weak ownership only; identity is never reused.
+   */
+  std::expected<std::shared_ptr<FiniteTextView>, TextDocumentError> attachView(TextSelection selection = {},
+                                                                               std::size_t firstVisibleByte = 0);
+  /** @param view Live attachment returned by this document.
+   * @param selection New explicit extended-grapheme endpoints in the current revision.
+   * @return Success or checked failure; success ends grouping, without a text revision/history record.
+   */
+  std::expected<void, TextDocumentError> setViewSelection(const std::shared_ptr<FiniteTextView> &view,
+                                                          TextSelection selection) noexcept;
+  /** @param view Live attachment returned by this document.
+   * @param firstVisibleByte Explicit current byte-boundary top anchor.
+   * @return Success or checked failure; never changes selection, history or source revision.
+   */
+  std::expected<void, TextDocumentError> setViewAnchor(const std::shared_ptr<FiniteTextView> &view,
+                                                       std::size_t firstVisibleByte) noexcept;
+  /** @param view Original initiating live attachment; its selection is retained in the shared history.
+   * @param begin Inclusive source-byte extended-grapheme boundary.
+   * @param end Exclusive source-byte extended-grapheme boundary.
+   * @param replacement Borrowed raw UTF-8 bytes copied before publication; no newline normalization.
+   * @param kind Existing history grouping category; different view lifetimes never merge.
+   * @return Checked atomic admission. Rejection preserves text, history and every view snapshot.
+   * Successful changes immediately map all attachments before returning, without callbacks.
+   */
+  std::expected<void, TextDocumentError> replaceFromView(const std::shared_ptr<FiniteTextView> &view, std::size_t begin,
+                                                         std::size_t end, std::string_view replacement,
+                                                         TextHistoryKind kind = TextHistoryKind::PROGRAMMATIC);
+  /** @brief End typing/deletion grouping for explicit navigation/focus, without source mutation. */
+  void stopGrouping() noexcept;
+  /** @return Success or EMPTY/technical failure; restores text/session selection and the original
+   * live initiating attachment's selection. Other attachments map through retained inverse proof.
+   */
   std::expected<void, TextDocumentError> undo();
   /** @return Success or EMPTY/technical failure; restores text and session selection. */
   std::expected<void, TextDocumentError> redo();
@@ -222,6 +288,9 @@ private:
   struct State;
   explicit FiniteTextDocument(std::unique_ptr<State> state) noexcept;
   std::expected<void, TextDocumentError> traverse(bool undo);
+  std::expected<void, TextDocumentError> replaceImpl(const std::shared_ptr<FiniteTextView> &view, std::size_t begin,
+                                                     std::size_t end, std::string_view replacement,
+                                                     TextHistoryKind kind);
   std::unique_ptr<State> state_;
 };
 } // namespace portals

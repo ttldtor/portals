@@ -557,3 +557,266 @@ TEST_CASE("cold finite admission reports allocation failure and rejects invalid 
   options.anchors.maxChanges = 0;
   CHECK(FiniteTextDocument::create("text", options).error() == TextDocumentError::INVALID_ARGUMENT);
 }
+
+TEST_CASE("finite views share source/history while retaining independent selection and top anchors") {
+  auto doc = document("abc\ndef");
+  auto first = doc->attachView({2, 1});
+  auto second = doc->attachView({6, 4}, 4);
+
+  REQUIRE(first);
+  REQUIRE(second);
+  CHECK((*first)->snapshot().viewIdentity != (*second)->snapshot().viewIdentity);
+  REQUIRE(doc->replaceFromView(*first, 1, 2, "XY", TextHistoryKind::REPLACEMENT));
+  CHECK(doc->text().bytes() == "aXYc\ndef");
+  CHECK((*first)->snapshot().selection == TextSelection{3, 3});
+  CHECK((*second)->snapshot().selection == TextSelection{7, 5});
+  CHECK((*second)->snapshot().firstVisibleByte == 5);
+  CHECK((*first)->snapshot().revision == doc->revision());
+  REQUIRE(doc->undo());
+  CHECK((*first)->snapshot().selection == TextSelection{2, 1});
+  CHECK((*second)->snapshot().selection == TextSelection{6, 4});
+  CHECK((*second)->snapshot().firstVisibleByte == 4);
+  REQUIRE(doc->redo());
+  CHECK((*first)->snapshot().selection == TextSelection{3, 3});
+  CHECK((*second)->snapshot().selection == TextSelection{7, 5});
+}
+
+TEST_CASE("finite view lifetime identity splits groups only when an edit succeeds") {
+  auto doc = document("");
+  auto first = doc->attachView();
+  auto second = doc->attachView();
+
+  REQUIRE(first);
+  REQUIRE(second);
+  REQUIRE(doc->replaceFromView(*first, 0, 0, "a", TextHistoryKind::TYPING));
+  const auto beforeFailure = (*second)->snapshot();
+  const auto refused = doc->replaceFromView(*second, 1, 1, std::string_view("\xff", 1), TextHistoryKind::TYPING);
+
+  REQUIRE_FALSE(refused);
+  CHECK(refused.error() == TextDocumentError::INVALID_TEXT);
+  CHECK((*second)->snapshot() == beforeFailure);
+  REQUIRE(doc->replaceFromView(*first, 1, 1, "b", TextHistoryKind::TYPING));
+  REQUIRE(doc->undo());
+  CHECK(doc->text().bytes().empty());
+  REQUIRE(doc->redo());
+  REQUIRE(doc->replaceFromView(*second, 2, 2, "c", TextHistoryKind::TYPING));
+  REQUIRE(doc->undo());
+  CHECK(doc->text().bytes() == "ab");
+  REQUIRE(doc->undo());
+  CHECK(doc->text().bytes().empty());
+}
+
+TEST_CASE("grouped finite Undo maps actual inverse splices instead of an inferred broad text diff") {
+  auto doc = document("abcdef");
+  auto author = doc->attachView();
+  auto observer = doc->attachView({3, 3}, 2);
+
+  REQUIRE(author);
+  REQUIRE(observer);
+  REQUIRE(doc->replaceFromView(*author, 0, 1, "x", TextHistoryKind::TYPING));
+  REQUIRE(doc->replaceFromView(*author, 4, 5, "y", TextHistoryKind::TYPING));
+  CHECK(doc->text().bytes() == "xbcdyf");
+  REQUIRE(doc->undo());
+  CHECK(doc->text().bytes() == "abcdef");
+  CHECK_FALSE(doc->canUndo());
+  CHECK((*author)->snapshot().selection == TextSelection{0, 0});
+  CHECK((*observer)->snapshot().selection == TextSelection{3, 3});
+  CHECK((*observer)->snapshot().firstVisibleByte == 2);
+  REQUIRE(doc->redo());
+  CHECK((*author)->snapshot().selection == TextSelection{5, 5});
+  CHECK((*observer)->snapshot().selection == TextSelection{3, 3});
+}
+
+TEST_CASE("a closed initiating view is not retained or replaced by a later attachment") {
+  FiniteTextDocumentOptions options;
+
+  options.maxViews = 1;
+
+  auto doc = document("abcd", options);
+  auto attached = doc->attachView({3, 1});
+
+  REQUIRE(attached);
+
+  auto first = std::move(*attached);
+  const auto identity = first->snapshot().viewIdentity;
+  std::weak_ptr<FiniteTextView> weak = first;
+
+  REQUIRE(doc->replaceFromView(first, 1, 3, "X", TextHistoryKind::REPLACEMENT));
+  CHECK(doc->attachView().error() == TextDocumentError::WOULD_BLOCK);
+  first.reset();
+  CHECK(weak.expired());
+
+  auto next = doc->attachView({1, 1});
+
+  REQUIRE(next);
+  CHECK((*next)->snapshot().viewIdentity > identity);
+  REQUIRE(doc->undo());
+  CHECK((*next)->snapshot().selection == TextSelection{3, 3});
+  CHECK((*next)->snapshot().selection != TextSelection{3, 1});
+}
+
+TEST_CASE("direct finite mutations immediately map attachments even after bookmark proof eviction") {
+  FiniteTextDocumentOptions options;
+
+  options.anchors.maxChanges = 1;
+  options.history.enabled = false;
+
+  auto doc = document("abcdef", options);
+  auto view = doc->attachView({4, 2}, 3);
+  const auto oldMark = mark(*doc, 4);
+
+  REQUIRE(view);
+
+  for (std::size_t count = 0; count != 130; ++count) {
+    REQUIRE(doc->replace(0, 0, "x"));
+  }
+
+  const auto snapshot = (*view)->snapshot();
+
+  CHECK(snapshot.selection == TextSelection{134, 132});
+  CHECK(snapshot.firstVisibleByte == 133);
+  CHECK(snapshot.revision == doc->revision());
+  CHECK(snapshot.mapping == PositionResolution::EXACT);
+  CHECK(resolve(*doc, oldMark).state == PositionResolution::UNAVAILABLE);
+  REQUIRE(doc->acceptExternalReplacement("new\r\ntext"));
+
+  const auto reset = (*view)->snapshot();
+
+  CHECK(reset.resource == doc->resource());
+  CHECK(reset.resource.lineage == snapshot.resource.lineage + 1);
+  CHECK(reset.revision == doc->revision());
+  CHECK(reset.selection == TextSelection{});
+  CHECK(reset.firstVisibleByte == 0);
+  CHECK(reset.mapping == PositionResolution::INCOMPATIBLE);
+  REQUIRE(doc->setViewSelection(*view, {5, 5}));
+  CHECK((*view)->snapshot().mapping == PositionResolution::EXACT);
+  doc.reset();
+  CHECK_FALSE((*view)->snapshot().live);
+}
+
+TEST_CASE("finite view byte boundaries preserve raw CRLF and reject its interior") {
+  auto doc = document("a\r\nb");
+
+  CHECK(doc->attachView({2, 2}).error() == TextDocumentError::NOT_BOUNDARY);
+
+  auto view = doc->attachView({3, 1});
+
+  REQUIRE(view);
+
+  const auto before = (*view)->snapshot();
+
+  CHECK(doc->setViewSelection(*view, {2, 2}).error() == TextDocumentError::NOT_BOUNDARY);
+  CHECK(doc->setViewAnchor(*view, 2).error() == TextDocumentError::NOT_BOUNDARY);
+  CHECK((*view)->snapshot() == before);
+  REQUIRE(doc->replaceFromView(*view, 1, 3, "\n"));
+  CHECK(doc->text().bytes() == "a\nb");
+  REQUIRE(doc->undo());
+  CHECK(doc->text().bytes() == "a\r\nb");
+  CHECK((*view)->snapshot().selection == TextSelection{3, 1});
+
+  auto other = document("different");
+
+  CHECK(other->setViewSelection(*view, {}).error() == TextDocumentError::STALE);
+  CHECK(other->replaceFromView(*view, 0, 0, "!").error() == TextDocumentError::STALE);
+}
+
+TEST_CASE("attached view staging allocation failure cannot publish a partial edit or Undo") {
+  for (const bool undo : {false, true}) {
+    bool succeeded{};
+
+    for (std::ptrdiff_t failure = 0; failure != 128 && !succeeded; ++failure) {
+      auto doc = document("abcdef");
+      auto first = doc->attachView({3, 1});
+      auto second = doc->attachView({5, 4}, 4);
+
+      REQUIRE(first);
+      REQUIRE(second);
+
+      if (undo) {
+        REQUIRE(doc->replaceFromView(*first, 1, 3, "XY"));
+      }
+
+      const auto bytes = std::string(doc->text().bytes());
+      const auto selection = doc->selection();
+      const auto revision = doc->revision();
+      const auto firstBefore = (*first)->snapshot();
+      const auto secondBefore = (*second)->snapshot();
+      const auto canUndo = doc->canUndo();
+      const auto canRedo = doc->canRedo();
+
+      allocationTest::remaining = failure;
+      const auto result = undo ? doc->undo() : doc->replaceFromView(*first, 1, 3, "replacement");
+      allocationTest::remaining = -1;
+      succeeded = result.has_value();
+
+      if (!succeeded) {
+        CHECK(result.error() == TextDocumentError::NO_MEMORY);
+        CHECK(doc->text().bytes() == bytes);
+        CHECK(doc->selection() == selection);
+        CHECK(doc->revision() == revision);
+        CHECK((*first)->snapshot() == firstBefore);
+        CHECK((*second)->snapshot() == secondBefore);
+        CHECK(doc->canUndo() == canUndo);
+        CHECK(doc->canRedo() == canRedo);
+      }
+    }
+
+    CHECK(succeeded);
+  }
+}
+
+TEST_CASE("attachment admission failure does not consume lifetime identity or alter an existing view") {
+  auto doc = document("abc");
+  auto first = doc->attachView({1, 1});
+
+  REQUIRE(first);
+
+  const auto before = (*first)->snapshot();
+
+  allocationTest::remaining = 0;
+  const auto refused = doc->attachView({2, 2});
+  allocationTest::remaining = -1;
+
+  REQUIRE_FALSE(refused);
+  CHECK(refused.error() == TextDocumentError::NO_MEMORY);
+  CHECK((*first)->snapshot() == before);
+
+  auto next = doc->attachView({2, 2});
+
+  REQUIRE(next);
+  CHECK((*next)->snapshot().viewIdentity == before.viewIdentity + 1);
+}
+
+TEST_CASE("two live finite view identities cannot share one adjacent typing group") {
+  auto doc = document("");
+  auto first = doc->attachView();
+  auto second = doc->attachView();
+
+  REQUIRE(first);
+  REQUIRE(second);
+  REQUIRE(doc->replaceFromView(*first, 0, 0, "a", TextHistoryKind::TYPING));
+  REQUIRE(doc->replaceFromView(*second, 1, 1, "b", TextHistoryKind::TYPING));
+  REQUIRE(doc->undo());
+  CHECK(doc->text().bytes() == "a");
+  CHECK((*second)->snapshot().selection == TextSelection{1, 1});
+  REQUIRE(doc->undo());
+  CHECK(doc->text().bytes().empty());
+}
+
+TEST_CASE("finite attached selections and top anchors snap safely after adjacent graphemes merge") {
+  auto doc = document("ab");
+  auto author = doc->attachView({1, 1});
+  auto observer = doc->attachView({1, 0}, 1);
+
+  REQUIRE(author);
+  REQUIRE(observer);
+  REQUIRE(doc->replaceFromView(*author, 1, 1, utf8(u8"\u0301"), TextHistoryKind::TYPING));
+  CHECK(doc->text().bytes() == utf8(u8"a\u0301b"));
+  CHECK((*author)->snapshot().selection == TextSelection{3, 3});
+  CHECK((*observer)->snapshot().selection == TextSelection{3, 0});
+  CHECK((*observer)->snapshot().firstVisibleByte == 0);
+  CHECK((*observer)->snapshot().mapping == PositionResolution::NEAREST);
+  REQUIRE(doc->undo());
+  CHECK((*author)->snapshot().selection == TextSelection{1, 1});
+  CHECK((*observer)->snapshot().selection == TextSelection{1, 0});
+}

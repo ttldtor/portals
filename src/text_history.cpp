@@ -13,11 +13,16 @@
 
 namespace portals {
 namespace {
+struct SpliceProof {
+  std::vector<TextHistorySplice> steps = std::vector<TextHistorySplice>(0);
+};
+
 struct Entry {
   TextHistorySnapshot before;
   TextHistorySnapshot after;
   TextHistoryKind kind{};
   std::size_t retained{};
+  std::unique_ptr<SpliceProof> proof;
 };
 
 struct ContentStates {
@@ -55,13 +60,13 @@ std::expected<GraphemeText, TextHistoryError> validate(const TextHistorySnapshot
 }
 
 bool sameSnapshot(const TextHistorySnapshot &left, const TextHistorySnapshot &right) noexcept {
-  return left.bytes == right.bytes && left.cursor == right.cursor && left.anchor == right.anchor;
+  return left.bytes == right.bytes && left.cursor == right.cursor && left.anchor == right.anchor &&
+         left.viewIdentity == right.viewIdentity;
 }
 
-std::expected<std::shared_ptr<const Entry>, TextHistoryError> makeEntry(const TextHistorySnapshot &before,
-                                                                        const TextHistorySnapshot &after,
-                                                                        TextHistoryKind kind, std::size_t budget,
-                                                                        bool trackStates) {
+std::expected<std::shared_ptr<const Entry>, TextHistoryError>
+makeEntry(const TextHistorySnapshot &before, const TextHistorySnapshot &after, TextHistoryKind kind, std::size_t budget,
+          bool trackStates, std::optional<TextHistorySplice> splice, const Entry *previous) {
   // MSVC Debug's basic_string move constructor is noexcept despite allocating
   // its iterator proxy. Construct counted empty strings, then copy-assign, so
   // a failed proxy allocation can propagate to the staging error handler.
@@ -87,7 +92,53 @@ std::expected<std::shared_ptr<const Entry>, TextHistoryError> makeEntry(const Te
 
   entry->retained += afterCapacity;
 
+  if (splice) {
+    const auto previousCount = previous && previous->proof ? previous->proof->steps.size() : 0;
+    const auto available = budget - entry->retained;
+
+    if (available < sizeof(SpliceProof)) {
+      return std::unexpected(TextHistoryError::WOULD_BLOCK);
+    }
+
+    const auto remaining = available - sizeof(SpliceProof);
+
+    if (previousCount >= remaining / sizeof(TextHistorySplice)) {
+      return std::unexpected(TextHistoryError::WOULD_BLOCK);
+    }
+
+    entry->proof = std::make_unique<SpliceProof>();
+    entry->proof->steps.reserve(previousCount + 1);
+
+    if (previous && previous->proof) {
+      entry->proof->steps.assign(previous->proof->steps.begin(), previous->proof->steps.end());
+    }
+
+    entry->proof->steps.push_back(*splice);
+
+    if (entry->proof->steps.capacity() > remaining / sizeof(TextHistorySplice)) {
+      return std::unexpected(TextHistoryError::WOULD_BLOCK);
+    }
+
+    entry->retained += sizeof(SpliceProof) + entry->proof->steps.capacity() * sizeof(TextHistorySplice);
+  }
+
   return entry;
+}
+
+bool validSplice(const TextHistorySnapshot &before, const TextHistorySnapshot &after, const GraphemeText &beforeText,
+                 TextHistorySplice splice) noexcept {
+  if (splice.offset > before.bytes.size() || splice.erased > before.bytes.size() - splice.offset ||
+      splice.offset > after.bytes.size() || splice.inserted > after.bytes.size() - splice.offset) {
+    return false;
+  }
+
+  const auto prefix = std::string_view(before.bytes).substr(0, splice.offset);
+  const auto suffix = std::string_view(before.bytes).substr(splice.offset + splice.erased);
+
+  return beforeText.nextCursor(splice.offset).has_value() &&
+         beforeText.nextCursor(splice.offset + splice.erased).has_value() &&
+         prefix == std::string_view(after.bytes).substr(0, splice.offset) &&
+         suffix == std::string_view(after.bytes).substr(splice.offset + splice.inserted);
 }
 
 } // namespace
@@ -104,7 +155,7 @@ struct PreparedTextHistory::State {
         const TextHistorySnapshot &snapshot, bool changes)
       : next(std::move(nextData)), owner(std::move(ownerToken)), generation(preparedGeneration),
         groupOpen(preparedGroupOpen), text(std::move(target)), cursor(snapshot.cursor), anchor(snapshot.anchor),
-        changed(changes) {
+        changed(changes), viewIdentity(snapshot.viewIdentity) {
   }
 
   std::unique_ptr<HistoryData> next;
@@ -116,6 +167,9 @@ struct PreparedTextHistory::State {
   std::size_t anchor{};
   bool changed{};
   bool textTaken{};
+  std::uint64_t viewIdentity{};
+  std::shared_ptr<const Entry> historyEntry;
+  bool inverse{};
   std::uint64_t contentState{};
   std::unique_ptr<ContentStates> content;
 };
@@ -141,6 +195,20 @@ std::size_t PreparedTextHistory::anchor() const noexcept {
 
 std::uint64_t PreparedTextHistory::contentState() const noexcept {
   return state_ ? state_->contentState : 0;
+}
+
+std::uint64_t PreparedTextHistory::viewIdentity() const noexcept {
+  return state_ ? state_->viewIdentity : 0;
+}
+
+std::span<const TextHistorySplice> PreparedTextHistory::splices() const noexcept {
+  return state_ && state_->historyEntry && state_->historyEntry->proof
+           ? std::span<const TextHistorySplice>(state_->historyEntry->proof->steps)
+           : std::span<const TextHistorySplice>{};
+}
+
+bool PreparedTextHistory::inverseSplices() const noexcept {
+  return state_ && state_->inverse;
 }
 
 const GraphemeText *PreparedTextHistory::text() const noexcept {
@@ -170,6 +238,12 @@ std::uint64_t TextHistory::contentState() const noexcept {
 std::expected<PreparedTextHistory, TextHistoryError> TextHistory::prepareEdit(const TextHistorySnapshot &before,
                                                                               const TextHistorySnapshot &after,
                                                                               TextHistoryKind kind) const {
+  return prepareEdit(before, after, kind, {});
+}
+
+std::expected<PreparedTextHistory, TextHistoryError>
+TextHistory::prepareEdit(const TextHistorySnapshot &before, const TextHistorySnapshot &after, TextHistoryKind kind,
+                         std::optional<TextHistorySplice> splice) const {
   try {
     auto beforeText = validate(before, policy_, limits_);
 
@@ -183,7 +257,18 @@ std::expected<PreparedTextHistory, TextHistoryError> TextHistory::prepareEdit(co
       return std::unexpected(afterText.error());
     }
 
+    if (before.viewIdentity != after.viewIdentity || (splice && !validSplice(before, after, *beforeText, *splice))) {
+      return std::unexpected(TextHistoryError::INVALID_TEXT);
+    }
+
     const auto &current = *state_->data;
+    auto grouping = options_;
+
+    if (current.cursor && splice.has_value() != static_cast<bool>(current.entries[current.cursor - 1]->proof)) {
+      grouping.groupTyping = false;
+      grouping.groupDeletion = false;
+    }
+
     const bool retaining = detail::historyRetaining(options_);
     const bool changed = !retaining || before.bytes != after.bytes;
 
@@ -204,14 +289,16 @@ std::expected<PreparedTextHistory, TextHistoryError> TextHistory::prepareEdit(co
 
     if (retaining && changed) {
       auto staged = detail::stageHistoryEdit(
-        current, *next, state_->owner->content.get(), content.get(), options_, before, after, kind,
+        current, *next, state_->owner->content.get(), content.get(), grouping, before, after, kind,
         state_->generation + 2,
         [](const auto &left, const auto &right) {
           return left.bytes == right.bytes;
         },
         sameSnapshot,
-        [&](const auto &first, const auto &last, TextHistoryKind category) {
-          return makeEntry(first, last, category, options_.maxBytes, content != nullptr);
+        [&](const auto &first, const auto &last, TextHistoryKind category, bool merged) {
+          const auto *previous = merged ? current.entries[current.cursor - 1].get() : nullptr;
+
+          return makeEntry(first, last, category, options_.maxBytes, content != nullptr, splice, previous);
         });
 
       if (!staged) {
@@ -221,6 +308,10 @@ std::expected<PreparedTextHistory, TextHistoryError> TextHistory::prepareEdit(co
 
     auto prepared = std::make_unique<PreparedTextHistory::State>(
       std::move(next), state_->owner, state_->generation, current.groupOpen, std::move(*afterText), after, changed);
+
+    if (retaining && changed) {
+      prepared->historyEntry = prepared->next->entries.back();
+    }
 
     prepared->contentState = content ? content->current : contentState();
     prepared->content = std::move(content);
@@ -264,6 +355,8 @@ std::expected<PreparedTextHistory, TextHistoryError> TextHistory::prepareTravers
     auto prepared = std::make_unique<PreparedTextHistory::State>(std::move(next), state_->owner, state_->generation,
                                                                  current.groupOpen, std::move(*text), snapshot, true);
 
+    prepared->historyEntry = undo ? current.entries[current.cursor - 1] : current.entries[current.cursor];
+    prepared->inverse = undo;
     prepared->contentState = content ? content->current : 0;
     prepared->content = std::move(content);
 

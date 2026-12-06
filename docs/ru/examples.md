@@ -25,6 +25,7 @@
 | Категория | Программа и руководство | Что показывает |
 | --- | --- | --- |
 | Основы | [Ввод по маске](masked-input.md), [форма идентификаторов](../../examples/masked_input/main.cpp), `portals_masked_input_example` | Обязательные позиции, разделители, общее принятое значение, история и проверка поля в двух темах. Без CLI. |
+| Основы | [Многострочный TextArea](text-area.md), [полный исходник](../examples/guide_text_area.cpp), `portals_text_area_example` | Независимые view, общий Undo, локальный clipboard и две темы. `--help` описывает управление и ограничения. |
 | Основы | [Булев Switch](switch.md), `portals_switch_example` | Модель, readOnly и короткие программные присваивания. |
 | Основы | [Числовой Slider](sliders.md), `portals_slider_example` | Громкость и баланс, live preview, Reset и завершение жеста. |
 | Основы | [Command desk](menus.md), `portals_commands_example` | Одна команда Save в меню, кнопке и сочетании клавиш; редактируемый черновик и сохранённая подпись. Без CLI. |

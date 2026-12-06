@@ -472,7 +472,7 @@ std::expected<void, EditableDocumentError> stageEditPublication(Model &model, Ed
         current, next.data, content, &next.content, model.options.history, owner.before, owner.after, owner.category,
         owner.after.contentState, equalEditContent, equalEditSnapshot,
         [&](const auto &before, const auto &after,
-            TextHistoryKind kind) -> std::expected<std::shared_ptr<const EditableHistoryEntry>, TextHistoryError> {
+            TextHistoryKind kind, bool) -> std::expected<std::shared_ptr<const EditableHistoryEntry>, TextHistoryError> {
           auto entry = editShared<EditableHistoryEntry>(next.arena);
 
           entry->arena = next.arena;

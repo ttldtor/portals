@@ -20,6 +20,7 @@ The categories describe the learning path; the source directories remain stable.
 | Category | Program and guide | What it demonstrates |
 | --- | --- | --- |
 | Basics | [Masked identifiers](masked-input.md), [shipment form](../examples/masked_input/main.cpp), `portals_masked_input_example` | Required slots, automatic separators, shared accepted value, history and field validation in two themes. No CLI. |
+| Basics | [Multiline TextArea](text-area.md), [complete source](examples/guide_text_area.cpp), `portals_text_area_example` | Independent views, shared Undo, local clipboard and two themes. `--help` lists controls and limits. |
 | Basics | [Boolean Switch](switch.md), `portals_switch_example` | Model-backed toggles, read-only policy and concise programmatic assignments. |
 | Basics | [Numeric Slider](sliders.md), `portals_slider_example` | Volume and balance, live previews, Reset and gesture completion. |
 | Basics | [Command desk](menus.md), `portals_commands_example` | One Save command in a menu, a button and a shortcut; an editable draft and a saved caption. No CLI. |

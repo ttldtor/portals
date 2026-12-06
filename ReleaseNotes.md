@@ -7,6 +7,14 @@ planned work is not included. An **Unreleased** heading has no publication date.
 
 ### Added
 
+- `TextArea` adds finite UTF-8 multiline editing over the existing text history,
+  with independent views, shared Undo, raw newline preservation, clipboard
+  qualification and checked source snapshots. Loaded settings and a complete
+  two-theme example are included. Built-in themes keep its text surface readable
+  while focus accents the frame and caret. New document/history/managed-error
+  fields require a coherent library and consumer rebuild. Syntax backend
+  integration remains separate from the shared annotation design contract.
+
 - `MaskedInput` adds required digit, Unicode-letter and visible-grapheme slots,
   escaped literals and checked owning mask errors. Automatic separators use
   the existing LineEdit draft and history; incomplete input remains editable.

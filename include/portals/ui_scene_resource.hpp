@@ -15,6 +15,7 @@
 #include <portals/ui_scene_pipeline.hpp>
 #include <portals/ui_slider.hpp>
 #include <portals/ui_spin_box.hpp>
+#include <portals/ui_text_area.hpp>
 #include <portals/ui_virtual.hpp>
 
 #include <filesystem>

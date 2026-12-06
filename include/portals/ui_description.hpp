@@ -451,7 +451,7 @@ public:
   Description &&readOnly(bool value = true) &&
     requires(std::derived_from<T, LineEdit> || std::same_as<T, Password> || std::same_as<T, ScrollArea> ||
              std::same_as<T, ScrollBar> || std::same_as<T, Slider> || std::same_as<T, RadioGroup> ||
-             std::same_as<T, SpinBox>)
+             std::same_as<T, SpinBox> || std::same_as<T, TextArea>)
   {
     return std::move(*this).scalarSettings({.readOnly = value});
   }

@@ -88,6 +88,11 @@ static_assert(std::is_nothrow_move_assignable_v<PreparedTextHistory>);
 static_assert(TextHistoryOptions{}.maxOperations == 128);
 static_assert(TextHistoryOptions{}.maxBytes == 1048576);
 
+using LegacyPrepareEdit = std::expected<PreparedTextHistory, TextHistoryError> (TextHistory::*)(
+  const TextHistorySnapshot &, const TextHistorySnapshot &, TextHistoryKind) const;
+static_assert(std::is_same_v<decltype(static_cast<LegacyPrepareEdit>(&TextHistory::prepareEdit)), LegacyPrepareEdit>);
+
+
 std::string utf8(std::u8string_view value) {
   return {reinterpret_cast<const char *>(value.data()), value.size()};
 }
@@ -551,4 +556,93 @@ TEST_CASE("deterministic random edits match independent string oracle through br
     ++position;
     checkSnapshot(restore(history, false), oracle[position]);
   }
+}
+
+TEST_CASE("view identity and exact splice proof are retained in the existing bounded history") {
+  TextHistory history;
+  TextHistorySnapshot first{"abcdef", 0, 0, 7};
+  TextHistorySnapshot second{"xbcdef", 1, 1, 7};
+  TextHistorySnapshot third{"xbcdyf", 5, 5, 7};
+  auto editFirst = history.prepareEdit(first, second, TextHistoryKind::TYPING, TextHistorySplice{0, 1, 1});
+
+  REQUIRE(editFirst);
+  REQUIRE(history.commit(std::move(*editFirst)));
+
+  auto editSecond = history.prepareEdit(second, third, TextHistoryKind::TYPING, TextHistorySplice{4, 1, 1});
+
+  REQUIRE(editSecond);
+  CHECK(editSecond->splices().size() == 2);
+  REQUIRE(history.commit(std::move(*editSecond)));
+  CHECK(history.operationCount() == 1);
+
+  auto undo = history.prepareUndo();
+
+  REQUIRE(undo);
+  CHECK(undo->viewIdentity() == 7);
+  CHECK(undo->inverseSplices());
+  REQUIRE(undo->splices().size() == 2);
+  CHECK(undo->splices()[0] == TextHistorySplice{0, 1, 1});
+  CHECK(undo->splices()[1] == TextHistorySplice{4, 1, 1});
+  CHECK(undo->text()->bytes() == "abcdef");
+}
+
+TEST_CASE("malformed splice proof and different view lifetimes cannot corrupt a typing group") {
+  TextHistory history;
+  TextHistorySnapshot first{"", 0, 0, 1};
+  TextHistorySnapshot second{"a", 1, 1, 1};
+  auto accepted = history.prepareEdit(first, second, TextHistoryKind::TYPING, TextHistorySplice{0, 0, 1});
+
+  REQUIRE(accepted);
+  REQUIRE(history.commit(std::move(*accepted)));
+
+  const auto retained = history.retainedBytes();
+  TextHistorySnapshot sameBytesDifferentView{"a", 1, 1, 2};
+  TextHistorySnapshot third{"ab", 2, 2, 2};
+  const auto bad =
+    history.prepareEdit(sameBytesDifferentView, third, TextHistoryKind::TYPING, TextHistorySplice{0, 0, 1});
+
+  CHECK_FALSE(bad);
+  CHECK(bad.error() == TextHistoryError::INVALID_TEXT);
+  CHECK(history.operationCount() == 1);
+  CHECK(history.retainedBytes() == retained);
+
+  auto next = history.prepareEdit(sameBytesDifferentView, third, TextHistoryKind::TYPING, TextHistorySplice{1, 0, 1});
+
+  REQUIRE(next);
+  REQUIRE(history.commit(std::move(*next)));
+  CHECK(history.operationCount() == 2);
+}
+
+TEST_CASE("splice proof capacity is charged and an oversized merged proof splits without truncation") {
+  TextHistorySnapshot first{"", 0, 0, 9};
+  TextHistorySnapshot second{"a", 1, 1, 9};
+  TextHistorySnapshot third{"ab", 2, 2, 9};
+  TextHistory probe;
+  auto measured = probe.prepareEdit(first, second, TextHistoryKind::TYPING, TextHistorySplice{0, 0, 1});
+
+  REQUIRE(measured);
+
+  TextHistoryOptions options;
+
+  options.maxBytes = measured->retainedBytes();
+
+  TextHistory history(options);
+  auto accepted = history.prepareEdit(first, second, TextHistoryKind::TYPING, TextHistorySplice{0, 0, 1});
+
+  REQUIRE(accepted);
+  REQUIRE(history.commit(std::move(*accepted)));
+
+  auto next = history.prepareEdit(second, third, TextHistoryKind::TYPING, TextHistorySplice{1, 0, 1});
+
+  REQUIRE(next);
+  CHECK(next->retainedBytes() <= options.maxBytes);
+  REQUIRE(history.commit(std::move(*next)));
+  CHECK(history.operationCount() == 1);
+
+  auto undo = history.prepareUndo();
+
+  REQUIRE(undo);
+  CHECK(undo->text()->bytes() == "a");
+  REQUIRE(undo->splices().size() == 1);
+  CHECK(undo->splices()[0] == TextHistorySplice{1, 0, 1});
 }
