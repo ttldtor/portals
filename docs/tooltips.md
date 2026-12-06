@@ -15,6 +15,8 @@ auto scene = ui::scene(ui::button("Save").tooltip("Write changes to disk"));
 
 \include guide_tooltip.cpp
 
+[Download the complete source](examples/guide_tooltip.cpp).
+
 Build `portals_docs_tooltip` with tests enabled and run it in a terminal.
 Tab moves focus between actions; hover or focus Save for 500 milliseconds to
 read its Unicode hint. Export uses a 750 ms delay and a 28-cell wrapping panel.
