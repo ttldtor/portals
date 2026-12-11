@@ -1179,7 +1179,8 @@ int rasterProbeCase(HANDLE resultPipe) {
   NativeConsole native;
   std::vector<INPUT_RECORD> startup;
 
-  for (const wchar_t ch : std::wstring_view(L"a\x1b[6;20;10tb")) {
+  for (const wchar_t ch : std::wstring_view(L"a\x1b]10;rgb:11/22/33\x1b\\\x1b[6;20;10t"
+                                            L"\x1b]11;rgb:eeee/dddd/cccc\ab")) {
     startup.push_back(key(ch));
   }
 
@@ -1190,6 +1191,7 @@ int rasterProbeCase(HANDLE resultPipe) {
 
   probe.sixel_override = true;
   probe.display_mode_override = true;
+  probe.query_default_colors = true;
 
   auto opened =
     openNativeRasterApplicationTerminal(native.handles(), {}, probe, 1s, false, NativeScreenMode::MAIN_SCREEN);
@@ -1199,6 +1201,8 @@ int rasterProbeCase(HANDLE resultPipe) {
             opened->capabilities.screen_origin && !opened->capabilities.geometry_overridden &&
             opened->capabilities.units_per_cell == TerminalGraphicsCellSize{10, 20},
           "native records report independent SIXEL geometry");
+  require(opened->capabilities.default_colors == TerminalDefaultColors{{17, 34, 51}, {238, 221, 204}},
+          "native startup collects both owning colors without occupying the single deferred protocol slot");
 
   std::vector<InputEvent> retained;
   const auto deadline = std::chrono::steady_clock::now() + 1s;
@@ -1249,6 +1253,124 @@ int rasterProbeCase(HANDLE resultPipe) {
             !opened->terminal->submit("must-not-write"),
           "native raster conflicting grid remains invalidated");
   require(opened->terminal->close().has_value(), "native raster close");
+  native.checkRestored();
+  report(resultPipe, INPUT_DONE, 0, RESTORED);
+
+  return 0;
+}
+
+int colorPartialCase(HANDLE resultPipe) {
+  NativeConsole native;
+
+  require(!IsWindowVisible(GetConsoleWindow()), "headless partial-color console");
+  require(FlushConsoleInputBuffer(native.input.value), "clear partial-color fixture input");
+
+  TerminalOptions options;
+
+  options.windows_input.terminal_reports = true;
+
+  auto session = TerminalSession::open(native.handles(), options);
+
+  require(session.has_value(), "native partial-color session open");
+
+  std::vector<INPUT_RECORD> prefix;
+
+  // No query is sent: the test controls every report byte instead of relying on host replies.
+  for (const wchar_t ch : std::wstring_view(L"\x1b]10;rgb:11/22/33\x1b")) {
+    prefix.push_back(key(ch));
+  }
+
+  native.inject(prefix);
+
+  const auto partial = session->read(std::chrono::steady_clock::now() + 20ms);
+
+  require(!partial.error && partial.events.empty() && partial.bytes.empty() && !partial.protocol,
+          "partial OSC and split ST remain in the native session decoder");
+
+  auto wheel = INPUT_RECORD{};
+
+  wheel.EventType = MOUSE_EVENT;
+  wheel.Event.MouseEvent.dwMousePosition = {4, 7};
+  wheel.Event.MouseEvent.dwButtonState = static_cast<DWORD>(WHEEL_DELTA) << 16;
+  wheel.Event.MouseEvent.dwEventFlags = MOUSE_WHEELED;
+  native.inject({key(L'\\'), key(L'q'), wheel});
+
+  std::vector<InputProtocolEvent> protocols;
+  std::vector<InputEvent> events;
+  const auto deadline = std::chrono::steady_clock::now() + 1s;
+
+  while ((protocols.empty() || events.size() < 2) && std::chrono::steady_clock::now() < deadline) {
+    const auto batch = session->read(deadline);
+
+    require(!batch.error && batch.bytes.empty(), "native partial-color completion read");
+    events.insert(events.end(), batch.events.begin(), batch.events.end());
+
+    if (batch.protocol) {
+      protocols.push_back(*batch.protocol);
+    }
+  }
+
+  require(protocols ==
+            std::vector<InputProtocolEvent>{InputDefaultColorReport{InputDefaultColorReport::Target::FG, {17, 34, 51}}},
+          "split native color report is completed exactly once by the retained decoder");
+  require(events ==
+            std::vector<InputEvent>{TextInputEvent{U'q'},
+                                    MouseInputEvent{4, 7, MouseButton::WHEEL_UP, MouseAction::SCROLL, {}, {}, 1}},
+          "color completion preserves adjacent native key and wheel order and magnitude");
+
+  const auto empty = session->read(std::chrono::steady_clock::now() + 20ms);
+
+  require(!empty.error && empty.events.empty() && empty.bytes.empty() && !empty.protocol,
+          "completed color, key and wheel are not replayed");
+  require(session->close().has_value(), "native partial-color close");
+  native.checkRestored();
+  report(resultPipe, INPUT_DONE, 0, RESTORED);
+
+  return 0;
+}
+
+int colorGeometryCase(HANDLE resultPipe, bool mismatch) {
+  NativeConsole native;
+
+  require(!IsWindowVisible(GetConsoleWindow()), "headless color-geometry console");
+  require(FlushConsoleInputBuffer(native.input.value), "clear color-geometry fixture input");
+
+  const std::array<std::wstring_view, 3> replies{
+    L"\x1b]10;rgb:11/22/33\x1b\\", mismatch ? L"\x1b[6;21;10t" : L"\x1b[6;20;10t", L"\x1b]11;rgb:eeee/dddd/cccc\a"};
+  std::vector<INPUT_RECORD> records;
+
+  for (const auto reply : replies) {
+    for (const auto character : reply) {
+      records.push_back(key(character));
+    }
+  }
+
+  native.inject(records);
+
+  NativeRasterProbeOptions probe;
+
+  // All graphics observations are explicit, so queued reports reach only the color phase.
+  probe.units_per_cell_override = TerminalGraphicsCellSize{10, 20};
+  probe.sixel_override = true;
+  probe.display_mode_override = true;
+  probe.query_default_colors = true;
+
+  auto opened =
+    openNativeRasterApplicationTerminal(native.handles(), {}, probe, 1s, false, NativeScreenMode::MAIN_SCREEN);
+
+  if (mismatch) {
+    require(!opened && opened.error().kind == TerminalErrorKind::INPUT_PROTOCOL &&
+              opened.error().protocol_issue == TerminalProtocolIssue::RASTER_GEOMETRY_CHANGED,
+            "color-only startup must reject a cell report that changes the frozen graphics grid");
+  } else {
+    require(opened.has_value(), "matching color-only geometry acquisition");
+    require(opened->capabilities.status == TerminalStatus::PROGRESS && opened->capabilities.geometry_overridden &&
+              opened->capabilities.units_per_cell == TerminalGraphicsCellSize{10, 20} &&
+              opened->capabilities.default_colors == TerminalDefaultColors{{17, 34, 51}, {238, 221, 204}},
+            "matching color-only cell report preserves the frozen grid and complete color pair");
+    require(opened->terminal->close().has_value(), "matching color-geometry close");
+  }
+
   native.checkRestored();
   report(resultPipe, INPUT_DONE, 0, RESTORED);
 
@@ -1853,6 +1975,7 @@ void launch(Session &session, const wchar_t *kind) {
 
   require(SUCCEEDED(created), "CreatePseudoConsole");
   session.enabled.store(wcscmp(kind, L"input") == 0 || wcscmp(kind, L"raster-probe") == 0 ||
+                        wcscmp(kind, L"color-partial") == 0 || wcsncmp(kind, L"color-geometry-", 15) == 0 ||
                         (wcsncmp(kind, L"screen-", 7) == 0 && wcsncmp(kind, L"screen-uncertain", 16) != 0));
   session.reader = std::thread(drain, session.outputRead.value, std::ref(session.enabled), std::ref(session.stop),
                                std::ref(session.drained));
@@ -2093,6 +2216,14 @@ int wmain(int argc, wchar_t **argv) {
         return rasterProbeCase(result);
       }
 
+      if (wcscmp(argv[2], L"color-partial") == 0) {
+        return colorPartialCase(result);
+      }
+
+      if (wcsncmp(argv[2], L"color-geometry-", 15) == 0) {
+        return colorGeometryCase(result, wcscmp(argv[2], L"color-geometry-change") == 0);
+      }
+
       if (wcsncmp(argv[2], L"progress-", 9) == 0) {
         return outputProgressCase(result, argv[2]);
       }
@@ -2127,7 +2258,12 @@ int wmain(int argc, wchar_t **argv) {
     }
 
     if (argc == 2 && wcscmp(argv[1], L"--raster-probe") == 0) {
-      return hostCase(L"raster-probe") ? 0 : 1;
+      const bool pair = hostCase(L"raster-probe");
+      const bool partial = hostCase(L"color-partial");
+      const bool same = hostCase(L"color-geometry-same");
+      const bool changed = hostCase(L"color-geometry-change");
+
+      return pair && partial && same && changed ? 0 : 1;
     }
 
     if (argc == 2 && wcscmp(argv[1], L"--screen-uncertain-slow-drain") == 0) {

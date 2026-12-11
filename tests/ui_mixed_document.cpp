@@ -7,10 +7,14 @@
 #include <portals/ui.hpp>
 #include <portals/ui_mixed_document.hpp>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
+#include <functional>
+#include <limits>
 #include <source_location>
 #include <thread>
+#include <type_traits>
 
 namespace {
 using namespace portals;
@@ -29,13 +33,19 @@ class Executor final : public BackgroundExecutor {
 public:
   std::shared_ptr<BackgroundJob> job;
   std::uint64_t epoch{};
+  unsigned submissions{};
+  unsigned attempts{};
+  bool blocked{};
 
   std::expected<BackgroundTicket, BackgroundError> submit(std::unique_ptr<BackgroundJob> &input) override {
-    if (job) {
+    ++attempts;
+
+    if (job || blocked) {
       return std::unexpected(BackgroundError::WOULD_BLOCK);
     }
 
     job = std::move(input);
+    ++submissions;
 
     return BackgroundTicket(job);
   }
@@ -78,14 +88,18 @@ public:
   RasterImage image;
   std::atomic<unsigned> reads{};
   std::atomic<unsigned> resolves{};
+  std::function<void()> onRead;
   bool failed{};
   bool invalidRevision{};
   bool remapping{};
+  std::optional<CellStyle> explicitStyle;
+  MixedParagraphFormat format;
   std::uint64_t dataRevision{1};
   std::string_view first{"before\n"};
   std::string_view last{"after\nlast\n"};
   std::optional<ModelResource> linkResource;
   bool multipleLinks{};
+  bool contextEnabled{};
 
   std::shared_ptr<SourceBudget> budget() const noexcept override {
     return root_;
@@ -102,6 +116,10 @@ public:
   std::expected<MixedReadResult, SourceError> read(const MixedReadCommand &command, MixedSliceBuilder &builder,
                                                    std::stop_token stop) override {
     ++reads;
+
+    if (onRead) {
+      onRead();
+    }
 
     if (stop.stop_requested()) {
       return std::unexpected(SourceError::CANCELLED);
@@ -179,8 +197,19 @@ public:
         spans = std::span(link.data(), 1);
       }
 
-      auto result =
-        builder.text({block + 1, 1}, offset, text.substr(offset, count), offset + count == text.size(), spans);
+      if (explicitStyle && count) {
+        if (spans.empty()) {
+          link[0].end = count;
+          spans = std::span(link.data(), 1);
+        }
+
+        for (std::size_t index = 0; index < spans.size(); ++index) {
+          link[index].style = *explicitStyle;
+        }
+      }
+
+      auto result = builder.text({block + 1, 1}, offset, text.substr(offset, count), offset + count == text.size(),
+                                 spans, {}, block == 0 ? format : MixedParagraphFormat{});
 
       if (!result) {
         return std::unexpected(result.error());
@@ -218,7 +247,22 @@ public:
     auto mapped = anchor;
     mapped.revision = revision;
 
-    return MixedAnchorResolution{mapped, {anchor.resource.identity, {block.value - 1, 0}}};
+    MixedAnchorResolution result{mapped, {anchor.resource.identity, {block.value - 1, 0}}};
+
+    if (contextEnabled) {
+      const auto start = [&](std::uint64_t id) -> MixedAnchor {
+        if (id == 2) {
+          return {anchor.resource, revision, MixedImagePosition{{id, 1}, 0}};
+        }
+
+        return {anchor.resource, revision, MixedTextPosition{{id, 1}, 0}};
+      };
+
+      result.context =
+        MixedBlockContext{block.value > 1 ? std::optional(start(block.value - 1)) : std::nullopt, start(3)};
+    }
+
+    return result;
   }
 };
 
@@ -278,9 +322,13 @@ struct Fixture {
     app.reset();
   }
 
-  void pump() {
+  void service() {
     take(app->scheduler().dispatch());
     take(scene->afterDispatch(*app));
+  }
+
+  void pump() {
+    service();
     take(scene->prepare(*app, size));
 
     if (!scene->usesPreparedLayout()) {
@@ -346,13 +394,19 @@ public:
   std::size_t images{};
   std::vector<std::string> text;
   std::vector<CellStyle> textStyles;
+  std::vector<FillCommand> fills;
+  std::vector<std::string> order;
   std::vector<CanvasPixelRect> destinations;
   std::vector<CanvasPixelRect> clips;
   std::vector<CellRect> cellClips;
 
   std::expected<void, TreeError> submit(std::span<const RenderCommand> commands) override {
     for (const auto &command : commands) {
-      if (const auto *run = std::get_if<TextCommand>(&command)) {
+      if (const auto *fill = std::get_if<FillCommand>(&command)) {
+        fills.push_back(*fill);
+        order.push_back(fill->style.background == RgbColor{17, 33, 49} ? "B" : "F");
+      } else if (const auto *run = std::get_if<TextCommand>(&command)) {
+        order.push_back(std::string(run->text.bytes()));
         text.emplace_back(run->text.bytes());
         textStyles.push_back(run->style);
       }
@@ -380,6 +434,37 @@ public:
   }
 };
 } // namespace
+
+TEST_CASE("paragraph backgrounds fill clipped content rows before text, without coloring spacing") {
+  Fixture f;
+  const RgbColor background{17, 33, 49};
+
+  f.provider->first = "one\n\ntwo";
+  f.provider->format.wrap = MixedParagraphWrap::PREFORMATTED;
+  f.provider->format.rowBackground = background;
+  f.provider->format.spaceBefore = 1;
+  f.provider->format.spaceAfter = 1;
+  f.settle();
+  REQUIRE(f.frame());
+  Capture capture(*f.app->rasterGeometry());
+
+  take(f.app->tree().frame([&] {
+    take(f.app->tree().paint(f.node, capture));
+  }));
+
+  std::vector<FillCommand> rows;
+  std::copy_if(capture.fills.begin(), capture.fills.end(), std::back_inserter(rows), [&](const auto &fill) {
+    return fill.style.background == background;
+  });
+  REQUIRE(rows.size() == 3);
+  for (std::size_t index = 0; index != rows.size(); ++index) {
+    CHECK(rows[index].area == *CellRect::from({1, static_cast<int>(index + 1)}, {f.size.width - 1, 1}));
+    CHECK(rows[index].clip == *CellRect::from({1, 0}, {f.size.width - 1, f.size.height - 1}));
+  }
+  const auto firstText = std::find(capture.order.begin(), capture.order.end(), "one");
+  REQUIRE(firstText != capture.order.end());
+  CHECK(std::find(capture.order.begin(), firstText, "B") != firstText);
+}
 
 TEST_CASE("mixed view mounts cold and paints only committed text/image state") {
   Fixture f;
@@ -777,8 +862,546 @@ TEST_CASE("mixed scroll failure retains later rows but waits for explicit retry"
   CHECK(status.firstRow == 3);
 }
 
-TEST_CASE("mixed scroll cap includes the active batch and permits reversal") {
-  Fixture f(false, {.maxPendingRows = 6});
+TEST_CASE("mixed worker batches retain a finite quantum bound") {
+  CHECK(MixedDocumentViewConfig{}.workerQuanta == 1);
+  CHECK_THROWS_AS((MixedDocumentView({}, {.workerQuanta = 0})), std::invalid_argument);
+
+  std::string text(100000, 'a');
+
+  for (const auto quanta : std::array<std::uint8_t, 3>{1, 4, 16}) {
+    CAPTURE(quanta);
+    Fixture f(false, {.workBytes = 512, .workerQuanta = quanta});
+    f.provider->first = text;
+    take(revealMixedDocument(*f.scene, f.node, {f.source->resource(), 1, MixedTextPosition{{1, 1}, 90000}}));
+    f.pump();
+    REQUIRE(f.executor.job);
+    f.executor.runOne();
+    take(f.app->scheduler().dispatch());
+    take(f.scene->afterDispatch(*f.app));
+
+    // At this quantum each bounded source load costs more than half the allowance.
+    CHECK(f.provider->reads > 0);
+    CHECK(f.provider->reads <= quanta);
+    CHECK_FALSE(f.frame());
+    CHECK_FALSE(take(mixedDocumentViewStatus(f.app->tree(), f.node)).error);
+    REQUIRE(f.executor.job);
+  }
+}
+
+TEST_CASE("mixed worker batches reduce delivery handoffs without changing the frame") {
+  std::string text(4000, 'a');
+  const auto collect = [&](std::uint8_t quanta) {
+    Fixture f(false, {.workBytes = 1024, .workerQuanta = quanta});
+    f.provider->first = text;
+    take(revealMixedDocument(*f.scene, f.node, {f.source->resource(), 1, MixedTextPosition{{1, 1}, 512}}));
+    unsigned jobs{};
+
+    for (unsigned turn = 0; turn < 256; ++turn) {
+      f.pump();
+
+      if (f.executor.job) {
+        f.executor.runOne();
+        ++jobs;
+      } else if (f.frame() && !take(mixedDocumentViewStatus(f.app->tree(), f.node)).preparing) {
+        break;
+      }
+    }
+
+    REQUIRE(f.frame());
+    REQUIRE_FALSE(take(mixedDocumentViewStatus(f.app->tree(), f.node)).preparing);
+    REQUIRE(f.frame()->firstAnchor);
+    CHECK(std::get<MixedTextPosition>(f.frame()->firstAnchor->position).byteOffset == 512);
+    std::string rendered;
+
+    for (const auto &row : f.frame()->rows) {
+      if (const auto *line = std::get_if<detail::MixedProjectionTextRow>(&row)) {
+        rendered += line->text.bytes();
+      }
+    }
+
+    return std::pair(jobs, std::move(rendered));
+  };
+
+  const auto single = collect(1);
+  const auto batched = collect(16);
+  CHECK(single.first > 1);
+  CHECK(batched.first < single.first);
+  CHECK(batched.second == single.second);
+}
+
+TEST_CASE("mixed worker batches stop on provider failure and cancellation") {
+  Fixture f(false, {.workBytes = 512, .workerQuanta = 16});
+  bool cancelled{};
+
+  SUBCASE("failure is published once") {
+    f.provider->failed = true;
+  }
+
+  SUBCASE("cancel during a source read prevents subsequent quanta") {
+    cancelled = true;
+  }
+
+  f.pump();
+  REQUIRE(f.executor.job);
+
+  if (cancelled) {
+    const std::weak_ptr<BackgroundJob> running = f.executor.job;
+    f.provider->onRead = [running] {
+      if (const auto job = running.lock()) {
+        job->requestStop();
+      }
+    };
+  }
+
+  f.executor.runOne();
+  CHECK(f.provider->reads == 1);
+  take(f.app->scheduler().dispatch());
+  take(f.scene->afterDispatch(*f.app));
+
+  if (!cancelled) {
+    f.pump();
+    CHECK(take(mixedDocumentViewStatus(f.app->tree(), f.node)).error == SourceError::IO_ERROR);
+    CHECK_FALSE(f.executor.job);
+  }
+}
+
+TEST_CASE("mixed MORE continues through service without another layout or frame") {
+  std::string text(4000, 'a');
+  Fixture f(false, {.workBytes = 1024});
+
+  f.settle();
+  const auto committed = f.frame();
+
+  REQUIRE(committed);
+  f.provider->last = text;
+  take(revealMixedDocument(*f.scene, f.node, {f.source->resource(), 1, MixedTextPosition{{3, 1}, 512}}));
+  f.pump();
+  REQUIRE(f.executor.job);
+  f.executor.runOne();
+  take(f.app->scheduler().dispatch());
+  take(f.scene->afterDispatch(*f.app));
+
+  // No layout/frame becomes eligible here: MORE must use the already qualified immutable context.
+  REQUIRE(f.executor.job);
+  CHECK(f.frame() == committed);
+
+  unsigned continuations = 1;
+
+  while (f.executor.job && continuations < 128) {
+    f.executor.runOne();
+    take(f.app->scheduler().dispatch());
+    take(f.scene->afterDispatch(*f.app));
+    CHECK(f.frame() == committed);
+    ++continuations;
+  }
+
+  CHECK(continuations > 1);
+  REQUIRE(continuations < 128);
+  CHECK_FALSE(take(mixedDocumentViewStatus(f.app->tree(), f.node)).error);
+  CHECK(take(mixedDocumentViewStatus(f.app->tree(), f.node)).preparing);
+  f.pump();
+  REQUIRE(f.frame());
+  CHECK(f.frame() != committed);
+  CHECK_FALSE(take(mixedDocumentViewStatus(f.app->tree(), f.node)).preparing);
+  const auto reads = f.provider->reads.load();
+
+  for (unsigned idle = 0; idle != 5; ++idle) {
+    take(f.app->scheduler().dispatch());
+    take(f.scene->afterDispatch(*f.app));
+    CHECK_FALSE(f.executor.job);
+  }
+
+  CHECK(f.provider->reads == reads);
+}
+
+TEST_CASE("mixed service continuation rejects a superseded or unqualified context") {
+  std::string text(4000, 'a');
+  Fixture f(true, {.workBytes = 1024});
+
+  f.settle();
+  const auto committed = f.frame();
+
+  REQUIRE(committed);
+  f.provider->last = text;
+  take(revealMixedDocument(*f.scene, f.node, {f.source->resource(), 1, MixedTextPosition{{3, 1}, 512}}));
+  f.pump();
+  f.executor.runOne();
+  const auto submissions = f.executor.submissions;
+  bool removed{};
+  bool hidden{};
+  std::shared_ptr<MixedDocumentSource> replacement;
+
+  SUBCASE("Home supersedes MORE before delivery") {
+    f.input(KeyEvent{.key = InputKey::HOME});
+  }
+
+  SUBCASE("End supersedes MORE before delivery") {
+    f.input(KeyEvent{.key = InputKey::END});
+  }
+
+  SUBCASE("another reveal supersedes MORE before delivery") {
+    take(revealMixedDocument(*f.scene, f.node, {f.source->resource(), 1, MixedTextPosition{{3, 1}, 0}}));
+  }
+
+  SUBCASE("source replacement supersedes MORE before delivery") {
+    auto provider = std::make_shared<Provider>(f.budget, f.provider->image);
+
+    replacement = take(MixedDocumentSource::create(provider, f.budget));
+    take(setMixedDocumentModel(*f.scene, f.node, replacement));
+  }
+
+  SUBCASE("data revision supersedes MORE before delivery") {
+    f.provider->dataRevision = 2;
+    take(setMixedDocumentModel(*f.scene, f.node, f.source, 2));
+  }
+
+  SUBCASE("hidden before delivery") {
+    hidden = true;
+    take(f.app->tree().setVisible(f.node, false));
+  }
+
+  SUBCASE("removed before delivery") {
+    removed = true;
+    take(f.scene->remove(f.node));
+  }
+
+  SUBCASE("layout invalidation revokes the final geometry proof") {
+    take(f.app->tree().invalidate(f.app->root(), Invalidation::LAYOUT));
+  }
+
+  SUBCASE("a pending resize revokes the old viewport") {
+    f.size.width += 4;
+    take(f.app->tree().invalidate(f.app->root(), Invalidation::LAYOUT));
+  }
+
+  f.service();
+  CHECK_FALSE(f.executor.job);
+  CHECK(f.executor.submissions == submissions);
+
+  if (removed) {
+    CHECK_FALSE(mixedDocumentViewStatus(f.app->tree(), f.node));
+    CHECK_FALSE(committed->rows.empty());
+    return;
+  }
+
+  CHECK(f.frame() == committed);
+  f.settle(512);
+
+  if (hidden) {
+    CHECK(f.frame() == committed);
+    const auto reads = f.provider->reads.load();
+
+    f.service();
+    CHECK(f.provider->reads == reads);
+    take(f.app->tree().setVisible(f.node, true));
+    f.settle(512);
+  }
+
+  REQUIRE(f.frame());
+  CHECK_FALSE(take(mixedDocumentViewStatus(f.app->tree(), f.node)).error);
+  CHECK_FALSE(take(mixedDocumentViewStatus(f.app->tree(), f.node)).preparing);
+  CHECK(f.frame()->intent.viewport.width == f.size.width - 1);
+  CHECK(f.frame()->intent.request.revision.dataRevision == f.provider->dataRevision);
+
+  if (replacement) {
+    CHECK(f.frame()->intent.request.resource == replacement->resource());
+  }
+}
+
+TEST_CASE("mixed MORE admission remains bounded under quota and executor backpressure") {
+  std::string text(4000, 'a');
+  Fixture f(false, {.workBytes = 1024});
+
+  f.settle();
+  const auto committed = f.frame();
+
+  f.provider->last = text;
+  take(revealMixedDocument(*f.scene, f.node, {f.source->resource(), 1, MixedTextPosition{{3, 1}, 512}}));
+  f.pump();
+  f.executor.runOne();
+
+  SUBCASE("completed job credit retires before reserving its continuation") {
+    auto blocker = take(f.budget->reserve({f.budget->options().maxBytes - f.budget->usage().bytes, 0, 0, 0}));
+
+    f.service();
+    CHECK(f.executor.job);
+    CHECK(f.frame() == committed);
+  }
+
+  SUBCASE("retained continuation retries only after capacity changes") {
+    f.executor.blocked = true;
+    f.service();
+    CHECK_FALSE(f.executor.job);
+    const auto attempts = f.executor.attempts;
+
+    for (unsigned idle = 0; idle != 5; ++idle) {
+      f.service();
+    }
+
+    CHECK(f.executor.attempts == attempts);
+    f.executor.blocked = false;
+    ++f.executor.epoch;
+    f.service();
+    CHECK(f.executor.job);
+  }
+
+  SUBCASE("retained continuation cannot start after being superseded") {
+    f.executor.blocked = true;
+    f.service();
+    CHECK_FALSE(f.executor.job);
+    f.input(KeyEvent{.key = InputKey::HOME});
+    f.executor.blocked = false;
+    ++f.executor.epoch;
+    f.service();
+    CHECK_FALSE(f.executor.job);
+  }
+
+  f.settle(512);
+  CHECK_FALSE(take(mixedDocumentViewStatus(f.app->tree(), f.node)).error);
+  CHECK_FALSE(take(mixedDocumentViewStatus(f.app->tree(), f.node)).preparing);
+}
+
+TEST_CASE("mixed MORE service preserves the active scroll cap and reversal") {
+  std::string text(4000, 'a');
+  Fixture f(false, {.workBytes = 1024, .maxPendingRows = 6});
+
+  f.provider->last = text;
+  f.provider->contextEnabled = true;
+  take(revealMixedDocument(*f.scene, f.node, {f.source->resource(), 1, MixedTextPosition{{3, 1}, 512}}));
+  f.settle(512);
+  REQUIRE(f.frame());
+  const auto committed = f.frame();
+
+  take(scrollMixedDocument(*f.scene, f.node, 3));
+  f.pump();
+  f.executor.runOne();
+  take(scrollMixedDocument(*f.scene, f.node, 6));
+  unsigned expected = 6;
+  bool reversal{};
+
+  SUBCASE("active rows count toward the total cap") {
+  }
+
+  SUBCASE("reversal supersedes the incompatible active batch") {
+    reversal = true;
+    expected = 1;
+    take(scrollMixedDocument(*f.scene, f.node, -5));
+  }
+
+  f.service();
+  CHECK(static_cast<bool>(f.executor.job) == !reversal);
+  CHECK(f.frame() == committed);
+  f.settle(512);
+  const auto status = take(mixedDocumentViewStatus(f.app->tree(), f.node));
+
+  REQUIRE_FALSE(status.error);
+  CHECK_FALSE(status.preparing);
+  REQUIRE(status.anchor);
+  CHECK(std::get<MixedTextPosition>(status.anchor->position).byteOffset == 512 + expected * 8);
+}
+
+TEST_CASE("mixed service continuation reports provider failure only through qualified layout") {
+  std::string text(4000, 'a');
+  Fixture f(false, {.workBytes = 1024});
+
+  f.settle();
+  const auto committed = f.frame();
+
+  f.provider->last = text;
+  take(revealMixedDocument(*f.scene, f.node, {f.source->resource(), 1, MixedTextPosition{{3, 1}, 512}}));
+  f.pump();
+  f.executor.runOne();
+  f.service();
+  REQUIRE(f.executor.job);
+  f.provider->failed = true;
+
+  for (unsigned turn = 0; f.executor.job && turn != 128; ++turn) {
+    f.executor.runOne();
+    f.service();
+  }
+
+  CHECK_FALSE(f.executor.job);
+  CHECK(f.frame() == committed);
+  CHECK_FALSE(take(mixedDocumentViewStatus(f.app->tree(), f.node)).error);
+  f.pump();
+  CHECK(take(mixedDocumentViewStatus(f.app->tree(), f.node)).error == SourceError::IO_ERROR);
+  CHECK(f.frame() == committed);
+}
+
+TEST_CASE("genuine EOF reveal establishes one viewport base before queued wheel packets") {
+  std::string prefix;
+
+  for (unsigned row = 0; row != 100; ++row) {
+    prefix += "line\n";
+  }
+
+  Fixture serial(false, {.workBytes = 1024});
+  Fixture queued(false, {.workBytes = 1024});
+  const auto reveal = [&](Fixture &f) {
+    f.size = {9, 8};
+    f.provider->first = prefix;
+    f.provider->last = "x";
+    f.provider->contextEnabled = true;
+    f.settle(512);
+    take(revealMixedDocument(*f.scene, f.node, {f.source->resource(), 1, MixedTextPosition{{3, 1}, 1}}));
+  };
+
+  reveal(serial);
+  serial.settle(512);
+  REQUIRE(serial.frame());
+  REQUIRE(serial.frame()->rows.size() == 7);
+
+  reveal(queued);
+  unsigned sent{};
+  unsigned expectedPackets = 20;
+
+  SUBCASE("twenty packets before the first reveal job") {
+  }
+
+  SUBCASE("one packet captured before the other nineteen") {
+    take(scrollMixedDocument(*queued.scene, queued.node, -3));
+    sent = 1;
+    queued.pump();
+    queued.executor.runOne();
+  }
+
+  SUBCASE("twenty packets while the initial reveal is pending") {
+    queued.pump();
+    queued.executor.runOne();
+  }
+
+  SUBCASE("twenty packets after the revealed base commits") {
+    queued.settle(512);
+  }
+
+  SUBCASE("zero reversal while the reveal batch contains no relative rows") {
+    queued.pump();
+    queued.executor.runOne();
+    take(scrollMixedDocument(*queued.scene, queued.node, -3));
+    take(scrollMixedDocument(*queued.scene, queued.node, 3));
+    sent = 20;
+    expectedPackets = 0;
+  }
+
+  SUBCASE("nonzero reversal while the reveal batch contains no relative rows") {
+    queued.pump();
+    queued.executor.runOne();
+    take(scrollMixedDocument(*queued.scene, queued.node, -6));
+    take(scrollMixedDocument(*queued.scene, queued.node, 3));
+    sent = 20;
+    expectedPackets = 1;
+  }
+
+  SUBCASE("a new reveal revokes the old zero-row batch and pending movement") {
+    queued.pump();
+    queued.executor.runOne();
+    take(scrollMixedDocument(*queued.scene, queued.node, -3));
+    take(revealMixedDocument(*queued.scene, queued.node, {queued.source->resource(), 1, MixedTextPosition{{3, 1}, 1}}));
+    sent = 20;
+    expectedPackets = 0;
+  }
+
+  for (unsigned packet = sent; packet != 20; ++packet) {
+    take(scrollMixedDocument(*queued.scene, queued.node, -3));
+  }
+
+  for (unsigned packet = 0; packet != expectedPackets; ++packet) {
+    take(scrollMixedDocument(*serial.scene, serial.node, -3));
+    serial.settle(512);
+  }
+
+  queued.settle(512);
+  const auto reference = take(mixedDocumentViewStatus(serial.app->tree(), serial.node));
+  const auto actual = take(mixedDocumentViewStatus(queued.app->tree(), queued.node));
+
+  REQUIRE(reference.anchor);
+  REQUIRE(actual.anchor);
+  CHECK_FALSE(actual.error);
+  CHECK_FALSE(actual.preparing);
+  CHECK(actual.anchor->position == reference.anchor->position);
+  take(queued.app->tree().read(queued.node, [&](const MixedDocumentView &view) {
+    CHECK(detail::MixedViewAccess::state(view).rows == 0);
+  }));
+}
+
+TEST_CASE("mixed cold scoped scroll preserves exact rows and pending deltas across worker interruption") {
+  std::string prefix;
+
+  for (unsigned index = 0; index != 2000; ++index) {
+    prefix += "prefix\n";
+  }
+
+  Fixture f(false, {.workBytes = 1024, .maxPendingRows = 6});
+
+  f.provider->first = prefix;
+  f.provider->last = "zero\none\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\n";
+  f.provider->contextEnabled = true;
+  const MixedAnchor mark{f.source->resource(), 1, MixedTextPosition{{3, 1}, 0}};
+
+  take(revealMixedDocument(*f.scene, f.node, mark));
+  f.settle(128);
+  REQUIRE(f.frame());
+  const auto old = f.frame();
+  f.provider->reads = 0;
+  std::int64_t delta = 3;
+
+  SUBCASE("forward outstanding movement includes its active batch") {
+    take(scrollMixedDocument(*f.scene, f.node, 3));
+    f.pump();
+    take(scrollMixedDocument(*f.scene, f.node, 6));
+    take(scrollMixedDocument(*f.scene, f.node, -3));
+  }
+
+  SUBCASE("backward crosses into an image without replaying the prefix") {
+    delta = -3;
+    take(scrollMixedDocument(*f.scene, f.node, delta));
+  }
+
+  SUBCASE("hidden cancellation retains the full outstanding movement") {
+    take(scrollMixedDocument(*f.scene, f.node, delta));
+    f.pump();
+    take(f.app->tree().setVisible(f.node, false));
+    f.pump();
+    f.executor.runOne();
+    take(f.app->tree().setVisible(f.node, true));
+  }
+
+  SUBCASE("provider failure keeps the old frame and explicit retry applies the delta once") {
+    take(scrollMixedDocument(*f.scene, f.node, delta));
+    f.provider->failed = true;
+    f.settle();
+    REQUIRE(take(mixedDocumentViewStatus(f.app->tree(), f.node)).error == SourceError::IO_ERROR);
+    CHECK(f.frame() == old);
+    f.provider->failed = false;
+    take(scrollMixedDocument(*f.scene, f.node, 0));
+  }
+
+  f.settle(128);
+  const auto status = take(mixedDocumentViewStatus(f.app->tree(), f.node));
+
+  REQUIRE_FALSE(status.error);
+  CHECK_FALSE(status.preparing);
+  REQUIRE(f.frame());
+  CHECK_FALSE(status.firstRow);
+  CHECK(f.provider->reads < 16);
+  REQUIRE_FALSE(f.frame()->rowOrigins.empty());
+
+  if (delta > 0) {
+    CHECK(std::get<MixedTextPosition>(f.frame()->rowOrigins.front().blockStart.position) ==
+          MixedTextPosition{{3, 1}, 0});
+    CHECK(f.frame()->rowOrigins.front().rowWithinBlock == 3);
+  } else {
+    CHECK(std::get<MixedImagePosition>(f.frame()->rowOrigins.front().blockStart.position) ==
+          MixedImagePosition{{2, 1}, 0});
+    const auto &image = std::get<detail::MixedProjectionImageRow>(f.frame()->rows.front());
+
+    CHECK(image.rowWithinImage + 3 == image.totalRows);
+  }
+}
+
+TEST_CASE_TEMPLATE("mixed scroll cap includes the active batch and permits reversal", Quantum,
+                   std::integral_constant<std::uint8_t, 1>, std::integral_constant<std::uint8_t, 16>) {
+  Fixture f(false, {.maxPendingRows = 6, .workerQuanta = Quantum::value});
 
   f.settle();
   take(scrollMixedDocument(*f.scene, f.node, 3));
@@ -798,14 +1421,15 @@ TEST_CASE("mixed scroll cap includes the active batch and permits reversal") {
   CHECK(take(mixedDocumentViewStatus(f.app->tree(), f.node)).firstRow == expected);
 }
 
-TEST_CASE("mixed absolute navigation supersedes old work before later relative input") {
+TEST_CASE_TEMPLATE("mixed absolute navigation supersedes old work before later relative input", Quantum,
+                   std::integral_constant<std::uint8_t, 1>, std::integral_constant<std::uint8_t, 16>) {
   std::string text;
 
   for (unsigned row = 0; row != 100; ++row) {
     text += "line\n";
   }
 
-  Fixture f;
+  Fixture f(false, {.workerQuanta = Quantum::value});
   Fixture reference;
 
   f.provider->last = reference.provider->last = text;
@@ -975,8 +1599,9 @@ TEST_CASE("late mixed completion cannot replace a newly bound source") {
   CHECK(f.frame()->intent.request.resource != old->intent.request.resource);
 }
 
-TEST_CASE("a queued mixed completion is revalidated after hide or resize before commit") {
-  Fixture f;
+TEST_CASE_TEMPLATE("a queued mixed completion is revalidated after hide or resize before commit", Quantum,
+                   std::integral_constant<std::uint8_t, 1>, std::integral_constant<std::uint8_t, 16>) {
+  Fixture f(false, {.workerQuanta = Quantum::value});
   f.settle();
   auto old = f.frame();
   REQUIRE(old);
@@ -1049,4 +1674,221 @@ TEST_CASE("mixed view reflow retains a logical image anchor and rejects a delete
   f.settle();
   CHECK(f.frame() == old);
   CHECK(take(mixedDocumentViewStatus(f.app->tree(), f.node)).error == SourceError::ROW_NOT_FOUND);
+}
+
+TEST_CASE("mixed model frame retirement is explicit during blocked presentation replacement") {
+  Fixture f(true);
+  const CellStyle dark{RgbColor{224, 225, 226}, RgbColor{2, 3, 4}};
+  const CellStyle light{RgbColor{12, 13, 14}, RgbColor{240, 241, 242}};
+
+  f.size.height = 24;
+  f.provider->explicitStyle = dark;
+  f.provider->linkResource = f.source->resource();
+  f.settle();
+  const auto old = f.frame();
+  const auto committed = take(mixedDocumentViewStatus(f.app->tree(), f.node));
+
+  REQUIRE(old);
+  REQUIRE(committed.anchor);
+  REQUIRE(committed.firstRow);
+  REQUIRE(committed.finalEnd);
+  REQUIRE(take(selectMixedDocumentLink(*f.scene, f.node)));
+  take(f.scene->focus(f.other.node()));
+  const auto focus = take(f.app->router().focused());
+  Capture accepted(*f.app->rasterGeometry());
+
+  take(f.app->tree().frame([&] {
+    take(f.app->tree().paint(f.node, accepted));
+  }));
+  REQUIRE(accepted.images > 0);
+  const auto hasStyle = [](const Capture &paint, const CellStyle &style) {
+    return std::any_of(paint.textStyles.begin(), paint.textStyles.end(), [&](const CellStyle &actual) {
+      return actual.foreground == style.foreground && actual.background == style.background;
+    });
+  };
+
+  REQUIRE(hasStyle(accepted, dark));
+
+  auto policy = MixedDocumentFrameRetention::PRESERVE;
+  bool explicit_policy{};
+
+  SUBCASE("existing overload preserves accepted text and images") {
+  }
+  SUBCASE("explicit PRESERVE keeps accepted text and images") {
+    explicit_policy = true;
+  }
+  SUBCASE("DISCARD removes accepted text and images before replacement") {
+    explicit_policy = true;
+    policy = MixedDocumentFrameRetention::DISCARD;
+  }
+
+  f.executor.blocked = true;
+  f.provider->dataRevision = 2;
+  f.provider->explicitStyle = light;
+
+  if (explicit_policy) {
+    take(setMixedDocumentModel(*f.scene, f.node, f.source, 2, policy));
+  } else {
+    take(setMixedDocumentModel(*f.scene, f.node, f.source, 2));
+  }
+
+  auto pending = take(mixedDocumentViewStatus(f.app->tree(), f.node));
+  const bool discard = policy == MixedDocumentFrameRetention::DISCARD;
+
+  CHECK(f.frame() == (discard ? nullptr : old));
+  CHECK(pending.anchor == (discard ? std::nullopt : committed.anchor));
+  CHECK(pending.firstRow == (discard ? std::nullopt : committed.firstRow));
+  CHECK(pending.finalEnd == (discard ? false : committed.finalEnd));
+  take(f.app->tree().read(f.node, [&](const MixedDocumentView &view) {
+    CHECK(detail::MixedViewAccess::state(view).selectedLink.has_value() == !discard);
+  }));
+
+  auto reveal = *committed.anchor;
+
+  reveal.revision = 2;
+  take(revealMixedDocument(*f.scene, f.node, reveal));
+  f.pump();
+  Capture waiting(*f.app->rasterGeometry());
+
+  take(f.app->tree().frame([&] {
+    take(f.app->tree().paint(f.node, waiting));
+  }));
+  CHECK(hasStyle(waiting, dark) == !discard);
+  CHECK((waiting.images > 0) == !discard);
+  CHECK(take(f.app->router().focused()) == focus);
+  CHECK_FALSE(old->rows.empty());
+
+  f.executor.blocked = false;
+  ++f.executor.epoch;
+  f.settle();
+  REQUIRE(f.frame());
+  Capture replacement(*f.app->rasterGeometry());
+
+  take(f.app->tree().frame([&] {
+    take(f.app->tree().paint(f.node, replacement));
+  }));
+  CHECK(hasStyle(replacement, light));
+  CHECK_FALSE(hasStyle(replacement, dark));
+  CHECK(take(mixedDocumentViewStatus(f.app->tree(), f.node)).anchor == reveal);
+  CHECK(take(f.app->router().focused()) == focus);
+}
+
+TEST_CASE("same-revision mixed retirement rejects an already queued old completion") {
+  Fixture f;
+
+  f.settle();
+  const auto old = f.frame();
+
+  REQUIRE(old);
+  take(scrollMixedDocument(*f.scene, f.node, 1));
+  f.pump();
+  REQUIRE(f.executor.job);
+  f.executor.runOne();
+  f.executor.blocked = true;
+  take(setMixedDocumentModel(*f.scene, f.node, f.source, 1, MixedDocumentFrameRetention::DISCARD));
+  CHECK_FALSE(f.frame());
+  f.pump();
+  CHECK_FALSE(f.frame());
+  Capture waiting(*f.app->rasterGeometry());
+
+  take(f.app->tree().frame([&] {
+    take(f.app->tree().paint(f.node, waiting));
+  }));
+  CHECK(waiting.images == 0);
+  CHECK(std::find(waiting.text.begin(), waiting.text.end(), "before") == waiting.text.end());
+  CHECK_FALSE(old->rows.empty());
+  f.executor.blocked = false;
+  ++f.executor.epoch;
+  f.settle();
+  REQUIRE(f.frame());
+  CHECK(f.frame() != old);
+  CHECK(f.frame()->firstAnchor == old->firstAnchor);
+}
+
+TEST_CASE("rejected mixed retirement preserves accepted state and exhaustion diagnostic") {
+  Fixture f;
+
+  f.provider->linkResource = f.source->resource();
+  f.settle();
+  REQUIRE(take(selectMixedDocumentLink(*f.scene, f.node)));
+  const auto old = f.frame();
+  const auto before = take(mixedDocumentViewStatus(f.app->tree(), f.node));
+  auto source = f.source;
+  auto policy = MixedDocumentFrameRetention::DISCARD;
+  std::uint64_t revision = 1;
+  bool exhausted{};
+
+  SUBCASE("invalid retention enum") {
+    policy = static_cast<MixedDocumentFrameRetention>(99);
+  }
+  SUBCASE("null source") {
+    source.reset();
+  }
+  SUBCASE("zero revision") {
+    revision = 0;
+  }
+  SUBCASE("different root budget") {
+    auto budget = take(SourceBudget::create({.maxBytes = 64 * 1024 * 1024}));
+    auto provider = std::make_shared<Provider>(budget, f.provider->image);
+
+    source = take(MixedDocumentSource::create(provider, budget));
+  }
+  SUBCASE("exhaustion retains only its existing diagnostic side effect") {
+    exhausted = true;
+    take(f.app->tree().edit(f.node, [](MixedDocumentView &view) {
+      detail::MixedViewAccess::state(view).serial = std::numeric_limits<std::uint64_t>::max();
+    }));
+  }
+
+  std::uint64_t serial{}, navigation{};
+
+  take(f.app->tree().read(f.node, [&](const MixedDocumentView &view) {
+    const auto &state = detail::MixedViewAccess::state(view);
+
+    serial = state.serial;
+    navigation = state.navigationSerial;
+  }));
+  const auto reads = f.provider->reads.load();
+  const auto submissions = f.executor.submissions;
+  const auto result = setMixedDocumentModel(*f.scene, f.node, std::move(source), revision, policy);
+
+  REQUIRE_FALSE(result);
+  CHECK(result.error().source == (exhausted ? SourceError::IDENTITY_EXHAUSTED : SourceError::INVALID_ARGUMENT));
+  CHECK(f.frame() == old);
+  const auto after = take(mixedDocumentViewStatus(f.app->tree(), f.node));
+
+  CHECK(after.revision == before.revision);
+  CHECK(after.anchor == before.anchor);
+  CHECK(after.firstRow == before.firstRow);
+  CHECK(after.finalEnd == before.finalEnd);
+  CHECK(after.preparing == before.preparing);
+  CHECK(after.error == (exhausted ? std::optional{SourceError::IDENTITY_EXHAUSTED} : before.error));
+  take(f.app->tree().read(f.node, [&](const MixedDocumentView &view) {
+    const auto &state = detail::MixedViewAccess::state(view);
+
+    CHECK(state.serial == serial);
+    CHECK(state.navigationSerial == navigation);
+    CHECK(state.selectedLink.has_value());
+  }));
+  CHECK(f.provider->reads == reads);
+  CHECK(f.executor.submissions == submissions);
+}
+
+TEST_CASE("failed mixed preparation after explicit retirement cannot revive old pixels") {
+  Fixture f;
+
+  f.settle();
+  REQUIRE(f.frame());
+  f.provider->failed = true;
+  take(setMixedDocumentModel(*f.scene, f.node, f.source, 1, MixedDocumentFrameRetention::DISCARD));
+  f.settle();
+  CHECK_FALSE(f.frame());
+  CHECK(take(mixedDocumentViewStatus(f.app->tree(), f.node)).error == SourceError::IO_ERROR);
+  Capture failure(*f.app->rasterGeometry());
+
+  take(f.app->tree().frame([&] {
+    take(f.app->tree().paint(f.node, failure));
+  }));
+  CHECK(failure.images == 0);
+  CHECK(std::find(failure.text.begin(), failure.text.end(), "before") == failure.text.end());
 }

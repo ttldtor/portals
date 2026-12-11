@@ -79,6 +79,11 @@ struct MixedParagraphFormat {
   double spaceBefore{};        ///< Requested blank rows before the paragraph.
   double spaceAfter{};         ///< Requested blank rows after the paragraph.
   std::uint32_t tabColumns{4}; ///< Positive int32-compatible authored tab stop for PREFORMATTED.
+  /** @brief Optional fill across each content row, including blank lines and horizontal insets.
+   * The focus gutter and structural spacing rows are excluded. Absent retains the viewport background.
+   * This value, like the rest of the paragraph format, must match across every fragment of a block.
+   */
+  std::optional<RgbColor> rowBackground;
   bool operator==(const MixedParagraphFormat &) const noexcept = default; ///< @return Compare every format field.
 };
 
@@ -130,10 +135,20 @@ struct MixedReadResult {
   SourceEdge edge{SourceEdge::MORE}; ///< MORE, temporary tail, or definitive end.
 };
 
+/** @brief Provider proof of immediate adjacency and the actual final block at one exact revision.
+ * Starts use text byte zero or image fraction zero. Absence of previous proves the first block.
+ * Hints may cross text/image kinds and retain no provider or source storage.
+ */
+struct MixedBlockContext {
+  std::optional<MixedAnchor> previousBlockStart; ///< Immediate predecessor, or proven document origin.
+  MixedAnchor lastBlockStart;                    ///< Actual final block in the same source namespace and revision.
+};
+
 /** @brief A provider proof that one typed target exists at the requested revision. */
 struct MixedAnchorResolution {
   MixedAnchor anchor;  ///< Validated/remapped logical mark in the exact target revision.
   SourceCursor cursor; ///< For text, the block's byte-zero entry; for images, its block entry. No ordinal guess.
+  std::optional<MixedBlockContext> context{}; ///< Absent means adjacency/tail hints are unsupported.
 };
 
 namespace detail {
@@ -255,6 +270,8 @@ public:
   MixedReadResult continuation() const noexcept;
   /** @return Proven reveal target, if requested; never inferred from an old ordinal. */
   std::optional<MixedAnchor> revealedAnchor() const noexcept;
+  /** @return Validated owning context for revealedAnchor's block, if the provider supplied it. */
+  std::optional<MixedBlockContext> blockContext() const noexcept;
   /** @return Whether this pin owns a fully validated page. */
   bool valid() const noexcept;
 

@@ -26,6 +26,13 @@ struct MixedProjectionConfig {
 // Scanner work is charged separately; fixed source-page allocation remains a separate capacity bound.
 MixedReadLimits mixedProjectionReadLimits(const MixedProjectionConfig &config) noexcept;
 
+// Exact rendered row under the enclosing intent's source/revision/layout key; never a logical reveal.
+struct MixedProjectionOrigin {
+  MixedAnchor blockStart;
+  std::uint64_t rowWithinBlock{};
+  bool operator==(const MixedProjectionOrigin &) const = default;
+};
+
 struct MixedProjectionIntent {
   MixedReadRequest request;
   CellSize viewport;
@@ -35,6 +42,7 @@ struct MixedProjectionIntent {
   std::int64_t rowDelta{};
   std::optional<std::uint64_t> absoluteTopRow;
   bool tail{};
+  std::optional<MixedProjectionOrigin> origin;
 };
 
 struct MixedProjectionRun {
@@ -59,6 +67,7 @@ struct MixedProjectionTextRow {
   GraphemeText text;
   std::vector<MixedProjectionRun> runs;
   std::vector<MixedProjectionMap> sourceRuns;
+  std::optional<RgbColor> rowBackground;
 };
 
 struct MixedProjectionImageRow {
@@ -76,7 +85,9 @@ struct MixedProjectionFrame {
   // Storage and every image alias retire before this final reservation.
   SourceCredit credit;
   MixedProjectionIntent intent;
+  MixedProjectionConfig config;
   std::vector<MixedProjectionRow> rows;
+  std::vector<MixedProjectionOrigin> rowOrigins;
   std::optional<MixedAnchor> firstAnchor;
   std::optional<std::uint64_t> globalTopRow;
   bool finalEnd{};

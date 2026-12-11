@@ -371,6 +371,7 @@ private:
     state.status.committed = frame->placement;
     state.status.preparing = false;
     state.status.error.reset();
+    state.retention = ImageViewportFrameRetention::DISCARD;
     // Preserve the effective origin independently of the raw requested pan.
     state.anchor = frame->placement.anchor;
     state.basisViewport = frame->request.viewport;
@@ -626,16 +627,32 @@ std::expected<void, ManagedError> changeViewport(ManagedScene &scene, Node<Image
 std::expected<void, ManagedError> setImageViewportSource(ManagedScene &scene, Node<ImageViewport> node,
                                                          std::shared_ptr<ImageViewportSource> source,
                                                          std::uint64_t revision) {
-  return changeViewport(scene, node, [source = std::move(source), revision](auto &state) mutable {
-    if (!source || !revision || !state.source || source->budget() != state.source->budget())
+  return setImageViewportSource(scene, node, std::move(source), revision, ImageViewportFrameRetention::DISCARD);
+}
+
+std::expected<void, ManagedError> setImageViewportSource(ManagedScene &scene, Node<ImageViewport> node,
+                                                         std::shared_ptr<ImageViewportSource> source,
+                                                         std::uint64_t revision,
+                                                         ImageViewportFrameRetention retention) {
+  return changeViewport(scene, node, [source = std::move(source), revision, retention](auto &state) mutable {
+    if (!source || !revision || !state.source || source->budget() != state.source->budget() ||
+        (retention != ImageViewportFrameRetention::DISCARD && retention != ImageViewportFrameRetention::PRESERVE))
       return false;
     if (!detail::bump(state))
       return false;
+    const bool preservePrevious = state.frame && retention == ImageViewportFrameRetention::PRESERVE &&
+                                  state.frame->request.geometry.resource_domain == source->resourceDomain() &&
+                                  (state.frame->request.resource == state.source->resource() ||
+                                   state.retention == ImageViewportFrameRetention::PRESERVE);
     const bool different = source->resource() != state.source->resource();
     state.source = std::move(source);
     state.status.requestedResource = state.source->resource();
     state.status.requestedRevision = revision;
-    state.anchor = !different && state.frame ? std::optional(state.frame->placement.anchor) : std::nullopt;
+    // DISCARD cuts the authorization chain even though old storage remains owned.
+    state.retention = preservePrevious ? ImageViewportFrameRetention::PRESERVE : ImageViewportFrameRetention::DISCARD;
+    state.anchor = !different && state.frame && state.frame->request.resource == state.source->resource()
+                     ? std::optional(state.frame->placement.anchor)
+                     : std::nullopt;
     if (different)
       state.status.requested.pan = {};
     const auto options = state.source->options();

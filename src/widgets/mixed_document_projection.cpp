@@ -122,6 +122,18 @@ MixedAnchor rowAnchor(const MixedProjectionRow &row, ModelResource resource, std
     },
     row);
 }
+
+MixedAnchor blockAnchor(const MixedFragment &fragment, ModelResource resource, std::uint64_t revision) {
+  return std::visit(
+    [&](const auto &value) -> MixedAnchor {
+      if constexpr (std::same_as<std::remove_cvref_t<decltype(value)>, MixedTextFragment>) {
+        return {resource, revision, MixedTextPosition{value.block, 0}};
+      } else {
+        return {resource, revision, MixedImagePosition{value.block, 0}};
+      }
+    },
+    fragment);
+}
 } // namespace
 
 MixedReadLimits mixedProjectionReadLimits(const MixedProjectionConfig &config) noexcept {
@@ -149,6 +161,7 @@ struct MixedProjectionWork::State {
   MixedProjectionConfig config;
   std::shared_ptr<MixedProjectionFrame> frame;
   MixedReadRequest read;
+  MixedReadRequest scanRequest;
   std::thread::id creator;
   std::optional<SourceError> error;
   bool ready{};
@@ -156,6 +169,23 @@ struct MixedProjectionWork::State {
   bool replay{};
   bool clamped{};
   bool global{};
+  bool scoped{};
+  bool bootstrapTail{};
+  bool chooseTail{};
+  bool tailMode{};
+  bool measuring{};
+  bool exactSeek{};
+  std::optional<MixedAnchor> seed;
+  std::optional<MixedBlockContext> seedContext;
+  std::optional<MixedAnchor> expectedLast;
+  std::optional<MixedAnchor> nextBoundary;
+  std::optional<MixedAnchor> currentBlockStart;
+  std::uint64_t currentBlockRow{};
+  std::uint64_t neededRows{};
+  std::uint8_t originPhase{};
+  std::optional<MixedAnchor> predecessorCheckpoint;
+  std::uint64_t predecessorPower{1};
+  std::uint64_t predecessorDistance{};
   std::optional<MixedAnchor> seek;
   std::uint64_t targetRow{};
   std::uint64_t row{};
@@ -243,7 +273,133 @@ struct MixedProjectionWork::State {
   }
 
   bool recording() const noexcept {
-    return !locating && (frame->intent.tail || row >= targetRow);
+    return !locating && !measuring && (tailMode || row >= targetRow);
+  }
+
+  void prepareRowOrigin() {
+    if (!recording()) {
+      return;
+    }
+
+    if (!originPhase) {
+      spend(sizeof(MixedProjectionOrigin));
+      originPhase = 1;
+    }
+
+    if (originPhase == 1) {
+      // Prepay the second tail erase separately so a formerly full-quantum row remains admissible.
+      spend(tailMode ? frame->rowOrigins.size() : 0);
+      originPhase = 2;
+    }
+  }
+
+  void observePredecessor(const MixedAnchor &anchor) {
+    if (!predecessorCheckpoint) {
+      predecessorCheckpoint = anchor;
+
+      return;
+    }
+
+    if (*predecessorCheckpoint == anchor) {
+      fail(SourceError::CURSOR_CYCLE);
+    }
+
+    if (++predecessorDistance == predecessorPower) {
+      predecessorCheckpoint = anchor;
+      predecessorDistance = 0;
+
+      if (predecessorPower > std::numeric_limits<std::uint64_t>::max() / 2) {
+        fail(SourceError::POSITION_EXHAUSTED);
+      }
+
+      predecessorPower *= 2;
+    }
+  }
+
+  void restart(std::optional<MixedAnchor> start) {
+    seed = start;
+    seedContext.reset();
+    scanRequest = frame->intent.request;
+    scanRequest.reveal = start;
+    replay = true;
+  }
+
+  void fallback() {
+    if (!source->hasGlobalOrigin()) {
+      fail(SourceError::UNSUPPORTED);
+    }
+
+    scoped = bootstrapTail = chooseTail = measuring = false;
+    global = true;
+    expectedLast.reset();
+    nextBoundary.reset();
+    tailMode = frame->intent.tail;
+    exactSeek = frame->intent.origin.has_value() && !tailMode;
+    if (!seek) {
+      seek = frame->intent.request.reveal ? frame->intent.request.reveal : frame->intent.anchor;
+    }
+
+    locating = !tailMode && (exactSeek || seek.has_value());
+    targetRow = frame->intent.absoluteTopRow.value_or(0);
+    clamped = false;
+    restart({});
+  }
+
+  void prepend() {
+    if (!seedContext) {
+      fallback();
+
+      return;
+    }
+
+    if (!seedContext->previousBlockStart) {
+      // The provider proves that no earlier block exists: clamp at this local origin.
+      measuring = locating = false;
+      targetRow = 0;
+      restart(seed);
+
+      return;
+    }
+
+    const auto predecessor = *seedContext->previousBlockStart;
+
+    observePredecessor(predecessor);
+    nextBoundary = seed;
+    measuring = true;
+    locating = false;
+    restart(predecessor);
+  }
+
+  bool enterBlock(const MixedAnchor &start) {
+    if (measuring && nextBoundary && currentBlockStart) {
+      if (start != *nextBoundary) {
+        fail(SourceError::INVALID_REPLY);
+      }
+
+      // Each newly prepended block is measured only once. The known suffix is replayed only at the end.
+      if (row >= neededRows) {
+        targetRow = row - neededRows;
+        measuring = false;
+        nextBoundary.reset();
+        restart(seed);
+      } else {
+        neededRows -= row;
+        prepend();
+      }
+
+      return false;
+    }
+
+    currentBlockStart = start;
+    currentBlockRow = row;
+
+    if (locating && exactSeek && start == frame->intent.origin->blockStart) {
+      locate(addPosition(row, frame->intent.origin->rowWithinBlock));
+
+      return false;
+    }
+
+    return true;
   }
 
   void locate(std::uint64_t at) {
@@ -255,7 +411,10 @@ struct MixedProjectionWork::State {
       const auto before = static_cast<std::uint64_t>(-(delta + 1)) + 1;
 
       if (!global && before > at) {
-        fail(SourceError::UNSUPPORTED);
+        neededRows = before - at;
+        prepend();
+
+        return;
       }
 
       targetRow = before > at ? 0 : at - before;
@@ -268,7 +427,7 @@ struct MixedProjectionWork::State {
   void resetScan() {
     spend(addSize(addSize(frame->rows.size(), units.size()), 1));
     page = {};
-    read = frame->intent.request;
+    read = scanRequest;
     read.limits = readLimits;
     fragment = byte = span = 0;
     fragmentStarted = pageRead = false;
@@ -276,6 +435,8 @@ struct MixedProjectionWork::State {
     cyclePower = 1;
     cycleDistance = 0;
     row = 0;
+    currentBlockStart.reset();
+    currentBlockRow = 0;
     block.reset();
     nextByte = 0;
     blockHadRows = pendingCR = crValidated = false;
@@ -301,6 +462,8 @@ struct MixedProjectionWork::State {
     contentFinished = wrapSpaces = false;
     image.reset();
     frame->rows.clear();
+    frame->rowOrigins.clear();
+    originPhase = 0;
     payload = 0;
     replay = false;
   }
@@ -314,7 +477,7 @@ struct MixedProjectionWork::State {
     }
 
     if (global) {
-      frame->globalTopRow = frame->intent.tail ? row - frame->rows.size() : targetRow;
+      frame->globalTopRow = tailMode ? row - frame->rows.size() : targetRow;
     }
 
     ready = true;
@@ -324,9 +487,10 @@ struct MixedProjectionWork::State {
   void append(MixedProjectionRow value) {
     const auto height = static_cast<std::size_t>(frame->intent.viewport.height);
 
-    if (frame->intent.tail && frame->rows.size() == height) {
+    if (tailMode && frame->rows.size() == height) {
       payload -= rowBytes(frame->rows.front());
       frame->rows.erase(frame->rows.begin());
+      frame->rowOrigins.erase(frame->rowOrigins.begin());
     }
 
     const auto bytes = rowBytes(value);
@@ -336,13 +500,15 @@ struct MixedProjectionWork::State {
     }
 
     payload += bytes;
+    frame->rowOrigins.push_back({*currentBlockStart, row - currentBlockRow});
     frame->rows.push_back(std::move(value));
+    originPhase = 0;
   }
 
   void advanceRow() {
     row = addPosition(row, 1);
 
-    if (!frame->intent.tail && !locating &&
+    if (!tailMode && !locating && !measuring &&
         frame->rows.size() == static_cast<std::size_t>(frame->intent.viewport.height)) {
       finish(false);
     }
@@ -399,7 +565,8 @@ struct MixedProjectionWork::State {
   }
 
   void spacingRow(std::uint64_t offset) {
-    spend(addSize(1, frame->intent.tail ? frame->rows.size() : 0));
+    prepareRowOrigin();
+    spend(addSize(1, tailMode ? frame->rows.size() : 0));
 
     if (recording()) {
       auto empty = GraphemeText::from({}, frame->intent.width);
@@ -411,11 +578,13 @@ struct MixedProjectionWork::State {
   }
 
   void emitParagraphRow(std::uint64_t end, bool final, bool wordBoundary = false, bool includeEnd = false) {
+    prepareRowOrigin();
+
     auto cost = addSize(1, addSize(multiplySize(unitBytes, 2), multiplySize(units.size(), 4)));
 
     cost = addSize(cost, multiplySize(static_cast<std::size_t>(paragraphWidth()), 2));
 
-    if (frame->intent.tail && recording()) {
+    if (tailMode && recording()) {
       cost = addSize(cost, frame->rows.size());
     }
 
@@ -463,7 +632,7 @@ struct MixedProjectionWork::State {
     const auto sourceEnd = drop < units.size() ? units[drop].begin : end;
     const bool last = final && drop == units.size();
 
-    if (locating) {
+    if (locating && !exactSeek) {
       if (const auto *mark = std::get_if<MixedTextPosition>(&seek->position);
           mark && mark->block == *block && mark->byteOffset >= lineBegin &&
           (mark->byteOffset < sourceEnd || (includeEnd && last && mark->byteOffset == sourceEnd))) {
@@ -552,7 +721,7 @@ struct MixedProjectionWork::State {
         fail(SourceError::INVALID_REPLY);
       }
 
-      append(MixedProjectionTextRow{*block, lineBegin, sourceEnd, std::move(*text), runs, maps});
+      append(MixedProjectionTextRow{*block, lineBegin, sourceEnd, std::move(*text), runs, maps, format.rowBackground});
       line.clear();
       runs.clear();
       maps.clear();
@@ -582,6 +751,7 @@ struct MixedProjectionWork::State {
     }
 
     const bool keep = recording();
+    prepareRowOrigin();
     auto cost = std::size_t{1};
 
     if (keep) {
@@ -591,7 +761,7 @@ struct MixedProjectionWork::State {
         cost = addSize(cost, runs.size());
       }
 
-      if (frame->intent.tail) {
+      if (tailMode) {
         cost = addSize(cost, frame->rows.size());
       }
     }
@@ -625,7 +795,8 @@ struct MixedProjectionWork::State {
         }
       }
 
-      append(MixedProjectionTextRow{*block, lineBegin, end, std::move(*text), std::move(shifted), {}});
+      append(
+        MixedProjectionTextRow{*block, lineBegin, end, std::move(*text), std::move(shifted), {}, format.rowBackground});
     }
 
     line.clear();
@@ -646,7 +817,7 @@ struct MixedProjectionWork::State {
   }
 
   void flushParagraphCluster() {
-    if (locating) {
+    if (locating && !exactSeek) {
       if (const auto *mark = std::get_if<MixedTextPosition>(&seek->position);
           mark && mark->block == *block && mark->byteOffset > clusterBegin && mark->byteOffset < clusterEnd) {
         fail(SourceError::INVALID_CURSOR);
@@ -751,7 +922,7 @@ struct MixedProjectionWork::State {
       }
     }
 
-    if (locating) {
+    if (locating && !exactSeek) {
       if (const auto *mark = std::get_if<MixedTextPosition>(&seek->position);
           mark && mark->block == *block && mark->byteOffset >= clusterBegin && mark->byteOffset < clusterEnd) {
         if (mark->byteOffset != clusterBegin) {
@@ -855,7 +1026,7 @@ struct MixedProjectionWork::State {
             fail(SourceError::INVALID_REPLY);
           }
 
-          if (locating) {
+          if (locating && !exactSeek) {
             if (const auto *mark = std::get_if<MixedTextPosition>(&seek->position);
                 mark && mark->block == *block && mark->byteOffset == scalarOffset) {
               fail(SourceError::INVALID_CURSOR);
@@ -896,7 +1067,7 @@ struct MixedProjectionWork::State {
         return;
       }
 
-      if (locating) {
+      if (locating && !exactSeek) {
         if (const auto *mark = std::get_if<MixedTextPosition>(&seek->position);
             mark && mark->block == *block && mark->byteOffset >= scalarOffset &&
             mark->byteOffset < scalarOffset + scalarSize) {
@@ -1111,7 +1282,8 @@ struct MixedProjectionWork::State {
     }
 
     if (formatted()) {
-      if (locating && format.wrap == MixedParagraphWrap::WORD && units.empty() && !touched && blockHadRows) {
+      if (locating && !exactSeek && format.wrap == MixedParagraphWrap::WORD && units.empty() && !touched &&
+          blockHadRows) {
         if (const auto *mark = std::get_if<MixedTextPosition>(&seek->position);
             mark && mark->block == *block && mark->byteOffset == nextByte) {
           locate(row ? row - 1 : 0);
@@ -1131,7 +1303,7 @@ struct MixedProjectionWork::State {
       return;
     }
 
-    if (locating) {
+    if (locating && !exactSeek) {
       if (const auto *mark = std::get_if<MixedTextPosition>(&seek->position);
           mark && mark->block == *block && mark->byteOffset == nextByte) {
         locate(!touched && blockHadRows && row ? row - 1 : row);
@@ -1153,6 +1325,13 @@ struct MixedProjectionWork::State {
   void startImage(const MixedImageFragment &value) {
     if (block) {
       fail(SourceError::INVALID_REPLY);
+    }
+
+    const MixedAnchor start{frame->intent.request.resource, frame->intent.request.revision.dataRevision,
+                            MixedImagePosition{value.block, 0}};
+
+    if (!enterBlock(start)) {
+      return;
     }
 
     const auto metrics = frame->intent.geometry.units_per_cell;
@@ -1203,7 +1382,7 @@ struct MixedProjectionWork::State {
   }
 
   void imageRow() {
-    if (locating) {
+    if (locating && !exactSeek) {
       if (const auto *mark = std::get_if<MixedImagePosition>(&seek->position); mark && mark->block == image->block) {
         spend(1);
 
@@ -1216,9 +1395,10 @@ struct MixedProjectionWork::State {
     }
 
     const bool keep = recording();
+    prepareRowOrigin();
     auto cost = std::size_t{1};
 
-    if (keep && frame->intent.tail) {
+    if (keep && tailMode) {
       cost = addSize(cost, frame->rows.size());
     }
 
@@ -1295,10 +1475,27 @@ struct MixedProjectionWork::State {
       fail(next.edge == SourceEdge::TEMPORARY_TAIL ? SourceError::WOULD_BLOCK : SourceError::ROW_NOT_FOUND);
     }
 
+    if (measuring) {
+      fail(next.edge == SourceEdge::TEMPORARY_TAIL ? SourceError::WOULD_BLOCK : SourceError::INVALID_REPLY);
+    }
+
+    if (scoped && next.edge == SourceEdge::FINAL_END && expectedLast && currentBlockStart != expectedLast) {
+      fail(SourceError::INVALID_REPLY);
+    }
+
     const auto height = static_cast<std::uint64_t>(frame->intent.viewport.height);
 
+    if (scoped && next.edge == SourceEdge::FINAL_END && row < height && (tailMode || frame->rows.size() < height) &&
+        seedContext && seedContext->previousBlockStart) {
+      neededRows = height - row;
+      tailMode = true;
+      prepend();
+
+      return;
+    }
+
     // A finite end clamps an overlarge row intent to the last complete viewport.
-    if (!clamped && !frame->intent.tail && next.edge == SourceEdge::FINAL_END && row && frame->rows.size() < height &&
+    if (!clamped && !tailMode && next.edge == SourceEdge::FINAL_END && row && frame->rows.size() < height &&
         targetRow > (row > height ? row - height : 0)) {
       targetRow = row > height ? row - height : 0;
       clamped = true;
@@ -1316,6 +1513,12 @@ struct MixedProjectionWork::State {
     auto loaded = source->load(read, stop);
 
     if (!loaded) {
+      if ((scoped || bootstrapTail) && loaded.error() == SourceError::UNSUPPORTED) {
+        fallback();
+
+        return;
+      }
+
       fail(loaded.error());
     }
 
@@ -1326,8 +1529,90 @@ struct MixedProjectionWork::State {
     if (!pageRead) {
       pageRead = true;
 
-      if (const auto resolved = page.revealedAnchor()) {
-        seek = resolved;
+      if (bootstrapTail) {
+        bootstrapTail = false;
+
+        if (page.fragments().empty()) {
+          if (page.continuation().edge != SourceEdge::FINAL_END) {
+            fail(SourceError::NO_PROGRESS);
+          }
+
+          finish(true);
+
+          return;
+        }
+
+        chooseTail = scoped = true;
+        global = false;
+        restart(blockAnchor(page.fragments().front(), frame->intent.request.resource,
+                            frame->intent.request.revision.dataRevision));
+
+        return;
+      }
+
+      if (!scoped && frame->intent.request.reveal && read.reveal && page.blockContext()) {
+        const auto resolved = page.revealedAnchor();
+
+        if (!resolved || page.fragments().empty()) {
+          fail(SourceError::INVALID_REPLY);
+        }
+
+        auto start = *resolved;
+
+        std::visit(
+          [](auto &position) {
+            if constexpr (std::same_as<std::remove_cvref_t<decltype(position)>, MixedTextPosition>) {
+              position.byteOffset = 0;
+            } else {
+              position.fraction = 0;
+            }
+          },
+          start.position);
+
+        seed = blockAnchor(page.fragments().front(), frame->intent.request.resource,
+                           frame->intent.request.revision.dataRevision);
+
+        if (*seed != start) {
+          fail(SourceError::INVALID_REPLY);
+        }
+
+        // Keep the requested logical mark distinct from the block entry used for finite-EOF backfill.
+        seek = *resolved;
+        scoped = true;
+        observePredecessor(*seed);
+      }
+
+      if (scoped) {
+        seedContext = page.blockContext();
+
+        if (!seedContext) {
+          fallback();
+
+          return;
+        }
+
+        if (!seed || page.fragments().empty() ||
+            blockAnchor(page.fragments().front(), frame->intent.request.resource,
+                        frame->intent.request.revision.dataRevision) != *seed ||
+            (expectedLast && seedContext->lastBlockStart != *expectedLast)) {
+          fail(SourceError::INVALID_REPLY);
+        }
+
+        expectedLast = seedContext->lastBlockStart;
+
+        if (chooseTail) {
+          chooseTail = false;
+          observePredecessor(*expectedLast);
+          restart(expectedLast);
+
+          return;
+        }
+      }
+
+      if (!exactSeek && !scoped) {
+        if (const auto resolved = page.revealedAnchor()) {
+          seek = resolved;
+        }
       }
     }
   }
@@ -1391,6 +1676,13 @@ struct MixedProjectionWork::State {
         nextByte = lineBegin = lineEnd = 0;
         blockHadRows = false;
         startParagraph(text.format);
+
+        const MixedAnchor start{frame->intent.request.resource, frame->intent.request.revision.dataRevision,
+                                MixedTextPosition{text.block, 0}};
+
+        if (!enterBlock(start)) {
+          return;
+        }
       } else if (*block != text.block || text.offset != nextByte || format != text.format) {
         fail(SourceError::INVALID_REPLY);
       }
@@ -1436,7 +1728,8 @@ MixedProjectionWork::create(std::shared_ptr<MixedDocumentSource> source, MixedPr
         intent.request.resource != source->resource() || !intent.request.revision.dataRevision ||
         !intent.request.generation || (intent.anchor && intent.absoluteTopRow) ||
         (intent.request.reveal && intent.absoluteTopRow) ||
-        (intent.rowDelta && !intent.anchor && !intent.request.reveal) ||
+        (intent.rowDelta && !intent.anchor && !intent.request.reveal && !intent.origin) ||
+        (intent.origin && (intent.absoluteTopRow || intent.request.reveal || intent.tail)) ||
         (intent.tail && (intent.anchor || intent.request.reveal || intent.absoluteTopRow || intent.rowDelta)) ||
         (intent.width.ambiguous != AmbiguousWidth::NARROW && intent.width.ambiguous != AmbiguousWidth::WIDE) ||
         (intent.width.emoji != EmojiWidth::ONE && intent.width.emoji != EmojiWidth::TWO)) {
@@ -1461,8 +1754,13 @@ MixedProjectionWork::create(std::shared_ptr<MixedDocumentSource> source, MixedPr
       return std::unexpected(SourceError::REVISION_CHANGED);
     }
 
+    if (intent.origin && (intent.origin->blockStart.resource != source->resource() ||
+                          intent.origin->blockStart.revision != intent.request.revision.dataRevision)) {
+      return std::unexpected(SourceError::REVISION_CHANGED);
+    }
+
     if (!source->hasGlobalOrigin() &&
-        (intent.absoluteTopRow || intent.tail || (intent.anchor && !intent.request.reveal))) {
+        (intent.absoluteTopRow || (intent.anchor && !intent.request.reveal && !intent.origin))) {
       return std::unexpected(SourceError::UNSUPPORTED);
     }
 
@@ -1471,11 +1769,12 @@ MixedProjectionWork::create(std::shared_ptr<MixedDocumentSource> source, MixedPr
     }
 
     const auto height = static_cast<std::size_t>(intent.viewport.height);
-    const auto frameBytes = addSize(
-      METADATA_ALLOWANCE, addSize(multiplySize(config.maxFrameBytes, 2),
-                                  addSize(multiplySize(cells, sizeof(Grapheme) * 2 + sizeof(MixedProjectionRun) * 2 +
-                                                                sizeof(MixedProjectionMap) * 2 + 16),
-                                          multiplySize(height, sizeof(MixedProjectionRow) * 2))));
+    const auto frameBytes =
+      addSize(METADATA_ALLOWANCE,
+              addSize(multiplySize(config.maxFrameBytes, 2),
+                      addSize(multiplySize(cells, sizeof(Grapheme) * 2 + sizeof(MixedProjectionRun) * 2 +
+                                                    sizeof(MixedProjectionMap) * 2 + 16),
+                              multiplySize(height, (sizeof(MixedProjectionRow) + sizeof(MixedProjectionOrigin)) * 2))));
     const auto workBytes = addSize(
       METADATA_ALLOWANCE, addSize(multiplySize(config.maxClusterBytes, 32),
                                   addSize(multiplySize(config.maxFrameBytes, 6),
@@ -1498,7 +1797,9 @@ MixedProjectionWork::create(std::shared_ptr<MixedDocumentSource> source, MixedPr
 
     frame->credit = std::move(*frameCredit);
     frame->intent = intent;
+    frame->config = config;
     frame->rows.reserve(height);
+    frame->rowOrigins.reserve(height);
 
     auto state = std::make_unique<State>();
 
@@ -1507,6 +1808,7 @@ MixedProjectionWork::create(std::shared_ptr<MixedDocumentSource> source, MixedPr
     state->config = config;
     state->frame = std::move(frame);
     state->read = intent.request;
+    state->scanRequest = intent.request;
     state->readLimits = mixedProjectionReadLimits(config);
 
     const auto restrict = [](std::size_t requested, std::size_t limit) {
@@ -1531,6 +1833,17 @@ MixedProjectionWork::create(std::shared_ptr<MixedDocumentSource> source, MixedPr
     state->seek = intent.request.reveal ? intent.request.reveal : intent.anchor;
     state->locating = state->seek.has_value();
     state->global = state->source->hasGlobalOrigin() && !intent.request.reveal;
+    state->tailMode = intent.tail;
+    state->bootstrapTail = intent.tail;
+
+    if (intent.origin) {
+      state->scoped = state->exactSeek = state->locating = true;
+      state->global = false;
+      state->seed = intent.origin->blockStart;
+      state->scanRequest.reveal = state->seed;
+      state->read.reveal = state->seed;
+      state->observePredecessor(*state->seed);
+    }
     state->targetRow = intent.absoluteTopRow.value_or(0);
     state->cluster.reserve(multiplySize(config.maxClusterBytes, 6));
     state->line.reserve(config.maxFrameBytes);

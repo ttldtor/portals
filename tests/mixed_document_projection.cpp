@@ -119,6 +119,9 @@ public:
       if (mismatchedEnd && !count) {
         format.alignment = MixedParagraphAlignment::RIGHT;
       }
+      if (mismatchedBackgroundEnd && !count) {
+        format.rowBackground = RgbColor{2, 4, 7};
+      }
       std::array<MixedTextSpan, 1> spans{};
       std::span<const MixedTextSpan> selected;
 
@@ -151,6 +154,9 @@ public:
 
   std::expected<MixedAnchorResolution, SourceError> resolve(const MixedAnchor &anchor, std::uint64_t revision,
                                                             std::stop_token) override {
+    if (cycle) {
+      return std::unexpected(SourceError::UNSUPPORTED);
+    }
     if (revision != 1 || anchor.revision != 1) {
       return std::unexpected(SourceError::REVISION_CHANGED);
     }
@@ -163,7 +169,30 @@ public:
 
     for (std::size_t index = 0; index != blocks.size(); ++index) {
       if (blocks[index].id == id) {
-        return MixedAnchorResolution{anchor, {anchor.resource.identity, {index, 0}}};
+        MixedAnchorResolution result{anchor, {anchor.resource.identity, {index, 0}}};
+
+        if (contextEnabled && (!missingContext || *missingContext != index)) {
+          const auto start = [&](std::size_t at) -> MixedAnchor {
+            if (blocks[at].image.valid()) {
+              return {anchor.resource, revision, MixedImagePosition{blocks[at].id, 0}};
+            }
+
+            return {anchor.resource, revision, MixedTextPosition{blocks[at].id, 0}};
+          };
+
+          result.context =
+            MixedBlockContext{index ? std::optional(start(index - 1)) : std::nullopt, start(blocks.size() - 1)};
+
+          if (wrongLast) {
+            result.context->lastBlockStart = start(*wrongLast);
+          }
+
+          if (redirectedPredecessor && redirectedPredecessor->first == index) {
+            result.context->previousBlockStart = start(redirectedPredecessor->second);
+          }
+        }
+
+        return result;
       }
     }
 
@@ -177,6 +206,11 @@ public:
   bool cycle{};
   bool emptyEnd{};
   bool mismatchedEnd{};
+  bool mismatchedBackgroundEnd{};
+  bool contextEnabled{};
+  std::optional<std::size_t> missingContext;
+  std::optional<std::size_t> wrongLast;
+  std::optional<std::pair<std::size_t, std::size_t>> redirectedPredecessor;
   std::atomic<std::size_t> reads{};
 };
 
@@ -983,6 +1017,50 @@ void paragraphAlignmentInsetsAndSpacing() {
   }
 }
 
+void paragraphRowBackgroundSurvivesProjection() {
+  Fixture fixture;
+  MixedParagraphFormat format;
+  const RgbColor background{17, 33, 49};
+
+  format.wrap = MixedParagraphWrap::PREFORMATTED;
+  format.rowBackground = background;
+  format.spaceBefore = 1;
+  format.spaceAfter = 1;
+  format.leftInset = 0.25;
+  fixture.book->chunk = 1;
+  fixture.book->blocks.push_back({{1, 1}, "abcdef\n\nxy", {}, {}, {}, format});
+  fixture.book->blocks.push_back({{2, 1}, "normal"});
+  fixture.mount();
+
+  auto result = project(fixture, fixture.intent({8, 12}));
+
+  check(result.frame && textRows(result) == std::vector<std::string>{"", "abcdef", "", "xy", "", "normal"},
+        "background must not change source text, wrapping or paragraph spacing");
+  if (!result.frame || (*result.frame)->rows.size() != 6) {
+    return;
+  }
+
+  const auto &rows = (*result.frame)->rows;
+  for (const auto index : {1u, 2u, 3u}) {
+    check(std::get<MixedProjectionTextRow>(rows[index]).rowBackground == background,
+          "content row, including empty LF row, lost the paragraph background");
+  }
+  for (const auto index : {0u, 4u, 5u}) {
+    check(!std::get<MixedProjectionTextRow>(rows[index]).rowBackground,
+          "structural spacing or following prose inherited the background");
+  }
+
+  auto wrapped = project(fixture, fixture.intent({4, 12}));
+  check(wrapped.frame.has_value(), "wrapped background projection failed");
+  if (wrapped.frame) {
+    for (const auto &row : (*wrapped.frame)->rows) {
+      const auto &text = std::get<MixedProjectionTextRow>(row);
+      if (text.block.value == 1 && text.begin != text.end)
+        check(text.rowBackground == background, "wrapped continuation lost its background");
+    }
+  }
+}
+
 void preformattedTabsAndClusterStylePolicy() {
   Fixture fixture;
   MixedParagraphFormat format;
@@ -1082,6 +1160,22 @@ void emptyContinuationMustKeepParagraphFormat() {
   }
 }
 
+void backgroundMismatchAcrossPagesIsRejected() {
+  Fixture fixture;
+  MixedParagraphFormat format;
+  format.rowBackground = RgbColor{2, 4, 6};
+  fixture.book->blocks.push_back({{1, 1}, "word", {}, {}, {}, format});
+  fixture.book->emptyEnd = true;
+  fixture.book->mismatchedBackgroundEnd = true;
+  fixture.mount();
+  auto intent = fixture.intent({8, 2});
+  intent.request = *fixture.source->begin(1, {}, {}, {.maxFragments = 1});
+
+  auto result = project(fixture, intent);
+  check(!result.frame && result.frame.error() == SourceError::INVALID_REPLY,
+        "an empty end fragment changed paragraph background across source pages");
+}
+
 void imageWidthPolicyAndFractionReflow() {
   Fixture tiny;
 
@@ -1161,6 +1255,465 @@ void imageWidthPolicyAndFractionReflow() {
 
   check(!invalid && invalid.error() == SourceError::INVALID_ARGUMENT, "negative image width policy was accepted");
 }
+
+bool equalRows(const MixedProjectionFrame &first, const MixedProjectionFrame &second) {
+  if (first.rows.size() != second.rows.size() || first.firstAnchor != second.firstAnchor ||
+      first.rowOrigins != second.rowOrigins) {
+    return false;
+  }
+
+  for (std::size_t index = 0; index != first.rows.size(); ++index) {
+    const auto &left = first.rows[index];
+    const auto &right = second.rows[index];
+
+    if (left.index() != right.index()) {
+      return false;
+    }
+
+    if (const auto *text = std::get_if<MixedProjectionTextRow>(&left)) {
+      const auto &other = std::get<MixedProjectionTextRow>(right);
+
+      if (text->block != other.block || text->begin != other.begin || text->end != other.end ||
+          text->text != other.text || text->runs.size() != other.runs.size() ||
+          text->sourceRuns.size() != other.sourceRuns.size()) {
+        return false;
+      }
+
+      for (std::size_t run = 0; run != text->runs.size(); ++run) {
+        const auto &a = text->runs[run];
+        const auto &b = other.runs[run];
+
+        if (a.column != b.column || a.first != b.first || a.count != b.count || a.style != b.style ||
+            a.link != b.link) {
+          return false;
+        }
+      }
+
+      for (std::size_t map = 0; map != text->sourceRuns.size(); ++map) {
+        const auto &a = text->sourceRuns[map];
+        const auto &b = other.sourceRuns[map];
+
+        if (a.renderedBegin != b.renderedBegin || a.renderedEnd != b.renderedEnd || a.sourceBegin != b.sourceBegin ||
+            a.sourceEnd != b.sourceEnd) {
+          return false;
+        }
+      }
+    } else {
+      const auto &image = std::get<MixedProjectionImageRow>(left);
+      const auto &other = std::get<MixedProjectionImageRow>(right);
+
+      if (image.block != other.block || image.image.id() != other.image.id() ||
+          image.destination.width != other.destination.width || image.destination.height != other.destination.height ||
+          image.rowWithinImage != other.rowWithinImage || image.totalRows != other.totalRows ||
+          image.horizontalOffset != other.horizontalOffset) {
+        return false;
+      }
+    }
+  }
+
+  return true;
+}
+
+void scopedRowsMatchEntry() {
+  Fixture fixture;
+  MixedParagraphFormat word;
+
+  word.wrap = MixedParagraphWrap::WORD;
+  word.alignment = MixedParagraphAlignment::JUSTIFY;
+  word.firstLineIndent = 0.25;
+  word.leftInset = 0.1;
+  word.spaceBefore = 3;
+  word.spaceAfter = 2;
+  fixture.book->blocks.push_back({{1, 1}, "prefix"});
+  fixture.book->blocks.push_back({{2, 1}, "alpha bravo charlie delta a\xcc\x81 end", {}, {}, {{0, 5}}, word});
+  fixture.book->blocks.push_back({{3, 1}, {}, fixture.image(7, 11)});
+  fixture.book->blocks.push_back({{4, 1}, {}, {}, {}, {}, word});
+
+  auto pre = word;
+
+  pre.wrap = MixedParagraphWrap::PREFORMATTED;
+  fixture.book->blocks.push_back({{5, 1}, "\ta\r\n\tlong\tline\n\nend", {}, {}, {}, pre});
+  fixture.book->blocks.push_back({{6, 1}, "last"});
+  fixture.book->chunk = 1;
+  fixture.mount();
+
+  MixedProjectionConfig config;
+
+  config.workBytes = 512;
+  config.maxClusterBytes = 16;
+  config.maxFrameBytes = 2048;
+  config.imageCentered = true;
+  config.imageMaxWidth = 6;
+  auto all = project(fixture, fixture.intent({8, 200}), config);
+
+  check(all.frame && (*all.frame)->rows.size() > 25, "ENTRY reference for scoped rows failed");
+
+  if (!all.frame) {
+    return;
+  }
+
+  fixture.book->contextEnabled = true;
+
+  for (std::size_t at = 0; at != (*all.frame)->rows.size(); ++at) {
+    for (const auto delta : {std::int64_t{-5}, std::int64_t{0}, std::int64_t{1}, std::int64_t{5}}) {
+      auto referenceIntent = fixture.intent({8, 4});
+      const auto desired = static_cast<std::int64_t>(at) + delta;
+
+      referenceIntent.absoluteTopRow = static_cast<std::uint64_t>(std::max<std::int64_t>(0, desired));
+      auto reference = project(fixture, referenceIntent, config);
+      auto local = fixture.intent({8, 4});
+
+      local.origin = (*all.frame)->rowOrigins[at];
+      local.anchor = local.origin->blockStart;
+      local.rowDelta = delta;
+      auto actual = project(fixture, local, config);
+
+      if (!actual.frame || !reference.frame || !equalRows(**actual.frame, **reference.frame)) {
+        std::cerr << "scoped ENTRY mismatch at=" << at << " delta=" << delta
+                  << " error=" << (actual.frame ? -1 : static_cast<int>(actual.frame.error())) << '\n';
+        check(false, "scoped rows/styles/maps/anchors/image positions differ from ENTRY");
+        return;
+      }
+
+      check(!(*actual.frame)->globalTopRow, "scoped exact provenance fabricated a global row");
+    }
+  }
+
+  auto end = fixture.intent({8, 12});
+
+  end.tail = true;
+  auto actualEnd = project(fixture, end, config);
+
+  fixture.book->contextEnabled = false;
+  auto referenceEnd = project(fixture, end, config);
+
+  check(actualEnd.frame && referenceEnd.frame && equalRows(**actualEnd.frame, **referenceEnd.frame),
+        "scoped End differs from ENTRY with image and empty/spacing predecessors");
+
+  auto fallback = fixture.intent({8, 4});
+
+  fallback.origin = (*all.frame)->rowOrigins[20];
+  fallback.anchor = fallback.origin->blockStart;
+  fallback.rowDelta = -6;
+  auto missing = project(fixture, fallback, config);
+
+  fixture.book->contextEnabled = true;
+  fixture.book->missingContext = 1;
+  auto partial = project(fixture, fallback, config);
+
+  check(missing.frame && partial.frame && equalRows(**missing.frame, **partial.frame),
+        "missing intermediate context changed ENTRY fallback position");
+}
+
+void coldScopedNavigation() {
+  Fixture fixture;
+
+  fixture.book->contextEnabled = true;
+
+  for (std::uint64_t index = 0; index != 100; ++index) {
+    fixture.book->blocks.push_back({{index + 1, 1}, "x"});
+  }
+
+  fixture.mount();
+
+  auto reveal = fixture.intent({8, 4});
+  const MixedAnchor mark{fixture.source->resource(), 1, MixedTextPosition{{81, 1}, 0}};
+
+  reveal.request.reveal = mark;
+  auto cold = project(fixture, reveal);
+
+  check(cold.frame && (*cold.frame)->rowOrigins.size() == 4,
+        "cold reveal did not retain exact block-local row provenance");
+
+  for (const auto delta : {std::int64_t{1}, std::int64_t{-3}}) {
+    auto move = fixture.intent({8, 4});
+
+    move.anchor = mark;
+    move.origin = MixedProjectionOrigin{mark, 0};
+    move.rowDelta = delta;
+    fixture.book->reads = 0;
+
+    auto frame = project(fixture, move);
+
+    check(frame.frame && fixture.book->reads <= 8, "cold adjacent scoped navigation traversed the document prefix");
+
+    if (frame.frame) {
+      const auto &row = std::get<MixedProjectionTextRow>((*frame.frame)->rows.front());
+
+      check(row.block.value == static_cast<std::uint64_t>(81 + delta) && !(*frame.frame)->globalTopRow,
+            "scoped navigation lost its exact row or invented a global origin");
+    }
+  }
+
+  auto end = fixture.intent({8, 4});
+
+  end.tail = true;
+  fixture.book->reads = 0;
+
+  auto tail = project(fixture, end);
+
+  check(tail.frame && fixture.book->reads <= 12, "cold End traversed the document prefix");
+
+  if (tail.frame) {
+    check((*tail.frame)->rows.size() == 4 &&
+            std::get<MixedProjectionTextRow>((*tail.frame)->rows.front()).block.value == 97 &&
+            !(*tail.frame)->globalTopRow,
+          "cold End failed to expand a short final block through predecessors");
+  }
+
+  auto work = MixedProjectionWork::create(fixture.source, end, {.workBytes = 512});
+
+  check(work.has_value(), "scoped cancellation fixture was not admitted");
+
+  if (work) {
+    std::stop_source stop;
+
+    stop.request_stop();
+    std::expected<MixedProjectionStep, SourceError> cancelled;
+    std::thread worker([&] {
+      cancelled = (*work)->advance(stop.get_token());
+    });
+
+    worker.join();
+    check(!cancelled && cancelled.error() == SourceError::CANCELLED,
+          "scoped End ignored cancellation before its first provider callback");
+  }
+
+  const auto pinned = cold.frame;
+  const auto usage = fixture.root->usage().bytes;
+  auto blocker = fixture.root->reserve({fixture.root->options().maxBytes - usage, 0, 0, 0});
+  auto denied = MixedProjectionWork::create(fixture.source, end);
+
+  check(blocker && !denied && denied.error() == SourceError::WOULD_BLOCK && pinned &&
+          std::get<MixedProjectionTextRow>((*pinned)->rows.front()).block.value == 81,
+        "scoped metadata admission damaged the last-good pinned frame");
+}
+
+void scopedEndBoundariesAndBadHints() {
+  for (const auto count : {std::size_t{0}, std::size_t{1}, std::size_t{2}}) {
+    Fixture fixture;
+
+    fixture.book->contextEnabled = true;
+
+    for (std::size_t index = 0; index != count; ++index) {
+      fixture.book->blocks.push_back({{index + 1, 1}, {}});
+    }
+
+    fixture.mount();
+    auto intent = fixture.intent({8, 4});
+
+    intent.tail = true;
+    auto result = project(fixture, intent);
+
+    check(result.frame && (*result.frame)->rows.size() == count && (*result.frame)->finalEnd,
+          "scoped End failed empty/single/short document boundary");
+  }
+
+  for (const auto failure : {0, 1, 2}) {
+    Fixture fixture;
+
+    fixture.book->contextEnabled = true;
+
+    for (std::size_t index = 0; index != 8; ++index) {
+      fixture.book->blocks.push_back({{index + 1, 1}, "x"});
+    }
+
+    fixture.mount();
+    auto intent = fixture.intent({8, 4});
+
+    if (failure == 0) {
+      fixture.book->wrongLast = 6;
+      intent.tail = true;
+    } else {
+      const MixedAnchor mark{fixture.source->resource(), 1, MixedTextPosition{{6, 1}, 0}};
+
+      intent.origin = MixedProjectionOrigin{mark, 0};
+      intent.anchor = mark;
+      intent.rowDelta = -20;
+      fixture.book->redirectedPredecessor =
+        failure == 1 ? std::pair<std::size_t, std::size_t>{5, 3} : std::pair<std::size_t, std::size_t>{4, 5};
+    }
+
+    auto result = project(fixture, intent);
+
+    check(!result.frame &&
+            (result.frame.error() == SourceError::INVALID_REPLY || result.frame.error() == SourceError::CURSOR_CYCLE) &&
+            fixture.book->reads < 12,
+          "contradictory last/skipped/cyclic predecessor metadata escaped bounded validation");
+  }
+}
+
+void scopedImageRowsSurviveFractionQuantization() {
+  Fixture fixture;
+
+  fixture.book->contextEnabled = true;
+  fixture.book->blocks.push_back({{1, 1}, {}, fixture.image(1, 100000)});
+  fixture.mount();
+  auto reveal = fixture.intent({1, 4});
+
+  reveal.request.reveal = MixedAnchor{fixture.source->resource(), 1, MixedImagePosition{{1, 1}, 45876}};
+  auto cold = project(fixture, reveal);
+
+  check(cold.frame && (*cold.frame)->rowOrigins.front().rowWithinBlock > MixedImagePosition::IMAGE_END,
+        "large-image quantized reveal did not retain an exact physical row");
+
+  if (!cold.frame) {
+    return;
+  }
+
+  auto move = fixture.intent({1, 4});
+
+  move.origin = (*cold.frame)->rowOrigins.front();
+  move.anchor = (*cold.frame)->firstAnchor;
+  move.rowDelta = -1;
+  auto actual = project(fixture, move);
+  auto reference = fixture.intent({1, 4});
+
+  reference.absoluteTopRow = move.origin->rowWithinBlock - 1;
+  auto expected = project(fixture, reference);
+
+  check(actual.frame && expected.frame && equalRows(**actual.frame, **expected.frame),
+        "first image wheel reconstructed an inexact physical row from the typed fraction");
+}
+
+void genuineEofRevealBatching() {
+  for (const bool imageEnd : {false, true}) {
+    Fixture fixture;
+
+    fixture.book->contextEnabled = true;
+
+    for (std::uint64_t index = 0; index != 100; ++index) {
+      fixture.book->blocks.push_back({{index + 1, 1}, "line"});
+    }
+
+    if (imageEnd) {
+      fixture.book->blocks.push_back({{101, 1}, {}, fixture.image(4, 1)});
+    } else {
+      fixture.book->blocks.push_back({{101, 1}, "x"});
+    }
+
+    fixture.mount();
+    auto intent = fixture.intent({4, 7});
+    const MixedAnchor mark =
+      imageEnd ? MixedAnchor{fixture.source->resource(), 1, MixedImagePosition{{101, 1}, MixedImagePosition::IMAGE_END}}
+               : MixedAnchor{fixture.source->resource(), 1, MixedTextPosition{{101, 1}, 1}};
+
+    intent.request.reveal = mark;
+    auto revealed = project(fixture, intent);
+
+    check(revealed.frame.has_value(), "genuine EOF reveal failed");
+
+    if (!revealed.frame) {
+      return;
+    }
+
+    const auto move = [&](std::shared_ptr<const MixedProjectionFrame> frame, std::int64_t rows) {
+      auto next = fixture.intent({4, 7});
+
+      next.anchor = frame->firstAnchor;
+      next.origin = frame->rowOrigins.front();
+      next.rowDelta = rows;
+
+      return project(fixture, next);
+    };
+    auto serial = revealed;
+    std::shared_ptr<const MixedProjectionFrame> serial19;
+
+    for (unsigned packet = 0; packet != 20; ++packet) {
+      serial = move(*serial.frame, -3);
+
+      if (!serial.frame) {
+        check(false, "serial EOF wheel failed");
+        return;
+      }
+
+      if (packet == 18) {
+        serial19 = *serial.frame;
+      }
+    }
+
+    auto burst = move(*revealed.frame, -60);
+    auto first = move(*revealed.frame, -3);
+    auto split = first.frame ? move(*first.frame, -57) : first;
+
+    if (burst.frame && split.frame) {
+      const auto top = [](const MixedProjectionFrame &frame) {
+        return std::visit(
+          [](const auto &position) {
+            return position.block.value;
+          },
+          frame.firstAnchor->position);
+      };
+
+      std::cout << "EOF genuine reveal image=" << imageEnd << " originRows=" << (*revealed.frame)->rows.size()
+                << " serial20=" << top(**serial.frame) << " burst20=" << top(**burst.frame)
+                << " split20=" << top(**split.frame) << " serial19=" << top(*serial19) << '\n';
+    }
+
+    check(burst.frame && split.frame && equalRows(**serial.frame, **burst.frame) &&
+            equalRows(**serial.frame, **split.frame),
+          "genuine EOF reveal made twenty upward packets depend on batching");
+
+    check((*revealed.frame)->rows.size() == 7 && (*revealed.frame)->intent.request.reveal == mark,
+          "EOF reveal did not normalize its viewport while preserving the requested logical mark");
+
+    auto down = move(*revealed.frame, 3);
+    auto up = move(*revealed.frame, -3);
+    auto inverse = up.frame ? move(*up.frame, 3) : up;
+
+    check(down.frame && inverse.frame && equalRows(**down.frame, **revealed.frame) &&
+            equalRows(**inverse.frame, **revealed.frame),
+          "EOF forward clamp or up/down inverse changed the normalized revealed origin");
+  }
+}
+
+void genuineEofRevealSpacingAndFallback() {
+  Fixture fixture;
+  MixedParagraphFormat format;
+
+  format.spaceBefore = 2;
+  format.spaceAfter = 2;
+  fixture.book->contextEnabled = true;
+  fixture.book->blocks.push_back({{1, 1}, "p"});
+  fixture.book->blocks.push_back({{2, 1}, "ab", {}, {}, {}, format});
+  fixture.book->blocks.push_back({{3, 1}, {}, fixture.image(4, 2)});
+  fixture.book->blocks.push_back({{4, 1}, "z"});
+  fixture.mount();
+  const MixedAnchor mark{fixture.source->resource(), 1, MixedTextPosition{{2, 1}, 2}};
+
+  for (const auto height : {9, 12}) {
+    auto intent = fixture.intent({4, height});
+
+    intent.request.reveal = mark;
+    auto actual = project(fixture, intent);
+    auto end = fixture.intent({4, height});
+
+    end.tail = true;
+    fixture.book->contextEnabled = false;
+    auto reference = project(fixture, end);
+
+    fixture.book->contextEnabled = true;
+    check(actual.frame && reference.frame && equalRows(**actual.frame, **reference.frame) &&
+            (*actual.frame)->intent.request.reveal == mark && (*actual.frame)->rows.size() == 9,
+          "near-EOF nonfinal reveal lost its mark, spacing, image suffix or short-book origin");
+  }
+
+  fixture.book->missingContext = 0;
+  auto intent = fixture.intent({4, 9});
+
+  intent.request.reveal = mark;
+  auto missing = project(fixture, intent);
+
+  fixture.book->contextEnabled = false;
+  auto end = fixture.intent({4, 9});
+
+  end.tail = true;
+  auto reference = project(fixture, end);
+
+  check(missing.frame && reference.frame && equalRows(**missing.frame, **reference.frame) &&
+          (*missing.frame)->globalTopRow == 0 && (*missing.frame)->intent.request.reveal == mark,
+        "genuine EOF backfill with missing predecessor context failed its ENTRY fallback");
+}
 } // namespace
 
 int main() {
@@ -1177,9 +1730,17 @@ int main() {
     deferredCrAtExactQuantumBoundary();
     wordParagraphsAndOriginalPositions();
     paragraphAlignmentInsetsAndSpacing();
+    paragraphRowBackgroundSurvivesProjection();
     preformattedTabsAndClusterStylePolicy();
     emptyContinuationMustKeepParagraphFormat();
+    backgroundMismatchAcrossPagesIsRejected();
     imageWidthPolicyAndFractionReflow();
+    coldScopedNavigation();
+    scopedRowsMatchEntry();
+    scopedEndBoundariesAndBadHints();
+    scopedImageRowsSurviveFractionQuantization();
+    genuineEofRevealBatching();
+    genuineEofRevealSpacingAndFallback();
   } catch (const std::exception &error) {
     std::cerr << "projection fixture failed: " << error.what() << '\n';
     return EXIT_FAILURE;

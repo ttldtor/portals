@@ -325,6 +325,13 @@ struct SceneFrameWriterOptions {
   RasterWriterProfile profile{};       ///< Frozen terminal qualification and renderer identity.
   std::size_t output_capacity_bytes{}; ///< Explicit host transport batch capacity; zero is invalid.
   std::size_t max_transaction_work{64 * 1024 * 1024}; ///< Whole transaction comparison/encoding/copy work cap.
+  /** @brief Opt into one DEC2026 synchronized-output envelope per nonempty transaction.
+   * The exclusive host must support this mode and reset it after joining output on close
+   * (native terminals use TerminalOptions::own_synchronized_output). Partial writes retain
+   * the exact envelope suffix. Host watchdogs may expose intermediate output; this is not
+   * an atomic-presentation or physical-display-completion guarantee.
+   */
+  bool synchronized_updates{};
 };
 
 /** @brief Validate mixed output configuration without opening a terminal or doing I/O.

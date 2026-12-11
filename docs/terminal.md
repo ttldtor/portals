@@ -19,6 +19,42 @@ For opt-in graphics negotiation through this same owner, see
 preserves one native-decoded report after preceding events; raw POSIX bytes keep
 their existing decoder path.
 
+## Default text and background colors
+
+`NativeRasterProbeOptions::query_default_colors` opts into one OSC 10/11
+observation through `openNativeRasterApplicationTerminal`; the default is false.
+The existing native input owner sends queries and parses the replies. No second
+reader or terminal-palette mutation is involved. `default_color_timeout` is a
+separate positive budget (100 ms by default), independent of the graphics
+`query_timeout` (1000 ms by default).
+
+A complete pair is returned as the owning RGB8
+`TerminalRasterCapabilities::default_colors`. Missing, partial or complete
+unsupported replies leave it empty and do not invalidate otherwise qualified
+graphics. Actual I/O, resource and unterminated-control-string errors retain their
+normal failure behavior. The decoder accepts `rgb:` components of one to four
+hexadecimal digits, scales each component to eight bits, and handles BEL or ST
+terminators across input chunks. It does not interpret arbitrary color names.
+
+The first valid foreground/background observations within the color window form
+one frozen snapshot. There is no nonce, host-theme name, atomic host revision or
+freshness guarantee. Late reports do not update this snapshot; changing the
+terminal theme later requires an application policy outside this startup probe.
+Manual palettes can ignore the snapshot and still reuse it when switching to an
+automatic appearance mode.
+
+`InputDefaultColorReport` owns its target and RGB8 value. Its `InputStep` includes
+an absolute, end-exclusive `protocol_extent` covering the introducer and complete
+terminator. On POSIX, the startup observer retains new OSC replies in deferred raw
+input so removing a report cannot join an Escape or UTF-8 prefix to a following
+key. The application's existing decoder consumes these strings. Windows keeps its
+live session decoder and handles the typed reports there. Existing CSI filtering
+and resize behavior are not redefined by this option.
+
+See the [xterm OSC color controls](https://invisible-island.net/xterm/ctlseqs/ctlseqs.html)
+for the query and reply syntax. Reading a color is an observation, not permission
+to modify a terminal profile or its palette.
+
 ## POSIX ownership and modes
 
 Call `TerminalSession::open({input_fd, output_fd}, options)` from the terminal

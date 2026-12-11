@@ -72,8 +72,15 @@ A different logical page needs a new source identity, even when both pages use
 content revision 1. setImageViewportSource admits a replacement on the existing
 budget root. Commit verifies resource, exact revision, UI generation, viewport and
 captured raster metrics. A failed same-page intent preserves its last good owner.
-Previous-page storage may remain charged during replacement, but its pixels never
-paint under a newly requested page identity.
+The existing overload uses `ImageViewportFrameRetention::DISCARD`: storage may
+remain charged during replacement, while different-source pixels are hidden.
+The explicit `PRESERVE` overload may keep the preceding owning frame visible while
+the replacement prepares or fails, provided its viewport, raster geometry and
+resource domain still match. Requested and committed identities remain distinct
+in status. A committed anchor belongs to the committed page and must not be used
+as a bookmark for the requested page. Switching books should use `DISCARD`; a
+later `PRESERVE` cannot revive a discarded page before a new frame commits.
+This policy does not promise atomic presentation by the terminal.
 
 Defaults preserve one resident tile/frame boundary: 1920×1080, 2073600pixels and 8 MiB.
 Original metadata has a separate configurable 2^36 pixel limit. A visible crop that

@@ -20,6 +20,11 @@
 #include <vector>
 
 namespace portals {
+namespace {
+constexpr std::string_view BEGIN_SYNCHRONIZED_UPDATE = "\x1b[?2026h";
+constexpr std::string_view END_SYNCHRONIZED_UPDATE = "\x1b[?2026l";
+} // namespace
+
 namespace detail {
 struct RasterPreparationDomainState {
   // The root quota is released after all domain fields and downstream allocations.
@@ -372,6 +377,15 @@ std::expected<std::string, SceneWriterError> transaction(detail::SceneFrameWrite
       return std::string("");
     }
 
+    // The complete envelope belongs to the same immutable output transaction.
+    // It is admitted and charged before any bytes can reach the transport.
+    const auto prefix_size = state.options.synchronized_updates ? BEGIN_SYNCHRONIZED_UPDATE.size() : 0;
+
+    if (state.options.synchronized_updates) {
+      measure.append(BEGIN_SYNCHRONIZED_UPDATE);
+      measure.append(END_SYNCHRONIZED_UPDATE);
+    }
+
     // Measure the complete cell+graphics transaction before allocating it. There
     // is no cell-prefix string or incremental append growth. Initialization and
     // both encoder passes/copies have distinct work reservations before action.
@@ -386,8 +400,14 @@ std::expected<std::string, SceneWriterError> transaction(detail::SceneFrameWrite
       return std::unexpected(error(SceneWriterErrorKind::OUTPUT_LIMIT));
     }
 
-    const auto written = detail::encodeSceneDiffTo(std::span<char>(output.data(), *measured), previous, cells, rows,
-                                                   state.options.limits.colorMode, &work.remaining());
+    TransactionBytes prefix(cap, work, 0, std::span<char>(output.data(), output.size()));
+
+    if (state.options.synchronized_updates) {
+      prefix.append(BEGIN_SYNCHRONIZED_UPDATE);
+    }
+
+    const auto written = detail::encodeSceneDiffTo(std::span<char>(output.data() + prefix_size, *measured), previous,
+                                                   cells, rows, state.options.limits.colorMode, &work.remaining());
 
     if (!written) {
       return std::unexpected(diffFailure(written.error()));
@@ -397,9 +417,13 @@ std::expected<std::string, SceneWriterError> transaction(detail::SceneFrameWrite
       return std::unexpected(error(SceneWriterErrorKind::PREPARATION_FAILED));
     }
 
-    TransactionBytes emitted(cap, work, *written, std::span<char>(output.data(), output.size()));
+    TransactionBytes emitted(cap, work, prefix_size + *written, std::span<char>(output.data(), output.size()));
 
     appendGraphics(emitted, work, rows, next, repaint_rasters);
+
+    if (state.options.synchronized_updates) {
+      emitted.append(END_SYNCHRONIZED_UPDATE);
+    }
 
     if (emitted.size() != measure.size()) {
       return std::unexpected(error(SceneWriterErrorKind::PREPARATION_FAILED));

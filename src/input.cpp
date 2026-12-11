@@ -70,6 +70,64 @@ InputTime after(InputTime now, InputTime interval) noexcept {
                                                                 : now + interval;
 }
 
+std::optional<InputDefaultColorReport> defaultColorReport(std::string_view body) noexcept {
+  constexpr std::size_t SELECTOR_BYTES = 3;
+  constexpr std::size_t COMPONENT_COUNT = 3;
+  constexpr std::size_t MAX_HEX_DIGITS = 4;
+  constexpr std::uint32_t HEX_BASE = 16;
+  constexpr std::uint32_t MAX_RGB8 = 255;
+
+  if (!body.starts_with("10;rgb:") && !body.starts_with("11;rgb:")) {
+    return {};
+  }
+
+  const auto target = body[1] == '0' ? InputDefaultColorReport::Target::FG : InputDefaultColorReport::Target::BG;
+
+  body.remove_prefix(SELECTOR_BYTES + std::string_view("rgb:").size());
+
+  std::array<std::uint8_t, COMPONENT_COUNT> components{};
+
+  for (std::size_t component = 0; component < components.size(); ++component) {
+    std::uint32_t value{};
+    std::uint32_t maximum{};
+    std::size_t digits{};
+
+    while (!body.empty() && body.front() != '/') {
+      const auto digit = body.front();
+      const auto hex = digit >= '0' && digit <= '9'   ? digit - '0'
+                       : digit >= 'a' && digit <= 'f' ? digit - 'a' + 10
+                       : digit >= 'A' && digit <= 'F' ? digit - 'A' + 10
+                                                      : -1;
+
+      if (hex < 0 || ++digits > MAX_HEX_DIGITS) {
+        return {};
+      }
+
+      value = value * HEX_BASE + static_cast<std::uint32_t>(hex);
+      maximum = maximum * HEX_BASE + HEX_BASE - 1;
+      body.remove_prefix(1);
+    }
+
+    if (digits == 0) {
+      return {};
+    }
+
+    components[component] = static_cast<std::uint8_t>((value * MAX_RGB8 + maximum / 2) / maximum);
+
+    if (component + 1 < components.size()) {
+      if (body.empty() || body.front() != '/') {
+        return {};
+      }
+
+      body.remove_prefix(1);
+    } else if (!body.empty()) {
+      return {};
+    }
+  }
+
+  return InputDefaultColorReport{target, {components[0], components[1], components[2]}};
+}
+
 InputModifiers modifiers(std::uint32_t bits) noexcept {
   return {(bits & SHIFT_MASK) != 0, (bits & ALT_MASK) != 0, (bits & CONTROL_MASK) != 0, false};
 }
@@ -168,8 +226,8 @@ void InputDecoder::reset() noexcept {
   state_ = State::GROUND;
   last_time_.reset();
   deadline_ = sequence_started_ = offset_ = start_ = 0;
-  length_ = marker_ = 0;
-  intermediate_ = string_osc_ = string_escape_ = alt_ = ending_ = finished_ = false;
+  length_ = marker_ = osc_selector_bytes_ = 0;
+  intermediate_ = string_osc_ = string_escape_ = osc_overflow_ = alt_ = ending_ = finished_ = false;
   remaining_ = 0;
   scalar_ = minimum_scalar_ = 0;
   paste_.reset();
@@ -255,8 +313,8 @@ void InputDecoder::clearSequence() noexcept {
   state_ = State::GROUND;
   length_ = 0;
   intermediate_ = false;
-  remaining_ = 0;
-  alt_ = false;
+  remaining_ = osc_selector_bytes_ = 0;
+  alt_ = osc_overflow_ = string_escape_ = false;
 }
 
 std::optional<InputEvent> InputDecoder::expire(InputTime now) {
@@ -700,6 +758,64 @@ std::optional<InputEvent> InputDecoder::paste(unsigned char value) {
   return {};
 }
 
+std::optional<InputEvent> InputDecoder::osc(unsigned char value, std::optional<InputProtocolEvent> &protocol) {
+  constexpr unsigned SELECTOR_BYTES = 3;
+  const bool st = string_escape_ && value == '\\';
+  const bool terminator = st || value == BELL_BYTE;
+
+  if (terminator) {
+    if (osc_selector_bytes_ < SELECTOR_BYTES) {
+      const auto error = issue(InputIssueKind::UNKNOWN_SEQUENCE);
+
+      clearSequence();
+
+      return error;
+    }
+
+    if (!osc_overflow_ && offset_ - start_ <= options_.max_sequence_bytes) {
+      const auto terminator_prefix = st ? 1U : 0U;
+      const auto body =
+        std::string_view(sequence_.data() + SEQUENCE_PREFIX_BYTES, length_ - SEQUENCE_PREFIX_BYTES - terminator_prefix);
+
+      if (const auto parsed = defaultColorReport(body)) {
+        protocol = *parsed;
+      }
+    }
+
+    clearSequence();
+
+    return {};
+  }
+
+  // Unknown OSC still discards its complete string; only selector classification
+  // is delayed so recognized color reports do not emit an early unknown issue.
+  if (osc_selector_bytes_ < SELECTOR_BYTES) {
+    const bool valid_selector = osc_selector_bytes_ == 0   ? value == '1'
+                                : osc_selector_bytes_ == 1 ? value == '0' || value == '1'
+                                                           : value == ';';
+
+    if (!valid_selector) {
+      state_ = State::STRING;
+      string_escape_ = value == ESCAPE_BYTE;
+
+      return issue(InputIssueKind::UNKNOWN_SEQUENCE);
+    }
+
+    ++osc_selector_bytes_;
+  }
+
+  // Once bounded capture is exhausted, retain framing but never fabricate RGB.
+  if (length_ == options_.max_sequence_bytes) {
+    osc_overflow_ = true;
+  } else if (!osc_overflow_) {
+    sequence_[length_++] = static_cast<char>(value);
+  }
+
+  string_escape_ = value == ESCAPE_BYTE;
+
+  return {};
+}
+
 // consume=false emits an event for the preceding prefix while leaving this byte for
 // the next pull. The caller rolls back its offset, preserving chunk-independent decoding.
 std::optional<InputEvent> InputDecoder::byte(unsigned char value, bool &consume, InputTime now,
@@ -731,6 +847,17 @@ std::optional<InputEvent> InputDecoder::byte(unsigned char value, bool &consume,
       deadline_ = after(sequence_started_, options_.sequence_timeout);
       string_osc_ = value == ']';
       string_escape_ = false;
+
+      if (string_osc_ && options_.terminal_reports) {
+        state_ = State::OSC_REPORT;
+        sequence_[0] = static_cast<char>(ESCAPE_BYTE);
+        sequence_[1] = ']';
+        length_ = SEQUENCE_PREFIX_BYTES;
+        osc_selector_bytes_ = 0;
+        osc_overflow_ = false;
+
+        return {};
+      }
 
       return issue(InputIssueKind::UNKNOWN_SEQUENCE);
     }
@@ -772,6 +899,8 @@ std::optional<InputEvent> InputDecoder::byte(unsigned char value, bool &consume,
   case State::SS3:
   case State::DISCARD_CSI:
     return control(value, now, protocol);
+  case State::OSC_REPORT:
+    return osc(value, protocol);
   case State::STRING:
     if ((string_escape_ && value == '\\') || (string_osc_ && value == BELL_BYTE)) {
       clearSequence();
@@ -869,6 +998,7 @@ std::expected<InputStep, InputError> InputDecoder::pull(std::string_view bytes, 
       }
 
       if (result.protocol) {
+        result.protocol_extent = InputProtocolExtent{start_, offset_};
         result.status = InputStatus::PROTOCOL;
 
         return result;

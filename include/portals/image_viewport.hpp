@@ -13,6 +13,12 @@ struct ImageViewportState;
 struct ImageViewportAccess;
 } // namespace detail
 
+/** @brief Presentation policy while a different logical image source prepares. */
+enum class ImageViewportFrameRetention {
+  DISCARD, ///< Hide a preceding different-source frame; storage may remain owned until replacement.
+  PRESERVE ///< Show the preceding frame only under compatible current viewport and raster geometry.
+};
+
 /** @brief Owning input/presentation settings; pixel and decode bounds remain on the source. */
 struct ImageViewportConfig {
   ImageViewportSettings initial;     ///< Initial mode/zoom/pan; zoom is clamped to source options on mount.
@@ -65,6 +71,19 @@ private:
 std::expected<void, ManagedError> setImageViewportSource(ManagedScene &scene, Node<ImageViewport> node,
                                                          std::shared_ptr<ImageViewportSource> source,
                                                          std::uint64_t revision = 1);
+/** @brief Replace a source with an explicit policy for the preceding committed pixels.
+ * @param scene UI owner. @param node Mounted viewport. @param source Cold source on the same accounting root.
+ * @param revision Positive exact content revision.
+ * @param retention DISCARD preserves the existing different-source hiding policy. PRESERVE may show the old
+ * owning frame while replacement prepares or fails, but only with the same viewport and raster geometry/domain.
+ * A discarded different-source frame cannot be revived by a later PRESERVE before another frame commits.
+ * @return Deferred replacement admission, or a typed error without changing the source/policy for invalid input.
+ * Requested and committed identities remain distinct until a matching completion commits. This does not
+ * promise atomic terminal presentation, enable source access from paint, or transfer an old page's anchor.
+ */
+std::expected<void, ManagedError> setImageViewportSource(ManagedScene &scene, Node<ImageViewport> node,
+                                                         std::shared_ptr<ImageViewportSource> source,
+                                                         std::uint64_t revision, ImageViewportFrameRetention retention);
 /** @param scene UI owner. @param node Mounted viewport. @param mode Fit-page/fit-width/actual baseline.
  * @return Deferred intent preserving the current original-image center. */
 std::expected<void, ManagedError> setImageViewportMode(ManagedScene &scene, Node<ImageViewport> node,

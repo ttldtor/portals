@@ -24,6 +24,7 @@ struct MixedSliceData {
   MixedReadRequest request;
   MixedReadResult result;
   std::optional<MixedAnchor> revealed;
+  std::optional<MixedBlockContext> context;
   MixedFragment *fragments{};
   std::size_t count{};
 };
@@ -277,6 +278,10 @@ std::optional<MixedAnchor> MixedDocumentSlice::revealedAnchor() const noexcept {
   return data_ ? data_->revealed : std::optional<MixedAnchor>{};
 }
 
+std::optional<MixedBlockContext> MixedDocumentSlice::blockContext() const noexcept {
+  return data_ ? data_->context : std::optional<MixedBlockContext>{};
+}
+
 bool MixedDocumentSlice::valid() const noexcept {
   return static_cast<bool>(data_);
 }
@@ -509,6 +514,34 @@ std::expected<MixedDocumentSlice, SourceError> MixedDocumentSource::load(const M
 
         command.start = {SourceAnchorKind::CURSOR, resolved->cursor, {}};
         data->revealed = resolved->anchor;
+
+        if (resolved->context) {
+          const auto canonical = [&](const MixedAnchor &hint) {
+            return valid(hint) && hint.resource == resource_ && hint.revision == request.revision.dataRevision &&
+                   std::visit(
+                     [](const auto &position) {
+                       if constexpr (std::same_as<std::remove_cvref_t<decltype(position)>, MixedTextPosition>) {
+                         return position.byteOffset == 0;
+                       } else {
+                         return position.fraction == 0;
+                       }
+                     },
+                     hint.position);
+          };
+          const auto &context = *resolved->context;
+
+          if (!canonical(context.lastBlockStart) ||
+              (blockOf(context.lastBlockStart) == blockOf(resolved->anchor) &&
+               context.lastBlockStart.position.index() != resolved->anchor.position.index()) ||
+              (context.previousBlockStart &&
+               (!canonical(*context.previousBlockStart) ||
+                blockOf(*context.previousBlockStart) == blockOf(resolved->anchor) ||
+                blockOf(*context.previousBlockStart) == blockOf(context.lastBlockStart)))) {
+            return std::unexpected(SourceError::INVALID_REPLY);
+          }
+
+          data->context = context;
+        }
       }
 
       if (stop.stop_requested()) {

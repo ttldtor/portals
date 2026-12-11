@@ -20,6 +20,7 @@ struct ImageViewportState {
   std::shared_ptr<const ImageViewportFrame> frame;
   std::shared_ptr<ui::detail::SceneActivity> activity;
   ImageViewportStatus status;
+  ImageViewportFrameRetention retention{ImageViewportFrameRetention::DISCARD};
   std::optional<ImageViewportAnchor> anchor;
   CellSize basisViewport;
   RasterPaintGeometry basisGeometry;

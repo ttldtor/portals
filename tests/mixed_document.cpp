@@ -84,7 +84,7 @@ public:
       resolved.position = MixedImagePosition{{1, 1}, 0};
     }
 
-    return MixedAnchorResolution{resolved, {anchor.resource.identity, {0, 0}}};
+    return MixedAnchorResolution{resolved, {anchor.resource.identity, {0, 0}}, context};
   }
 
   SourceCredit credit_;
@@ -99,6 +99,7 @@ public:
   bool deleted{};
   bool badResolution{};
   bool globalOrigin{true};
+  std::optional<MixedBlockContext> context;
 };
 
 struct Fixture {
@@ -117,6 +118,79 @@ MixedAnchor textAnchor(const MixedDocumentSource &source, std::uint64_t revision
   return {source.resource(), revision, MixedTextPosition{{1, 1}, offset}};
 }
 } // namespace
+
+TEST_CASE("mixed resolved block context is owning canonical exact-revision metadata") {
+  Fixture fixture;
+  const auto current = textAnchor(*fixture.source);
+  const MixedAnchor previous{fixture.source->resource(), 1, MixedImagePosition{{2, 1}, 0}};
+
+  fixture.provider->context = MixedBlockContext{previous, current};
+  bool invalid{};
+
+  SUBCASE("cross-kind predecessor survives page pinning") {
+    auto slice = fixture.load(take(fixture.source->begin(1, {}, current)));
+
+    REQUIRE(slice.blockContext());
+    CHECK(slice.blockContext()->previousBlockStart == previous);
+    CHECK(slice.blockContext()->lastBlockStart == current);
+    fixture.provider->context.reset();
+    CHECK(slice.blockContext()->previousBlockStart == previous);
+  }
+
+  SUBCASE("absence means unsupported rather than first block") {
+    fixture.provider->context.reset();
+    CHECK_FALSE(fixture.load(take(fixture.source->begin(1, {}, current))).blockContext());
+  }
+
+  SUBCASE("null predecessor proves the first block") {
+    fixture.provider->context->previousBlockStart.reset();
+    CHECK_FALSE(fixture.load(take(fixture.source->begin(1, {}, current))).blockContext()->previousBlockStart);
+  }
+
+  SUBCASE("noncanonical text hint is rejected before read") {
+    fixture.provider->context->lastBlockStart = textAnchor(*fixture.source, 1, 1);
+    invalid = true;
+  }
+
+  SUBCASE("noncanonical image hint is rejected") {
+    std::get<MixedImagePosition>(fixture.provider->context->previousBlockStart->position).fraction = 1;
+    invalid = true;
+  }
+
+  SUBCASE("stale hint revision is rejected") {
+    fixture.provider->context->lastBlockStart.revision = 2;
+    invalid = true;
+  }
+
+  SUBCASE("wrong namespace is rejected") {
+    ++fixture.provider->context->lastBlockStart.resource.lineage;
+    invalid = true;
+  }
+
+  SUBCASE("invalid block identity is rejected") {
+    std::get<MixedImagePosition>(fixture.provider->context->previousBlockStart->position).block = {};
+    invalid = true;
+  }
+
+  SUBCASE("self predecessor is rejected") {
+    fixture.provider->context->previousBlockStart = current;
+    invalid = true;
+  }
+
+  SUBCASE("last block cannot change the current block kind") {
+    fixture.provider->context->lastBlockStart.position = MixedImagePosition{{1, 1}, 0};
+    invalid = true;
+  }
+
+  if (invalid) {
+    const auto request = take(fixture.source->begin(1, {}, current));
+
+    CHECK(worker([&] {
+            return fixture.source->load(request);
+          }).error() == SourceError::INVALID_REPLY);
+    CHECK(fixture.provider->calls == 0);
+  }
+}
 
 TEST_CASE("mixed source is cold and enforces source/worker affinity") {
   Fixture fixture;
@@ -868,6 +942,31 @@ TEST_CASE("mixed paragraph format is owning validated and fixed through an empty
   CHECK(worker([&] {
           return fixture.source->load(request);
         }).error() == SourceError::INVALID_REPLY);
+}
+
+TEST_CASE("paragraph background is fixed across source fragments") {
+  Fixture fixture;
+  MixedParagraphFormat format;
+  format.rowBackground = RgbColor{2, 4, 6};
+
+  fixture.provider->readFunction = [&](const auto &command, auto &out, auto) {
+    REQUIRE(out.text({1, 1}, 0, "x", false, {}, {}, format));
+    auto other = format;
+    other.rowBackground = RgbColor{2, 4, 7};
+    const auto rejected = out.text({1, 1}, 1, {}, true, {}, {}, other);
+    REQUIRE_FALSE(rejected);
+    CHECK(rejected.error() == SourceError::INVALID_REPLY);
+    return std::expected<MixedReadResult, SourceError>(
+      MixedReadResult{{command.revision.source, {1, 0}}, SourceEdge::FINAL_END});
+  };
+
+  auto request = take(fixture.source->begin(1));
+  CHECK(std::async(std::launch::async,
+                   [source = fixture.source, request] {
+                     return source->load(request);
+                   })
+          .get()
+          .error() == SourceError::INVALID_REPLY);
 }
 
 TEST_CASE("invalid mixed paragraph fields fail before copying and poison the page") {

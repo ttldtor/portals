@@ -58,6 +58,13 @@ struct TerminalOptions {
    * Ignored on POSIX. Does not change system timer resolution or promise real-time scheduling.
    */
   bool high_resolution_input_wait{};
+  /** @brief Own DEC2026 recovery for a synchronized-output writer on a native application terminal.
+   * Does not enable or wrap output. The exclusive caller owns mode2026 for this session;
+   * close joins pending output, cancels an incomplete escape sequence, then resets the mode
+   * before restoring screen/mouse state. Initially enabled mode2026 is not restored.
+   * False preserves existing cleanup bytes. Raw TerminalSession does not manage this mode.
+   */
+  bool own_synchronized_output{};
 };
 
 /** @brief Terminal failure classification; native_code provides platform detail. */
@@ -129,6 +136,23 @@ struct NativeRasterProbeOptions {
   std::optional<bool> sixel_override{};          ///< Explicit support declaration; skips primary device attributes.
   std::optional<bool> display_mode_override{};   ///< Declared initial DECSDM state; skips DECRPM 80.
   std::chrono::milliseconds query_timeout{1000}; ///< Positive bounded query/write/read budget in milliseconds.
+  bool query_default_colors{}; ///< Opt into OSC10/11 observations; false preserves the original query bytes.
+  /** @brief Independent optional color-observation budget; positive when query_default_colors is true.
+   * Missing, malformed or incomplete color pairs do not change successful graphics status.
+   * No palette writes, retry or freshness nonce is implied.
+   */
+  std::chrono::milliseconds default_color_timeout{100};
+};
+
+/** @brief Complete owning foreground/background observation, with no palette or rendering dependency. */
+struct TerminalDefaultColors {
+  InputRgbColor foreground; ///< First valid default foreground observed within the optional startup window.
+  InputRgbColor background; ///< First valid default background observed within the optional startup window.
+  /** @brief Compare both observed RGB8 values.
+   * @param other Independently owned complete pair.
+   * @return Whether foreground and background both match.
+   */
+  bool operator==(const TerminalDefaultColors &other) const = default;
 };
 
 /** @brief Owning startup observations; support alone does not qualify compositing/erasure behavior. */
@@ -139,7 +163,12 @@ struct TerminalRasterCapabilities {
   bool sixel{};            ///< DA1 or explicit support declaration, independent of erase/transparency semantics.
   bool sixel_overridden{}; ///< True when support came from explicit configuration.
   bool screen_origin{};    ///< DECSDM is set, so SIXEL is anchored to the screen origin without scrolling.
-  TerminalStatus status{TerminalStatus::PROGRESS}; ///< PROGRESS means all requested observations completed.
+  TerminalStatus status{TerminalStatus::PROGRESS}; ///< Graphics observations completed; optional colors may be absent.
+  /** @brief Complete optional pair captured once during startup; never updated by late reports.
+   * Empty on disabled queries, missing/malformed replies or expiration of the independent color budget.
+   * Replies have no nonce: this snapshot is an observation, not authenticated fresh terminal state.
+   */
+  std::optional<TerminalDefaultColors> default_colors{};
 };
 
 /** @brief Owning output progress for this call, not a rendered-frame commit. */

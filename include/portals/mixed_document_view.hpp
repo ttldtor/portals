@@ -24,16 +24,23 @@ struct MixedDocumentViewConfig {
   std::int32_t imageMaxWidth{};         ///< Maximum image width in graphics units; zero uses the viewport limit.
   bool imageUpscale{true};              ///< Permit enlarging images to the configured width limit.
   bool imageCentered{};                 ///< Center images within the content viewport, in exact graphics units.
+  std::uint8_t workerQuanta{1};          ///< Advances per worker job, 1..255; each retains the workBytes limit.
+};
+
+/** @brief Accepted-frame ownership policy for an explicit model/presentation replacement. */
+enum class MixedDocumentFrameRetention {
+  PRESERVE, ///< Keep the previous accepted frame until a complete replacement commits; default behavior.
+  DISCARD   ///< Retire the view's accepted frame after successful admission; pending replacement may paint empty.
 };
 
 /** @brief Owning observation; reading it performs no source I/O or navigation. */
 struct MixedDocumentViewStatus {
   std::uint64_t revision{};              ///< Requested positive source revision.
-  std::optional<MixedAnchor> anchor;     ///< First logical position of the last committed frame.
+  std::optional<MixedAnchor> anchor; ///< First logical position of the retained accepted frame; absent after DISCARD.
   std::optional<std::uint64_t> firstRow; ///< Proven global visual row, absent without origin proof.
   bool preparing{};                      ///< A complete replacement is being prepared.
   bool finalEnd{};                       ///< Committed slice reaches definitive source end.
-  std::optional<SourceError> error;      ///< Last preparation error; old frame remains owned.
+  std::optional<SourceError> error;      ///< Last preparation error; PRESERVE keeps any retained accepted frame.
 };
 
 /** @brief Retained mixed viewport; source reads and text/image layout run on existing workers.
@@ -94,11 +101,24 @@ std::expected<std::optional<MixedAnchor>, TreeError> selectedMixedDocumentLink(W
                                                                                Node<MixedDocumentView> node);
 /** @param scene Live UI owner. @param node Mounted view. @param source Cold replacement on the same budget root.
  * @param revision Positive exact source revision.
- * @return Deferred atomic replacement admission; old pixels/text remain owned until a complete new frame commits.
+ * @return Deferred replacement admission with PRESERVE; accepted pixels/text remain owned until replacement commits.
  */
 std::expected<void, ManagedError> setMixedDocumentModel(ManagedScene &scene, Node<MixedDocumentView> node,
                                                         std::shared_ptr<MixedDocumentSource> source,
                                                         std::uint64_t revision = 1);
+/** @param scene Live UI owner. @param node Mounted view. @param source Cold replacement on the same budget root.
+ * @param revision Positive exact source revision.
+ * @param retention Whether the view retains or retires its accepted frame after successful admission.
+ * @return Deferred replacement admission, or the original argument/ownership/identity failure.
+ * DISCARD resets the view's accepted frame, selected link, anchor, firstRow and finalEnd;
+ * it does not wait for replacement work or release references owned by other frames/jobs.
+ * The caller may save/rebase/reveal its logical anchor in the same UI dispatch. Source I/O stays deferred.
+ * Invalid arguments retain view state. Identity exhaustion keeps the frame/navigation and records
+ * the existing IDENTITY_EXHAUSTED diagnostic. Failed preparation after DISCARD cannot restore old pixels.
+ */
+std::expected<void, ManagedError> setMixedDocumentModel(ManagedScene &scene, Node<MixedDocumentView> node,
+                                                        std::shared_ptr<MixedDocumentSource> source,
+                                                        std::uint64_t revision, MixedDocumentFrameRetention retention);
 /** @param tree UI owner. @param node Mounted view. @return Owning status or tree affinity/lifetime failure. */
 std::expected<MixedDocumentViewStatus, TreeError> mixedDocumentViewStatus(WidgetTree &tree,
                                                                           Node<MixedDocumentView> node);

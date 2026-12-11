@@ -54,10 +54,15 @@ std::expected<void, TreeError> ImageViewport::paint(PaintContext &context) {
     if (!result)
       return result;
   }
-  // Old page storage may remain pinned while replacement prepares. Its pixels
-  // must never appear under the requested identity of a different logical page.
-  if (!state.frame || !state.source || state.size.width <= 1 ||
-      state.frame->request.resource != state.source->resource()) {
+  const bool sameSource = state.frame && state.source && state.frame->request.resource == state.source->resource();
+  const bool preservedSource = state.frame && state.source &&
+                               state.retention == ImageViewportFrameRetention::PRESERVE &&
+                               state.frame->request.geometry.resource_domain == state.source->resourceDomain() &&
+                               state.frame->request.viewport == CellSize{state.size.width - 1, state.size.height};
+
+  // A preserved frame keeps its committed identity; the requested source and
+  // its status are never relabelled as successfully prepared old pixels.
+  if (!state.frame || !state.source || state.size.width <= 1 || (!sameSource && !preservedSource)) {
     if (state.status.error && state.errorCaption && state.size.width > 1) {
       const RenderCommand message = TextCommand{{1, 0}, *state.errorCaption, *area, style};
       return context.submit(std::span(&message, 1));

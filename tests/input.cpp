@@ -39,6 +39,7 @@ using Output = std::variant<InputEvent, InputProtocolEvent>;
 struct Run {
   std::vector<Output> outputs;
   std::vector<InputEvent> events;
+  std::vector<InputProtocolExtent> extents;
   std::size_t consumed{};
   InputStatus status{};
   bool operator==(const Run &) const = default;
@@ -72,8 +73,16 @@ bool feed(InputDecoder &decoder, std::string_view bytes, InputTime now, Run &run
     check((step->status == InputStatus::PROTOCOL) == step->protocol.has_value(), "PROTOCOL owns exactly one report");
     check(step->status != InputStatus::EVENT || step->event.has_value(), "EVENT retains its event promise");
 
+    check(step->protocol_extent.has_value() == step->protocol.has_value(), "only protocol results own wire extents");
+
     if (step->protocol) {
       run.outputs.emplace_back(std::move(*step->protocol));
+
+      if (step->protocol_extent) {
+        check(step->protocol_extent->begin < step->protocol_extent->end && step->protocol_extent->end <= run.consumed,
+              "protocol extent includes only already consumed session bytes");
+        run.extents.push_back(*step->protocol_extent);
+      }
     }
 
     if (step->event) {
@@ -114,8 +123,16 @@ void finish(InputDecoder &decoder, InputTime now, Run &run) {
     check((step->status == InputStatus::PROTOCOL) == step->protocol.has_value(), "PROTOCOL owns exactly one report");
     check(step->status != InputStatus::EVENT || step->event.has_value(), "EVENT retains its event promise");
 
+    check(step->protocol_extent.has_value() == step->protocol.has_value(), "only protocol results own wire extents");
+
     if (step->protocol) {
       run.outputs.emplace_back(std::move(*step->protocol));
+
+      if (step->protocol_extent) {
+        check(step->protocol_extent->begin < step->protocol_extent->end && step->protocol_extent->end <= run.consumed,
+              "protocol extent includes only already consumed session bytes");
+        run.extents.push_back(*step->protocol_extent);
+      }
     }
 
     if (step->event) {
@@ -752,7 +769,8 @@ void terminalReports() {
   const InputStep legacy_step{0, {}, InputStatus::NEED_INPUT};
   const InputOptions legacy_options{64, 16, 10, 1024 * 1024, 4096, 30, 1000, 30000, true, true};
 
-  check(!legacy_step.protocol && !legacy_options.terminal_reports, "legacy aggregate initializers retain defaults");
+  check(!legacy_step.protocol && !legacy_step.protocol_extent && !legacy_options.terminal_reports,
+        "legacy aggregate initializers retain defaults");
 
   for (const auto &wire : {mixed, pasted, size + mode, std::string("\xc3") + size + "\xa9", size + "\xc3"}) {
     partitions(wire, options);
@@ -820,6 +838,102 @@ void rasterReports() {
     check(std::holds_alternative<InputIssue>(decode(wire).events.front()),
           "new graphics reports remain opt-in for legacy input decoders");
   }
+}
+
+void defaultColorReports() {
+  InputOptions options;
+
+  options.terminal_reports = true;
+
+  const std::pair<std::string, InputRgbColor> samples[] = {{"rgb:f/0/8", {255, 0, 136}},
+                                                           {"rgb:80/7f/01", {128, 127, 1}},
+                                                           {"rgb:800/abc/123", {128, 171, 18}},
+                                                           {"rgb:8000/AbCd/ffff", {128, 171, 255}},
+                                                           {"rgb:f/80/1234", {255, 128, 18}}};
+
+  for (const auto &[rgb, expected] : samples) {
+    for (const auto selector : {10, 11}) {
+      for (const std::string terminator : {"\x07", "\x1b\\"}) {
+        const auto wire = "\x1b]" + std::to_string(selector) + ";" + rgb + terminator;
+        const auto target = selector == 10 ? InputDefaultColorReport::Target::FG : InputDefaultColorReport::Target::BG;
+        const auto report = InputProtocolEvent{InputDefaultColorReport{target, expected}};
+        const auto run = decode("a" + wire + "b", {}, options);
+
+        check(run.outputs == std::vector<Output>{text(U'a'), report, text(U'b')} &&
+                run.extents == std::vector<InputProtocolExtent>{{1, 1 + wire.size()}},
+              "default-color value, rounding or complete wire extent differs");
+        partitions("a" + wire + "b", options);
+
+        auto small_work = options;
+
+        small_work.work_bytes = 1;
+        check(decode(wire, {}, small_work).outputs == std::vector<Output>{report},
+              "default-color byte-budget fragmentation changed the report");
+      }
+    }
+  }
+
+  const std::string fg = "\x1b]10;rgb:ffff/0000/8888\x1b\\";
+  const std::string bg = "\x1b]11;rgb:0000/1111/2222\x07";
+  const auto foreground =
+    InputProtocolEvent{InputDefaultColorReport{InputDefaultColorReport::Target::FG, {255, 0, 136}}};
+  const auto background = InputProtocolEvent{InputDefaultColorReport{InputDefaultColorReport::Target::BG, {0, 17, 34}}};
+
+  check(decode(std::string("\x1b") + fg + "a", {}, options).outputs ==
+          std::vector<Output>{key(InputKey::ESCAPE), foreground, text(U'a')},
+        "color reply did not preserve the consumed-zero Escape boundary");
+  partitions(std::string("\x1b") + fg + "a", options);
+  partitions(std::string("\xc3") + fg + "\xa9", options);
+
+  const auto mixed = fg + "\x1b[Z\x06" + bg + "\x1b[<64;3;2M";
+  const auto decoded = decode(mixed, {}, options);
+
+  check(decoded.outputs.size() == 5 && decoded.outputs[0] == Output{foreground} &&
+          decoded.outputs[1] == Output{key(InputKey::TAB, {true, false, false, false})} &&
+          decoded.outputs[2] == Output{KeyEvent{InputKey::CHARACTER, U'F', {false, false, true, false}}} &&
+          decoded.outputs[3] == Output{background} &&
+          decoded.outputs[4] == Output{MouseInputEvent{2, 1, MouseButton::WHEEL_UP, MouseAction::SCROLL, {}}},
+        "color reports changed key or wheel ordering");
+  partitions(mixed, options);
+
+  for (const std::string payload : {"rgb:/0/0", "rgb:00000/0/0", "rgb:g/0/0", "rgb:0/0", "rgb:0/0/0/0", "rgb:0/0/0x",
+                                    "#ffffff", "", "rgb:0//0", "rgb:0/0/0\x1b"}) {
+    for (const std::string end : {"\x07", "\x1b\\"}) {
+      const auto malformed = "\x1b]10;" + payload + end;
+      const auto run = decode(malformed + "q", {}, options);
+
+      check(run.outputs == std::vector<Output>{text(U'q')},
+            "complete malformed default-color reply leaked a color or input payload");
+      partitions(malformed + "q", options);
+    }
+  }
+
+  auto bounded = options;
+
+  bounded.max_sequence_bytes = 8;
+  check(decode(fg + "q", {}, bounded).outputs == std::vector<Output>{text(U'q')},
+        "oversized color candidate did not discard through its complete terminator");
+  const auto pasted = "\x1b[200~" + fg + bg + "\x1b[201~" + fg;
+
+  check(decode(pasted, {}, options).outputs == std::vector<Output>{InputEvent{PasteInputEvent{fg + bg}}, foreground},
+        "reply-shaped paste content was interpreted as terminal colors");
+  const auto unknown = decode("\x1b]0;title\x07q", {}, options);
+
+  check(unknown.events.size() == 2 && std::holds_alternative<InputIssue>(unknown.events[0]) &&
+          unknown.events[1] == text(U'q'),
+        "unknown OSC stopped discarding its payload");
+  check(!decode(fg).outputs.empty() && std::holds_alternative<InputIssue>(decode(fg).events[0]),
+        "legacy decoder unexpectedly enabled OSC color reports");
+
+  auto decoder = *InputDecoder::create(options);
+  Run pending;
+
+  feed(decoder, "\x1b]10;rgb:ff/00", 0, pending);
+  const auto expired = decoder.next("", options.sequence_timeout);
+
+  check(expired && expired->status == InputStatus::FAILED && expired->consumed == 0 && !expired->protocol &&
+          expired->event && std::get<InputIssue>(*expired->event).kind == InputIssueKind::TIMEOUT,
+        "unterminated OSC did not retain the framing timeout failure");
 }
 
 void pointerContexts() {
@@ -925,6 +1039,7 @@ int main() {
   partitionAndFuzz();
   terminalReports();
   rasterReports();
+  defaultColorReports();
   pointerContexts();
   optionsAndOwnership();
   std::cout << "Input partition/fuzz runs: " << partition_runs << "; failures: " << failures << '\n';

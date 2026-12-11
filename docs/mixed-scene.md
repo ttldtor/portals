@@ -111,6 +111,19 @@ needs no preliminary cell-row erase. Changed cells, moved or removed fragments,
 and viewport changes keep conservative cleanup and neighboring-image repaint.
 This qualification does not promise atomic presentation by the terminal.
 
+`SceneFrameWriterOptions::synchronized_updates` defaults to false. When enabled,
+the writer encloses each nonempty cell-and-graphics transaction in DECSET/DECRST
+2026. Both markers count toward output and work limits, and the final marker is
+part of the retained suffix: the writer commits only after it has been sent.
+An unchanged scene emits no envelope. The host must support synchronized output
+and give this writer exclusive ownership of mode 2026. Terminal watchdogs may
+release an incomplete update, so this option does not guarantee atomic display.
+
+For native Application terminals, set `TerminalOptions::own_synchronized_output`
+as well. The native owner resets mode 2026 during close, after joining pending
+output and cancelling any incomplete control sequence. Custom transports must
+provide the same recovery boundary. Neither option changes input processing.
+
 `ApplicationOptions::raster` selects mixed collection and `SceneFrameWriter`.
 Supply `ApplicationRasterOptions` with an owning renderer, qualified writer
 profile, positive geometry and the accepted `RasterContext` domain. Set

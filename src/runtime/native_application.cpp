@@ -23,6 +23,7 @@ constexpr std::string_view SAVE_VISIBILITY = "\x1b[?25s";
 constexpr std::string_view LEAVE_SCREEN = "\x1b[0m\x1b[?1049l\x1b[?25r";
 #endif
 constexpr std::string_view CANCEL_SEQUENCE = "\x18";
+constexpr std::string_view CANCEL_SYNCHRONIZED_UPDATE = "\x18\x1b[?2026l";
 constexpr std::string_view SAVE_TRACKING = "\x1b[?9;1000;1001;1002;1003s";
 constexpr std::string_view RESTORE_TRACKING = "\x1b[?9;1000;1001;1002;1003r";
 constexpr std::string_view ENABLE_MOUSE = "\x1b[?1005;1015;1016l\x1b[?1000;1006h";
@@ -100,16 +101,19 @@ public:
                  NativeScreenMode screen, bool buttonMotion, NativePointerOptions pointer)
       : session_(std::move(session)), inputLimit_(options.max_input_bytes), outputLimit_(options.max_output_bytes),
         timeout_(timeout), eventLimit_(options.max_input_events), pointer_(pointer), mouseReporting_(mouse),
-        buttonMotion_(mouse && buttonMotion), screen_(screen) {
+        buttonMotion_(mouse && buttonMotion), screen_(screen), ownSynchronizedOutput_(options.own_synchronized_output) {
     InputOptions filterOptions;
 
     filterOptions.terminal_reports = true;
     startupDecoder_ = InputDecoder::create(filterOptions);
 
     if (screen_ == NativeScreenMode::ALTERNATE_SCREEN) {
-      screenCleanup_ = std::string(CANCEL_SEQUENCE) + std::string(LEAVE_SCREEN);
+      screenCleanup_ = std::string(cancelSequence()) + std::string(LEAVE_SCREEN);
       screenSave_ = std::string(SAVE_VISIBILITY) + std::string(SAVE_CURSOR);
-      captureCleanup_ = std::string(CANCEL_SEQUENCE);
+    }
+
+    if (screen_ == NativeScreenMode::ALTERNATE_SCREEN || ownSynchronizedOutput_) {
+      captureCleanup_ = std::string(cancelSequence());
     }
   }
 
@@ -191,12 +195,11 @@ public:
     restoreBytes_ += RESTORE_TRACKING;
 
     // Reject before changing modes if the mandatory cleanup batch cannot fit.
-    if (CANCEL_SEQUENCE.size() + restoreBytes_.size() + screenCleanup_.size() > outputLimit_) {
+    if (cancelSequence().size() + restoreBytes_.size() + screenCleanup_.size() > outputLimit_) {
       return std::unexpected(TerminalError{TerminalErrorKind::OUTPUT_LIMIT});
     }
 
-    mouseCleanup_ = std::string(CANCEL_SEQUENCE) + restoreBytes_;
-    combinedCleanup_ = mouseCleanup_ + (screenCleanup_.empty() ? std::string{} : screenCleanup_.substr(1));
+    refreshCleanup();
 
     auto saved = send(SAVE_TRACKING, deadline);
 
@@ -511,7 +514,37 @@ public:
       queries += "\x1b[?80$p";
     }
 
+    if (options.query_default_colors) {
+      queries += "\x1b]10;?\x1b\\\x1b]11;?\x1b\\";
+    }
+
     const auto deadline = deadlineAfter(options.query_timeout);
+    const auto colorDeadline = options.query_default_colors ? deadlineAfter(options.default_color_timeout) : deadline;
+    bool colorsOpen = options.query_default_colors;
+    std::optional<InputRgbColor> foreground, background;
+
+    const auto observeColor = [&](const InputProtocolEvent &report, TerminalDeadline observedAt) {
+      const auto *color = std::get_if<InputDefaultColorReport>(&report);
+
+      if (!color) {
+        return false;
+      }
+
+      if (colorsOpen && observedAt < colorDeadline) {
+        auto &component = color->target == InputDefaultColorReport::Target::FG ? foreground : background;
+
+        if (!component) {
+          component = color->value;
+        }
+
+        if (foreground && background) {
+          result.default_colors = TerminalDefaultColors{*foreground, *background};
+          colorsOpen = false;
+        }
+      }
+
+      return true;
+    };
 
     rasterProbed_ = true;
 
@@ -544,14 +577,25 @@ public:
     }
 
     while (!result.units_per_cell || !haveSupport || !displayMode) {
-      auto input = session_.read(deadline, stop);
+      const auto readDeadline = colorsOpen ? std::min(deadline, colorDeadline) : deadline;
+      auto input = session_.read(readDeadline, stop);
 
       if (input.error) {
         return std::unexpected(*input.error);
       }
 
-      const bool withinWindow = !stop.stop_requested() && std::chrono::steady_clock::now() < deadline;
+      const auto observedAt = std::chrono::steady_clock::now();
+      const bool withinWindow = !stop.stop_requested() && observedAt < deadline;
+
+      if (observedAt >= colorDeadline) {
+        colorsOpen = false;
+      }
+
       const auto collected = collectStartup(input, [&](const InputProtocolEvent &report) {
+        if (observeColor(report, observedAt)) {
+          return true;
+        }
+
         if (const auto *cell = std::get_if<InputCellSizeReport>(&report)) {
           if (withinWindow && !options.units_per_cell_override && !result.units_per_cell) {
             result.units_per_cell = TerminalGraphicsCellSize{cell->width_units, cell->height_units};
@@ -590,10 +634,17 @@ public:
         return rasterObservation(result);
       }
 
-      if (input.status == TerminalStatus::STOPPED || input.status == TerminalStatus::DEADLINE) {
+      if (input.status == TerminalStatus::STOPPED) {
         result.status = input.status;
 
         return rasterObservation(result);
+      }
+
+      if (input.status == TerminalStatus::DEADLINE) {
+        // The soft color window can close while graphics still have time left.
+        colorsOpen = false;
+
+        continue;
       }
 
       if (input.status != TerminalStatus::PROGRESS) {
@@ -647,6 +698,69 @@ public:
       }
     }
 
+    // Graphics validation and required DECSDM output above use the original budget.
+    // Only the remaining optional color window is allowed to outlive that budget.
+    while (colorsOpen && !stop.stop_requested()) {
+      if (std::chrono::steady_clock::now() >= colorDeadline) {
+        colorsOpen = false;
+
+        break;
+      }
+
+      const auto input = session_.read(colorDeadline, stop);
+
+      if (input.error) {
+        return std::unexpected(*input.error);
+      }
+
+      const auto observedAt = std::chrono::steady_clock::now();
+      bool changedGeometry{};
+      const auto collected = collectStartup(
+        input,
+        [&](const InputProtocolEvent &report) {
+          if (observeColor(report, observedAt)) {
+            return true;
+          }
+
+          if (const auto *cell = std::get_if<InputCellSizeReport>(&report)) {
+            changedGeometry = changedGeometry || cell->width_units != units.width || cell->height_units != units.height;
+
+            return true;
+          }
+
+          const auto *mode = std::get_if<InputModeReport>(&report);
+
+          return std::holds_alternative<InputDeviceAttributesReport>(report) || (mode && mode->mode == 80);
+        },
+        false);
+
+      if (!collected) {
+        return std::unexpected(collected.error());
+      }
+
+      // A late grid reply has the same frozen-geometry contract as normal protocol input,
+      // including explicitly overridden grids. Never silently consume a conflicting reply.
+      if (changedGeometry) {
+        return std::unexpected(rasterGeometryError().error());
+      }
+
+      if (input.status == TerminalStatus::STOPPED) {
+        result.status = input.status;
+
+        return rasterObservation(result);
+      }
+
+      if (input.status == TerminalStatus::DEADLINE) {
+        colorsOpen = false;
+
+        break;
+      }
+
+      if (input.status != TerminalStatus::PROGRESS) {
+        return std::unexpected(TerminalError{TerminalErrorKind::INPUT_PROTOCOL, EIO});
+      }
+    }
+
     if (stop.stop_requested()) {
       result.status = TerminalStatus::STOPPED;
 
@@ -673,7 +787,7 @@ public:
     const auto deadline = deadlineAfter(timeout_);
     std::string cleanup;
 
-    if (restoreNeeded_ || screenRestoreNeeded_ || captureStarted_ || rasterCleanupNeeded_) {
+    if (restoreNeeded_ || screenRestoreNeeded_ || captureStarted_ || rasterCleanupNeeded_ || ownSynchronizedOutput_) {
       if (started_) {
         try {
           auto progress = flush(deadline, {});
@@ -752,14 +866,19 @@ private:
   }
 
   std::expected<void, TerminalError> prepareRasterCleanup(bool restoreDisplayMode) {
-    const auto &base = restoreNeeded_ && screenRestoreNeeded_ ? combinedCleanup_
-                       : restoreNeeded_                       ? mouseCleanup_
-                       : screenRestoreNeeded_                 ? screenCleanup_
-                       : captureStarted_                      ? captureCleanup_
-                                                              : CANCEL_SEQUENCE;
+    const std::string_view base = restoreNeeded_ && screenRestoreNeeded_ ? combinedCleanup_
+                                  : restoreNeeded_                       ? mouseCleanup_
+                                  : screenRestoreNeeded_                 ? screenCleanup_
+                                  : captureStarted_                      ? captureCleanup_
+                                                                         : cancelSequence();
 
-    rasterCleanup_ = restoreDisplayMode ? "\x18\x1b[?80l" : "\x18";
-    rasterCleanup_ += base.empty() ? std::string_view{} : std::string_view(base).substr(1);
+    rasterCleanup_ = std::string(cancelSequence());
+
+    if (restoreDisplayMode) {
+      rasterCleanup_ += "\x1b[?80l";
+    }
+
+    rasterCleanup_ += base.empty() ? std::string_view{} : base.substr(cancelSequence().size());
 
     if (rasterCleanup_.size() > outputLimit_) {
       return std::unexpected(TerminalError{TerminalErrorKind::OUTPUT_LIMIT});
@@ -1016,8 +1135,43 @@ private:
     return checkTransition();
   }
 
+  bool removeStartupReport(InputProtocolExtent extent) {
+    if (extent.begin >= extent.end || extent.begin < startupLastRemovedEnd_ || extent.end > startupDecodedBytes_ ||
+        extent.begin < startupRemovedBytes_) {
+      return false;
+    }
+
+    const auto begin = extent.begin - startupRemovedBytes_;
+    const auto end = extent.end - startupRemovedBytes_;
+    const auto first = startupInput_.bytes.size();
+    const auto total = first + startupAfter_.bytes.size();
+
+    if (end > total) {
+      return false;
+    }
+
+    // Erase the later buffer first: earlier indices remain relative to its original size.
+    if (end > first) {
+      const auto after_begin = std::max<std::uint64_t>(begin, first);
+
+      startupAfter_.bytes.erase(static_cast<std::size_t>(after_begin - first),
+                                static_cast<std::size_t>(end - after_begin));
+    }
+
+    if (begin < first) {
+      startupInput_.bytes.erase(static_cast<std::size_t>(begin),
+                                static_cast<std::size_t>(std::min<std::uint64_t>(end, first) - begin));
+    }
+
+    startupRemovedBytes_ += extent.end - extent.begin;
+    startupLastRemovedEnd_ = extent.end;
+
+    return true;
+  }
+
   template <class Report>
-  std::expected<void, TerminalError> collectStartup(const TerminalRead &input, Report &&report) {
+  std::expected<void, TerminalError> collectStartup(const TerminalRead &input, Report &&report,
+                                                    bool removeHandledRaw = true) {
     if (input.resized) {
       startupInput_.resized = input.resized;
     }
@@ -1028,7 +1182,8 @@ private:
 
     startupInput_.events.insert(startupInput_.events.end(), input.events.begin(), input.events.end());
 
-    if (input.protocol && !report(*input.protocol)) {
+    if (input.protocol && !report(*input.protocol) &&
+        !std::holds_alternative<InputDefaultColorReport>(*input.protocol)) {
       if (startupInput_.protocol) {
         return std::unexpected(TerminalError{TerminalErrorKind::INPUT_LIMIT});
       }
@@ -1046,6 +1201,7 @@ private:
 
       if (step->consumed) {
         target += input.bytes[offset++];
+        ++startupDecodedBytes_;
       }
 
       if (step->event) {
@@ -1059,14 +1215,14 @@ private:
           startupSize_ = *size;
         }
 
-        if (report(*step->protocol)) {
-          // Only a report emitted by the paste-aware parser can be removed. Its
-          // numeric grammar contains no ESC, so the last ESC begins this exact report.
-          const auto begin = target.rfind('\x1b');
+        const bool handled = report(*step->protocol);
 
-          if (begin != std::string::npos) {
-            target.erase(begin);
-          }
+        // New OSC strings must remain in raw replay: deleting one can join a user
+        // Escape or UTF-8 prefix to an unrelated following key. Typed Windows
+        // reports are already separate from the session decoder's user events.
+        if (handled && removeHandledRaw && !std::holds_alternative<InputDefaultColorReport>(*step->protocol) &&
+            (!step->protocol_extent || !removeStartupReport(*step->protocol_extent))) {
+          return std::unexpected(TerminalError{TerminalErrorKind::INPUT_DECODE});
         }
       }
 
@@ -1116,8 +1272,13 @@ private:
   }
 
   void refreshCleanup() {
-    mouseCleanup_ = std::string(CANCEL_SEQUENCE) + restoreBytes_;
-    combinedCleanup_ = mouseCleanup_ + (screenCleanup_.empty() ? std::string{} : screenCleanup_.substr(1));
+    mouseCleanup_ = std::string(cancelSequence()) + restoreBytes_;
+    combinedCleanup_ =
+      mouseCleanup_ + (screenCleanup_.empty() ? std::string{} : screenCleanup_.substr(cancelSequence().size()));
+  }
+
+  std::string_view cancelSequence() const noexcept {
+    return ownSynchronizedOutput_ ? CANCEL_SYNCHRONIZED_UPDATE : CANCEL_SEQUENCE;
   }
 
   bool usableStartupMetrics() const {
@@ -1179,7 +1340,7 @@ private:
     if (*resizeState == 2) {
       restoreBytes_ = "\x1b[?2048l" + restoreBytes_;
 
-      if (CANCEL_SEQUENCE.size() + restoreBytes_.size() + screenCleanup_.size() > outputLimit_) {
+      if (cancelSequence().size() + restoreBytes_.size() + screenCleanup_.size() > outputLimit_) {
         return std::unexpected(TerminalError{TerminalErrorKind::OUTPUT_LIMIT});
       }
 
@@ -1332,6 +1493,8 @@ private:
   std::size_t outputLimit_;
   std::chrono::milliseconds timeout_;
   std::size_t eventLimit_;
+  // Decoder offsets include removed reports; map later extents across both retained buffers.
+  std::uint64_t startupDecodedBytes_{}, startupRemovedBytes_{}, startupLastRemovedEnd_{};
   // Explicit fallible empty constructors avoid MSVC Debug container-proxy
   // allocation through implicit noexcept default construction during acquisition.
   TerminalRead startupInput_{TerminalStatus::PROGRESS, std::string(""), std::vector<InputEvent>(0), {}, {}, {}};
@@ -1357,6 +1520,7 @@ private:
   bool mouseReporting_{}, buttonMotion_{}, restoreNeeded_{}, captureStarted_{}, screenRestoreNeeded_{}, started_{},
     closed_{}, closing_{};
   NativeScreenMode screen_;
+  bool ownSynchronizedOutput_{};
 };
 } // namespace detail
 
@@ -1390,10 +1554,13 @@ openNativeApplicationTerminal(NativeTerminalHandles handles, TerminalOptions opt
     return std::unexpected(TerminalError{TerminalErrorKind::INVALID_OPTIONS});
   }
 
-  if (screen == NativeScreenMode::ALTERNATE_SCREEN &&
-      (CANCEL_SEQUENCE.size() + LEAVE_SCREEN.size() > options.max_output_bytes ||
-       SAVE_VISIBILITY.size() + SAVE_CURSOR.size() > options.max_output_bytes ||
-       ENTER_SCREEN.size() > options.max_output_bytes)) {
+  const auto cancel = options.own_synchronized_output ? CANCEL_SYNCHRONIZED_UPDATE : CANCEL_SEQUENCE;
+
+  if ((options.own_synchronized_output && cancel.size() > options.max_output_bytes) ||
+      (screen == NativeScreenMode::ALTERNATE_SCREEN &&
+       (cancel.size() + LEAVE_SCREEN.size() > options.max_output_bytes ||
+        SAVE_VISIBILITY.size() + SAVE_CURSOR.size() > options.max_output_bytes ||
+        ENTER_SCREEN.size() > options.max_output_bytes))) {
     return std::unexpected(TerminalError{TerminalErrorKind::OUTPUT_LIMIT});
   }
 
@@ -1429,6 +1596,8 @@ openNativeRasterApplicationTerminal(NativeTerminalHandles handles, TerminalOptio
   constexpr auto MAX_GRAPHICS_UNITS = static_cast<std::uint32_t>(std::numeric_limits<std::int32_t>::max());
 
   if (raster.query_timeout.count() <= 0 || raster.query_timeout > MAX_MODE_TIMEOUT ||
+      (raster.query_default_colors &&
+       (raster.default_color_timeout.count() <= 0 || raster.default_color_timeout > MAX_MODE_TIMEOUT)) ||
       (raster.units_per_cell_override &&
        (raster.units_per_cell_override->width == 0 || raster.units_per_cell_override->height == 0 ||
         raster.units_per_cell_override->width > MAX_GRAPHICS_UNITS ||

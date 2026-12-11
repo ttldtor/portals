@@ -11,7 +11,7 @@ namespace portals {
 MixedDocumentView::MixedDocumentView(WidthPolicy width, MixedDocumentViewConfig config, ControlStyle style)
     : SizedWidget(DEFAULT_VIEWPORT_POLICY), state_(std::make_shared<detail::MixedViewState>()) {
   if (!config.maxFrameCells || !config.maxFrameBytes || !config.maxClusterBytes || !config.workBytes ||
-      config.maxPendingRows <= 0 || config.imageMaxWidth < 0) {
+      !config.workerQuanta || config.maxPendingRows <= 0 || config.imageMaxWidth < 0) {
     throw std::invalid_argument("Invalid mixed document capacities");
   }
 
@@ -95,6 +95,18 @@ std::expected<void, TreeError> MixedDocumentView::paint(PaintContext &context) {
     const auto y = static_cast<std::int32_t>(index);
 
     if (const auto *text = std::get_if<detail::MixedProjectionTextRow>(&frame.rows[index])) {
+      if (text->rowBackground) {
+        auto rowStyle = body;
+        rowStyle.background = *text->rowBackground;
+        const auto row = CellRect::from({1, y}, {state.size.width - 1, 1});
+        const RenderCommand fill = FillCommand{*row, *clip, rowStyle};
+
+        painted = context.submit(std::span(&fill, 1));
+        if (!painted) {
+          return painted;
+        }
+      }
+
       for (const auto &run : text->runs) {
         auto style = run.style == CellStyle{} ? body : run.style;
         const auto linkIndex = links.visit(run.link);

@@ -56,6 +56,23 @@ public:
         csi += byte;
 
         if (byte >= '@' && byte <= '~') {
+          if (csi == "\x1b[?2026h") {
+            check(!synchronized, "synchronized output nested unexpectedly");
+            visible_pixels = pixels;
+            synchronized = true;
+            state = State::GROUND;
+
+            continue;
+          }
+
+          if (csi == "\x1b[?2026l") {
+            check(synchronized, "synchronized output ended without begin");
+            synchronized = false;
+            state = State::GROUND;
+
+            continue;
+          }
+
           if (csi == "\x1b[2J") {
             std::fill(pixels.begin(), pixels.end(), 0);
           }
@@ -109,8 +126,13 @@ public:
     return pixels.at(static_cast<std::size_t>(y * 16 + x));
   }
 
+  int visibleAt(int x, int y) const {
+    return synchronized ? visible_pixels.at(static_cast<std::size_t>(y * 16 + x)) : at(x, y);
+  }
+
   test_support::VtOracle cells;
   std::size_t cell_writes{};
+  bool synchronized{};
 
 private:
   void rectangle(int x, int y, int width, int height, int color) {
@@ -147,6 +169,7 @@ private:
   };
   State state{State::GROUND};
   std::vector<int> pixels;
+  std::vector<int> visible_pixels;
   std::string csi;
   std::string dcs;
 };
@@ -519,10 +542,14 @@ void staleAndPreparationFailures() {
         "geometry revision mismatch preserves caller");
 }
 
-void allKnownPrefixes() {
+void allKnownPrefixes(bool synchronize) {
   Fixture fixture;
   Output reference;
-  SceneFrameWriter first(reference, fixture.options());
+  auto options = fixture.options();
+
+  options.synchronized_updates = synchronize;
+
+  SceneFrameWriter first(reference, options);
 
   static_cast<void>(first.submit(fixture.output(0), fixture.stamp));
   static_cast<void>(first.flush(TerminalDeadline::max()));
@@ -530,7 +557,7 @@ void allKnownPrefixes() {
 
   for (std::size_t split = 0; split <= total; ++split) {
     Output output;
-    SceneFrameWriter writer(output, fixture.options());
+    SceneFrameWriter writer(output, options);
 
     check(writer.submit(fixture.output(0), fixture.stamp).has_value(), "accept frame for every output prefix");
     output.limit = split;
@@ -558,12 +585,96 @@ void allKnownPrefixes() {
   }
 }
 
-void unknownProgressAndCaps() {
+void synchronizedTransactions() {
+  constexpr std::string_view BEGIN = "\x1b[?2026h";
+  constexpr std::string_view END = "\x1b[?2026l";
+
+  for (const bool synchronize : {false, true}) {
+    Fixture fixture;
+    Output output;
+    auto options = fixture.options();
+
+    options.synchronized_updates = synchronize;
+
+    SceneFrameWriter writer(output, options);
+
+    check(writer.submit(fixture.output(0), fixture.stamp).has_value(), "synchronized baseline admitted");
+    check(writer.flush(TerminalDeadline::max()).status == TerminalStatus::PROGRESS, "synchronized baseline completed");
+    check(output.last_batch.starts_with(BEGIN) == synchronize && output.last_batch.ends_with(END) == synchronize,
+          "synchronized transaction envelope does not match opt-in");
+
+    for (const auto row : {0, 1}) {
+      const auto *baseline = writer.committedFrame();
+
+      check(writer.submit(fixture.output(row, 2 + row), fixture.stamp).has_value(),
+            "same-footprint fresh image or moved image admitted");
+      output.limit = 1;
+
+      for (int step = 0; step < 4096; ++step) {
+        const auto result = writer.flush(TerminalDeadline::max());
+
+        if (result.status == TerminalStatus::PROGRESS) {
+          break;
+        }
+
+        check(writer.pending() && writer.committedFrame() == baseline,
+              "synchronized transaction committed before its final byte");
+
+        if (synchronize) {
+          check(output.oracle.visibleAt(4, 0) == (row == 0 ? 1 : 2),
+                "synchronized update exposed cleared old pixels before END");
+        }
+      }
+
+      check(!writer.pending() && !output.oracle.synchronized && output.oracle.at(4, row * 3) == 2 + row,
+            "synchronized transaction did not finish exact suffix");
+    }
+
+    const auto submissions = output.submissions;
+    const auto accepted = output.accepted;
+
+    check(writer.submit(fixture.output(-1), fixture.stamp).has_value(), "cell-only removal of raster admitted");
+    output.limit = std::numeric_limits<std::size_t>::max();
+    static_cast<void>(writer.flush(TerminalDeadline::max()));
+
+    check(writer.submit(fixture.output(-1), fixture.stamp).has_value(), "unchanged cells accepted");
+    check(writer.flush(TerminalDeadline::max()).status == TerminalStatus::PROGRESS,
+          "unchanged synchronized cells complete");
+    check(output.submissions == submissions + 1 && output.accepted != accepted,
+          "empty synchronized transaction emitted an extra envelope");
+  }
+
   Fixture fixture;
+  Output plain;
+  SceneFrameWriter reference(plain, fixture.options());
+
+  static_cast<void>(reference.submit(fixture.output(0), fixture.stamp));
+  static_cast<void>(reference.flush(TerminalDeadline::max()));
+
+  Output capped;
+  auto options = fixture.options();
+
+  options.synchronized_updates = true;
+  options.limits.max_output_bytes = plain.last_batch.size() + BEGIN.size() + END.size() - 1;
+
+  SceneFrameWriter limited(capped, options);
+  auto scene = fixture.output(0);
+  const auto rejected = limited.submit(std::move(scene), fixture.stamp);
+
+  check(!rejected && rejected.error().kind == SceneWriterErrorKind::OUTPUT_LIMIT && scene.valid() &&
+          capped.submissions == 0 && capped.accepted.empty(),
+        "synchronized envelope was not included in pre-admission byte cap");
+}
+
+void unknownProgressAndCaps(bool synchronize) {
+  Fixture fixture;
+  auto failure_options = fixture.options();
+
+  failure_options.synchronized_updates = synchronize;
 
   for (int failure = 0; failure < 5; ++failure) {
     Output output;
-    SceneFrameWriter writer(output, fixture.options());
+    SceneFrameWriter writer(output, failure_options);
 
     check(writer.submit(fixture.output(0), fixture.stamp).has_value(), "accept frame before transport failure");
     output.uncertain = failure == 0;
@@ -911,8 +1022,11 @@ int main() {
   lateBaselineAndDamage();
   neighborAndLegacyCleanup();
   staleAndPreparationFailures();
-  allKnownPrefixes();
-  unknownProgressAndCaps();
+  allKnownPrefixes(false);
+  allKnownPrefixes(true);
+  synchronizedTransactions();
+  unknownProgressAndCaps(false);
+  unknownProgressAndCaps(true);
   budgetLeasesAndPublication();
   sharedPreparationDomain();
   cancellationReleasesOnlyActualLeases();

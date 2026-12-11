@@ -49,6 +49,19 @@ observe the mounted node. `revealMixedDocument`, `scrollMixedDocument` and
 the scene's existing background executor. The replacement source must share the
 old budget root so that overlapping old and new storage remains bounded.
 
+The existing `setMixedDocumentModel` overload uses
+`MixedDocumentFrameRetention::PRESERVE`: the view retains its accepted frame while
+replacement work is pending. A compatible frame from the same resource can remain
+visible; binding a different resource suppresses the old book while retaining its
+ownership. For a presentation change that makes explicit text colors unsuitable,
+pass `MixedDocumentFrameRetention::DISCARD` as the fifth
+argument. Successful admission retires the view's frame, selected link and committed
+anchor/row/end observations, even when source and revision are unchanged. Save the
+logical anchor first and rebase/reveal it in the same UI dispatch if it must survive.
+The document region may be empty until replacement commits; an error does not restore
+the retired frame. Other scene/worker owners keep their immutable resources. Use the
+default policy for ordinary navigation and reflow.
+
 Relative row requests accumulate up to `MixedDocumentViewConfig::maxPendingRows`,
 including the batch already being prepared. Further movement in the same direction
 can finish that batch before preparing the remainder, so continuous input does not
@@ -100,6 +113,13 @@ A negative first-line indent produces a hanging paragraph. `spaceBefore` and
 `spaceAfter` are nominal row counts, rounded after clamping to the source option
 `maxParagraphSpacingRows` (two by default; zero hides paragraph spacing).
 
+Optional `rowBackground` fills each logical text row across the content width,
+including unused cells, horizontal insets, wrapped continuations and explicit
+empty preformatted rows. It excludes the focus gutter and paragraph spacing.
+Run backgrounds, including search and link highlights, are painted over that
+fill. Omitting the value preserves the existing appearance. This is presentation
+metadata: it adds no source spaces or anchor positions.
+
 Send the same complete format on every continuation, including an empty fragment
 closing the block. Invalid enum values, nonfinite geometry and invalid tab stops
 poison the slice before text copying. The projector also checks cross-page
@@ -135,6 +155,37 @@ not establish it. `resolve` proves that a typed text/image target still exists;
 its text cursor starts at the block's byte zero. Cross-revision remapping is
 opt-in; stale or deleted blocks never activate an old ordinal.
 
+A provider with ordered blocks can also return a
+@ref portals::MixedBlockContext "MixedBlockContext" through `MixedAnchorResolution::context`.
+Its `previousBlockStart` names the immediate predecessor; an empty predecessor
+proves that the resolved block is first. `lastBlockStart` names the actual final
+block. Both hints are owning anchors in the requested resource and revision,
+using text byte zero or image fraction zero. Predecessors may cross text/image
+kinds. An indexed document can compute them from block metadata without
+decoding offscreen images.
+The source exposes validated hints through
+@ref portals::MixedDocumentSlice::blockContext "MixedDocumentSlice::blockContext()".
+Leave the context absent when the provider cannot supply this proof.
+Rebuild provider implementations and consumers together with the SDK: the
+extended resolution value changes the compiled interface.
+
+With this context, relative navigation replays the current block and only the
+predecessors needed to fill the viewport. End starts at the final block and
+extends backward when that block is short. The retained frame records its exact
+row within the starting block, including paragraph spacing and image rows;
+its logical anchor alone cannot identify every visual row. Layout or revision
+changes invalidate this row position. A scoped frame has no global row number
+until a document origin is proven. Providers without context keep the bounded
+prefix-replay path.
+
+A context-backed typed reveal near definitive EOF fills preceding rows before
+publication, so later relative movement starts from the same complete viewport
+regardless of input batching. The requested logical mark remains the reveal
+target; the displayed first anchor can precede it. A document shorter than the
+viewport displays all available rows.
+Relative input queued while the reveal is preparing applies after this displayed
+base commits.
+
 Provider operations are serialized within one source. If one provider is shared
 by several sources, it must synchronize its own callbacks. Keep the source owned
 through each synchronous `load`. No provider buffer, page, widget or UI borrow
@@ -161,10 +212,24 @@ buffers keep their separate output-capacity limits; this is not a process RSS ca
 
 The source publishes independently owned raw pages. A visible frame is a separate
 complete projection, qualified by resource, data revision, UI generation, viewport,
-width policy and graphics metrics. Failed, cancelled or stale work leaves the last
-good frame owned and readable. Hide, removal and zero-size content retire the
+width policy and graphics metrics. With the default PRESERVE policy, failed,
+cancelled or stale work leaves any retained last-good frame owned and readable.
+Explicit DISCARD retires that view reference before preparation and does not restore
+it on failure. Hide, removal and zero-size content retire the
 view's jobs without joining the application's executor. Already running cancelled
 work remains charged until it actually finishes.
+
+When the existing layout is current, compatible worker continuations can resume
+between paints. Replacing the visible frame still requires the complete,
+layout-qualified projection.
+
+`MixedDocumentViewConfig::workerQuanta` limits consecutive projection advances in
+one worker job (1–255, default 1). Each advance retains the `workBytes` allowance;
+READY, an error or cancellation ends the batch early. A larger value reduces
+UI/executor handoffs for navigation that crosses many source pages, but keeps a
+shared worker occupied longer. This is a work-count limit, not a time guarantee:
+provider callbacks must still cooperate with cancellation. Frames publish only
+after the same complete, layout-qualified projection; intermediate work is hidden.
 
 `mixedDocumentViewStatus` returns the logical reading anchor, optional proven
 global row, preparation state and last error without source reads. A preparation
@@ -176,8 +241,8 @@ successful frame, the view shows a bounded error caption instead of an empty bod
 ## Limits
 
 This first viewport lays out block images with aspect-preserving fit-width.
-Text wraps at grapheme boundaries; word wrapping, paragraph alignment and richer
-typography remain separate rich-text work.
+Text supports grapheme-safe word wrapping, preformatted paragraphs and the
+paragraph formatting described above.
 Zoom/pan, source-image tiling, inline images, tables and Markdown parsing are
 separate capabilities. Global navigation can incrementally replay a source prefix;
 it retains bounded pages rather than indexing or materializing the whole book.

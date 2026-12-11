@@ -279,7 +279,7 @@ std::string observedNativeQueries;
 std::expected<std::unique_ptr<ApplicationTerminal>, TerminalError>
 openMouseTestTerminal(Pty &pty, TerminalOptions options = {}, std::chrono::milliseconds timeout = 100ms,
                       std::string replies = std::string(ENCODING_REPLIES), bool buttonMotion = false,
-                      int motionStatus = 2) {
+                      int motionStatus = 2, NativeScreenMode screen = NativeScreenMode::MAIN_SCREEN) {
   observedNativeQueries.clear();
   if (buttonMotion && motionStatus >= 0) {
     replies += "\x1b[?1002;" + std::to_string(motionStatus) + "$y";
@@ -309,9 +309,8 @@ openMouseTestTerminal(Pty &pty, TerminalOptions options = {}, std::chrono::milli
     }
   });
 
-  return buttonMotion
-           ? openNativeApplicationTerminal(pty.handles(), options, timeout, true, NativeScreenMode::MAIN_SCREEN, true)
-           : openNativeApplicationTerminal(pty.handles(), options, timeout, true, NativeScreenMode::MAIN_SCREEN);
+  return buttonMotion ? openNativeApplicationTerminal(pty.handles(), options, timeout, true, screen, true)
+                      : openNativeApplicationTerminal(pty.handles(), options, timeout, true, screen);
 }
 
 struct PrecisionHost {
@@ -1124,6 +1123,116 @@ void managedScreen() {
         "failed screen restoration is reported and closes the session");
 }
 
+void managedSynchronizedCleanup() {
+  constexpr std::string_view BEGIN = "\x1b[?2026h";
+  constexpr std::string_view RESET = "\x18\x1b[?2026l";
+
+  for (const auto screen : {NativeScreenMode::MAIN_SCREEN, NativeScreenMode::ALTERNATE_SCREEN}) {
+    Pty pty;
+    TerminalOptions options;
+
+    options.own_synchronized_output = true;
+
+    auto terminal = openNativeApplicationTerminal(pty.handles(), options, 100ms, false, screen);
+
+    check(terminal.has_value(), "synchronized cleanup fixture opens without mouse ownership");
+
+    if (!terminal) {
+      continue;
+    }
+
+    (void)drainOutput(pty);
+    check((*terminal)->submit(std::string(BEGIN) + "\x1bPpartial").has_value(),
+          "synchronized partial protocol batch admitted before close");
+    check((*terminal)->close().has_value() && pty.restored(), "synchronized close restores OS state");
+
+    const auto shutdown = drainOutput(pty);
+    const auto reset = shutdown.find(RESET);
+
+    check(shutdown.starts_with(BEGIN) && reset != std::string::npos &&
+            shutdown.find(RESET, reset + RESET.size()) == std::string::npos,
+          "synchronized close drains then cancels and resets exactly once");
+    check(screen != NativeScreenMode::ALTERNATE_SCREEN || reset < shutdown.find("\x1b[?1049l"),
+          "synchronized close did not reset the update before screen restoration");
+    check((*terminal)->close().has_value() && drainOutput(pty).empty(), "synchronized native close is idempotent");
+
+    auto mouse = openMouseTestTerminal(pty, options, 100ms, std::string(ENCODING_REPLIES), false, 2, screen);
+
+    check(mouse.has_value(), "synchronized mouse cleanup fixture opens");
+
+    if (mouse) {
+      (void)drainOutput(pty);
+      check((*mouse)->close().has_value() && pty.restored(), "synchronized mouse cleanup restores OS state");
+
+      const auto mouse_cleanup = drainOutput(pty);
+      const auto tracking_reset = mouse_cleanup.find("\x1b[?9;1000;1001;1002;1003r");
+
+      check(mouse_cleanup.starts_with(RESET) && mouse_cleanup.find(RESET, RESET.size()) == std::string::npos &&
+              tracking_reset != std::string::npos && tracking_reset >= RESET.size(),
+            "synchronized mouse/screen cleanup did not compose exactly one leading reset");
+    }
+  }
+
+  Pty pty;
+  TerminalOptions small;
+
+  small.own_synchronized_output = true;
+  small.max_output_bytes = RESET.size() - 1;
+
+  const auto rejected =
+    openNativeApplicationTerminal(pty.handles(), small, 100ms, false, NativeScreenMode::MAIN_SCREEN);
+
+  check(!rejected && rejected.error().kind == TerminalErrorKind::OUTPUT_LIMIT && pty.restored() &&
+          drainOutput(pty).empty(),
+        "synchronized cleanup capacity is rejected before native mutation");
+
+  if (rejected) {
+    (void)(*rejected)->close();
+  }
+
+#ifdef PORTALS_TEST_WRAP_TERMIOS
+  TerminalOptions options;
+
+  options.own_synchronized_output = true;
+
+  auto pending = openNativeApplicationTerminal(pty.handles(), options, 100ms, false, NativeScreenMode::MAIN_SCREEN);
+
+  check(pending.has_value(), "synchronized failed-drain fixture opens");
+
+  if (pending) {
+    precision_failure_prefix = BEGIN;
+    precision_failure_cut = static_cast<int>(BEGIN.size() + 2);
+
+    check((*pending)->submit(std::string(BEGIN) + "\x1bPdiscarded-suffix").has_value(),
+          "synchronized failed-drain batch admitted");
+
+    const auto closed = (*pending)->close();
+    const auto cleanup = drainOutput(pty);
+
+    check(!closed && closed.error().native_code == EIO && cleanup.ends_with(RESET) &&
+            cleanup.find("discarded-suffix") == std::string::npos && pty.restored(),
+          "synchronized failed drain did not preserve error and replace its suffix with reset");
+    check((*pending)->close().has_value(), "failed synchronized close released native ownership");
+  }
+
+  precision_failure_cut = -1;
+  precision_failure_tail = false;
+
+  screen_write_failure = 1;
+
+  const auto partial = openNativeApplicationTerminal(pty.handles(), options, 100ms, false);
+
+  check(!partial && partial.error().kind == TerminalErrorKind::SYSTEM && partial.error().native_code == EIO,
+        "synchronized partial screen entry retains startup error");
+
+  const auto rollback = drainOutput(pty);
+
+  check(rollback.find(RESET) != std::string::npos && rollback.find(RESET) < rollback.find("\x1b[?1049l") &&
+          pty.restored(),
+        "synchronized partial startup attempts reset before screen rollback");
+#endif
+}
+
 void sessions() {
   Pty pty;
   TerminalOptions options;
@@ -1632,6 +1741,207 @@ void managedRasterGeometry() {
           "partial DECSDM set is cancelled and the actual initial reset state is restored");
   }
 #endif
+}
+
+std::expected<NativeRasterTerminal, TerminalError> openColorTestTerminal(Pty &pty, NativeRasterProbeOptions raster,
+                                                                         const std::string &first,
+                                                                         const std::string &later = {},
+                                                                         std::chrono::milliseconds delay = 0ms,
+                                                                         TerminalOptions options = {}) {
+  std::jthread responder([&] {
+    std::string queries;
+    const auto deadline = Clock::now() + 300ms;
+
+    while (Clock::now() < deadline) {
+      queries += drainOutput(pty);
+
+      if (queries.find("\x1b[?80$p") != std::string::npos || queries.find("\x1b]11;?") != std::string::npos) {
+        const auto send = [&](const std::string &bytes) {
+          for (const char byte : bytes) {
+            if (::write(pty.master.get(), &byte, 1) != 1) {
+              break;
+            }
+          }
+        };
+
+        send(first);
+
+        if (!later.empty()) {
+          std::this_thread::sleep_for(delay);
+          send(later);
+        }
+
+        return;
+      }
+
+      std::this_thread::yield();
+    }
+  });
+
+  return openNativeRasterApplicationTerminal(pty.handles(), options, raster, 200ms, false,
+                                             NativeScreenMode::MAIN_SCREEN);
+}
+
+void managedDefaultColors() {
+  const std::string graphics = "\x1b[6;20;10t\x1b[?62;4c\x1b[?80;1$y";
+  const std::string fg = "\x1b]10;rgb:ffff/0000/8888\x1b\\";
+  const std::string bg = "\x1b]11;rgb:0000/1111/2222\x07";
+  const std::string other_fg = "\x1b]10;rgb:0/0/0\x07";
+  const std::string malformed = "\x1b]10;rgb:wrong\x1b\\";
+  const TerminalDefaultColors colors{{255, 0, 136}, {0, 17, 34}};
+  NativeRasterProbeOptions defaults;
+
+  defaults.query_default_colors = true;
+  defaults.default_color_timeout = 100ms;
+  defaults.query_timeout = 200ms;
+
+  struct Case {
+    const char *name;
+    std::string first, later, retained;
+    std::chrono::milliseconds delay{};
+    std::chrono::milliseconds color_timeout{100ms};
+    std::chrono::milliseconds graphics_timeout{200ms};
+    bool complete_pair{};
+    bool overrides{};
+  };
+
+  const Case cases[] = {
+    {"both colors", "before" + fg + graphics + bg + "after", {}, "before" + fg + bg + "after", 0ms, 100ms, 200ms, true},
+    {"first valid component wins", fg + other_fg + bg + graphics, {}, fg + other_fg + bg, 0ms, 100ms, 200ms, true},
+    {"one missing color", fg + graphics, {}, fg, 0ms, 20ms},
+    {"no colors", graphics, {}, {}, 0ms, 20ms},
+    {"malformed complete color", malformed + graphics, {}, malformed, 0ms, 20ms},
+    {"graphics after color window", fg, graphics, fg, 80ms, 20ms},
+    {"late complete color", graphics + fg, bg, fg + bg, 80ms, 20ms},
+    {"partial color at deadline", graphics + "\x1b]11;rgb:0/", "0/0\x1b\\q", "\x1b]11;rgb:0/0/0\x1b\\q", 80ms, 20ms},
+    {"longer color window must not expire DECSDM write",
+     "\x1b[6;20;10t\x1b[?62;4c\x1b[?80;2$y",
+     {},
+     {},
+     0ms,
+     150ms,
+     100ms},
+    {"colors with explicit graphics overrides", fg + bg, {}, fg + bg, 0ms, 100ms, 200ms, true, true},
+    {"color-only phase retains other raw protocol", graphics + fg, "\x1b\x1b[6;20;10ta" + bg,
+     fg + "\x1b\x1b[6;20;10ta" + bg, 20ms, 150ms, 200ms, true},
+    {"same explicit grid during color-only wait", fg, "\x1b[6;20;10t" + bg, fg + "\x1b[6;20;10t" + bg, 20ms, 100ms,
+     200ms, true, true},
+    {"Escape boundary beside OSC",
+     std::string("\x1b") + fg + "a" + bg + graphics,
+     {},
+     std::string("\x1b") + fg + "a" + bg,
+     0ms,
+     100ms,
+     200ms,
+     true},
+    {"UTF8 boundary beside OSC",
+     std::string("\xc3") + fg + "\xa9" + bg + graphics,
+     {},
+     std::string("\xc3") + fg + "\xa9" + bg,
+     0ms,
+     100ms,
+     200ms,
+     true}};
+
+  for (const auto &test : cases) {
+    Pty pty;
+    auto probe = defaults;
+
+    probe.default_color_timeout = test.color_timeout;
+    probe.query_timeout = test.graphics_timeout;
+
+    if (test.overrides) {
+      probe.units_per_cell_override = TerminalGraphicsCellSize{10, 20};
+      probe.sixel_override = true;
+      probe.display_mode_override = true;
+    }
+
+    auto opened = openColorTestTerminal(pty, probe, test.first, test.later, test.delay);
+
+    check(opened.has_value(), test.name);
+
+    if (!opened) {
+      continue;
+    }
+
+    check(opened->capabilities.status == TerminalStatus::PROGRESS && opened->capabilities.screen_origin,
+          "optional color deadline changed valid graphics qualification");
+    check(opened->capabilities.default_colors ==
+            (test.complete_pair ? std::optional<TerminalDefaultColors>{colors} : std::nullopt),
+          test.name);
+
+    const auto snapshot = opened->capabilities.default_colors;
+    std::string retained;
+    const auto deadline = Clock::now() + 100ms;
+
+    while (retained.size() < test.retained.size() && Clock::now() < deadline) {
+      const auto input = opened->terminal->read(deadline, {});
+
+      check(!input.error, "deferred color reply read failed");
+      retained += input.bytes;
+    }
+
+    check(retained == test.retained, "color probe changed raw lexical boundaries or exact deferred bytes");
+    check(opened->capabilities.default_colors == snapshot, "late reports mutated the frozen startup color snapshot");
+    check(opened->terminal->close().has_value() && pty.restored(), "default color probe closes its native owner");
+  }
+
+  for (const bool overridden : {false, true}) {
+    for (const bool complete_colors : {false, true}) {
+      Pty pty;
+      auto probe = defaults;
+
+      if (overridden) {
+        probe.units_per_cell_override = TerminalGraphicsCellSize{10, 20};
+        probe.sixel_override = probe.display_mode_override = true;
+      }
+
+      const auto first = (overridden ? std::string{} : graphics) + fg;
+      const auto later = "\x1b[6;21;10t" + (complete_colors ? bg : std::string{});
+      auto changed = openColorTestTerminal(pty, probe, first, later, 20ms);
+
+      check(!changed && changed.error().kind == TerminalErrorKind::INPUT_PROTOCOL &&
+              changed.error().protocol_issue == TerminalProtocolIssue::RASTER_GEOMETRY_CHANGED,
+            "late cell-grid mismatch was hidden by optional color waiting");
+
+      if (changed) {
+        (void)changed->terminal->close();
+      }
+
+      check(pty.restored(), "late cell-grid mismatch did not restore native owner state");
+    }
+  }
+
+  Pty pty;
+  auto invalid = defaults;
+
+  invalid.default_color_timeout = 0ms;
+
+  const auto rejected =
+    openNativeRasterApplicationTerminal(pty.handles(), {}, invalid, 100ms, false, NativeScreenMode::MAIN_SCREEN);
+
+  check(!rejected && rejected.error().kind == TerminalErrorKind::INVALID_OPTIONS && pty.restored() &&
+          drainOutput(pty).empty(),
+        "enabled invalid color timeout was not rejected before I/O");
+
+  if (rejected) {
+    (void)rejected->terminal->close();
+    (void)drainOutput(pty);
+  }
+
+  invalid.query_default_colors = false;
+  invalid.units_per_cell_override = TerminalGraphicsCellSize{10, 20};
+  invalid.sixel_override = invalid.display_mode_override = true;
+
+  auto disabled =
+    openNativeRasterApplicationTerminal(pty.handles(), {}, invalid, 100ms, false, NativeScreenMode::MAIN_SCREEN);
+
+  check(disabled && !disabled->capabilities.default_colors && drainOutput(pty).empty(),
+        "disabled color query changed legacy bytes or validated its unused timeout");
+
+  if (disabled) {
+    check(disabled->terminal->close().has_value(), "disabled color query closes");
+  }
 }
 
 void interruptedIo() {
@@ -2205,6 +2515,7 @@ int nativeMouseModes(const char *path) {
 int run() {
   sessions();
   managedScreen();
+  managedSynchronizedCleanup();
   managedMouse();
   managedPrecision();
   managedInitialPixels();
@@ -2214,6 +2525,7 @@ int run() {
   managedMouseQueries();
   managedMouseFailures();
   managedRasterGeometry();
+  managedDefaultColors();
   interruptedIo();
   readyOutputProgress();
   terminalEof();

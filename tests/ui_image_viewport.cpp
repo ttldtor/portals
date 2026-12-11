@@ -298,6 +298,223 @@ TEST_CASE("new page identity never paints an old page while replacement fails") 
   CHECK(f.status().committedResource != f.status().requestedResource);
 }
 
+TEST_CASE("explicit preservation paints the owning old frame until the replacement commits") {
+  Fixture f;
+  f.settle();
+  const auto old = f.frame();
+  auto input = provider(f.source.root, f.source.images);
+  auto source = take(ImageViewportSource::create(input, f.source.root, f.source.images->domainId()));
+  take(setImageViewportSource(*f.scene, f.node, source, 1, ImageViewportFrameRetention::PRESERVE));
+  CHECK(f.status().requestedResource == source->resource());
+  CHECK(f.status().committedResource == old->request.resource);
+  CHECK(f.status().preparing);
+  Capture immediate(*f.app->rasterGeometry());
+  paint(f, immediate);
+  REQUIRE(immediate.images.size() == 1);
+  CHECK(immediate.images.front().image.id() == old->tile.id());
+  CHECK(input->metadataCalls == 0);
+  f.pump();
+  Capture pending(*f.app->rasterGeometry());
+  paint(f, pending);
+  REQUIRE(pending.images.size() == 1);
+  CHECK(pending.images.front().image.id() == old->tile.id());
+  CHECK(input->metadataCalls == 0);
+  f.settle();
+  CHECK_FALSE(f.status().preparing);
+  CHECK(f.status().committedResource == source->resource());
+  CHECK(f.frame() != old);
+  Capture committed(*f.app->rasterGeometry());
+  paint(f, committed);
+  REQUIRE(committed.images.size() == 1);
+  CHECK(committed.images.front().image.id() == f.frame()->tile.id());
+}
+
+TEST_CASE("preserved failure remains readable and retry never borrows a different page anchor") {
+  Fixture f;
+  f.settle();
+  take(setImageViewportPan(*f.scene, f.node, {100, 700}));
+  f.settle();
+  const auto old = f.frame();
+  auto input = provider(f.source.root, f.source.images);
+  input->fault = Fault::FAILED;
+  auto source = take(ImageViewportSource::create(input, f.source.root, f.source.images->domainId()));
+  take(setImageViewportSource(*f.scene, f.node, source, 1, ImageViewportFrameRetention::PRESERVE));
+  f.settle();
+  CHECK(f.status().error == SourceError::IO_ERROR);
+  CHECK(f.status().committedResource == old->request.resource);
+  Capture failed(*f.app->rasterGeometry());
+  paint(f, failed);
+  REQUIRE(failed.images.size() == 1);
+  CHECK(failed.images.front().image.id() == old->tile.id());
+  const auto calls = input->sampleCalls.load();
+  f.pump();
+  CHECK(input->sampleCalls == calls);
+  input->fault = Fault::NONE;
+  take(setImageViewportSource(*f.scene, f.node, source, 1, ImageViewportFrameRetention::PRESERVE));
+  f.settle();
+  CHECK(f.status().committedResource == source->resource());
+  REQUIRE(f.status().committed);
+  CHECK(f.status().committed->pan == ImageViewportPan{});
+}
+
+TEST_CASE("discard revokes preservation across an uncommitted book switch") {
+  for (const bool failFirst : {false, true}) {
+    Fixture f;
+    f.settle();
+    const auto old = f.frame();
+    auto first = provider(f.source.root, f.source.images);
+    first->fault = Fault::FAILED;
+    auto firstSource = take(ImageViewportSource::create(first, f.source.root, f.source.images->domainId()));
+    take(setImageViewportSource(*f.scene, f.node, firstSource));
+    if (failFirst) {
+      f.settle();
+      CHECK(f.status().error == SourceError::IO_ERROR);
+    }
+    Capture discarded(*f.app->rasterGeometry());
+    paint(f, discarded);
+    CHECK(discarded.images.empty());
+    auto second = provider(f.source.root, f.source.images);
+    auto secondSource = take(ImageViewportSource::create(second, f.source.root, f.source.images->domainId()));
+    take(setImageViewportSource(*f.scene, f.node, secondSource, 1, ImageViewportFrameRetention::PRESERVE));
+    CHECK(f.frame() == old);
+    Capture pending(*f.app->rasterGeometry());
+    paint(f, pending);
+    CHECK(pending.images.empty());
+    f.settle();
+    CHECK(f.status().committedResource == secondSource->resource());
+    Capture committed(*f.app->rasterGeometry());
+    paint(f, committed);
+    REQUIRE(committed.images.size() == 1);
+    CHECK(committed.images.front().image.id() != old->tile.id());
+  }
+}
+
+TEST_CASE("rapid preserved replacements reject the cancelled intermediate completion") {
+  Fixture f;
+  f.settle();
+  const auto old = f.frame();
+  auto first = provider(f.source.root, f.source.images);
+  auto firstSource = take(ImageViewportSource::create(first, f.source.root, f.source.images->domainId()));
+  take(setImageViewportSource(*f.scene, f.node, firstSource, 1, ImageViewportFrameRetention::PRESERVE));
+  f.pump();
+  REQUIRE(f.executor.job);
+  f.executor.runOne();
+  CHECK(first->sampleCalls == 1);
+  auto second = provider(f.source.root, f.source.images);
+  auto secondSource = take(ImageViewportSource::create(second, f.source.root, f.source.images->domainId()));
+  take(setImageViewportSource(*f.scene, f.node, secondSource, 1, ImageViewportFrameRetention::PRESERVE));
+  f.pump();
+  CHECK(f.status().committedResource == old->request.resource);
+  Capture pending(*f.app->rasterGeometry());
+  paint(f, pending);
+  REQUIRE(pending.images.size() == 1);
+  CHECK(pending.images.front().image.id() == old->tile.id());
+  f.settle();
+  CHECK(f.status().committedResource == secondSource->resource());
+}
+
+TEST_CASE("preserved pixels require the exact viewport geometry and incoming source domain") {
+  Fixture f;
+  f.settle();
+  auto input = provider(f.source.root, f.source.images);
+  auto source = take(ImageViewportSource::create(input, f.source.root, f.source.images->domainId()));
+  take(setImageViewportSource(*f.scene, f.node, source, 1, ImageViewportFrameRetention::PRESERVE));
+  auto changedGeometry = *f.app->rasterGeometry();
+  ++changedGeometry.revision;
+  Capture geometry(changedGeometry);
+  paint(f, geometry);
+  CHECK(geometry.images.empty());
+  f.size = {13, 9};
+  f.pump();
+  Capture resized(*f.app->rasterGeometry());
+  paint(f, resized);
+  CHECK(resized.images.empty());
+  f.size = {9, 7};
+  f.pump();
+  Capture compatible(*f.app->rasterGeometry());
+  paint(f, compatible);
+  REQUIRE(compatible.images.size() == 1);
+  auto otherImages = std::make_shared<RasterContext>(take(RasterContext::create({.budget = f.source.root})));
+  auto other = provider(f.source.root, otherImages);
+  auto otherSource = take(ImageViewportSource::create(other, f.source.root, otherImages->domainId()));
+  take(setImageViewportSource(*f.scene, f.node, otherSource, 1, ImageViewportFrameRetention::PRESERVE));
+  Capture domain(*f.app->rasterGeometry());
+  paint(f, domain);
+  CHECK(domain.images.empty());
+}
+
+TEST_CASE("invalid source retention admission leaves all current intent and ownership unchanged") {
+  Fixture f;
+  f.settle();
+  auto input = provider(f.source.root, f.source.images);
+  auto source = take(ImageViewportSource::create(input, f.source.root, f.source.images->domainId()));
+  take(setImageViewportSource(*f.scene, f.node, source, 1, ImageViewportFrameRetention::PRESERVE));
+  std::uint64_t serial{};
+  take(f.app->tree().read(f.node, [&](const ImageViewport &view) {
+    serial = detail::ImageViewportAccess::state(view).serial;
+  }));
+  SourceFixture unrelated;
+  CHECK_FALSE(setImageViewportSource(*f.scene, f.node, {}, 1, ImageViewportFrameRetention::DISCARD));
+  CHECK_FALSE(setImageViewportSource(*f.scene, f.node, source, 0, ImageViewportFrameRetention::DISCARD));
+  CHECK_FALSE(setImageViewportSource(*f.scene, f.node, source, 1, static_cast<ImageViewportFrameRetention>(99)));
+  CHECK_FALSE(setImageViewportSource(*f.scene, f.node, unrelated.source, 1, ImageViewportFrameRetention::PRESERVE));
+  take(f.app->tree().read(f.node, [&](const ImageViewport &view) {
+    const auto &state = detail::ImageViewportAccess::state(view);
+    CHECK(state.serial == serial);
+    CHECK(state.source == source);
+    CHECK(state.retention == ImageViewportFrameRetention::PRESERVE);
+  }));
+  CHECK(f.status().requestedResource == source->resource());
+  CHECK(f.status().committedResource == f.source.source->resource());
+  Capture pending(*f.app->rasterGeometry());
+  paint(f, pending);
+  CHECK(pending.images.size() == 1);
+}
+
+TEST_CASE("preservation neither bypasses admission nor retains a retired frame owner") {
+  Fixture f;
+  auto input = provider(f.source.root, f.source.images);
+  auto source = take(ImageViewportSource::create(input, f.source.root, f.source.images->domainId()));
+  take(setImageViewportSource(*f.scene, f.node, source, 1, ImageViewportFrameRetention::PRESERVE));
+  // Layout is required before paint; the held executor still keeps the source cold.
+  f.pump();
+  Capture cold(*f.app->rasterGeometry());
+  paint(f, cold);
+  CHECK(cold.images.empty());
+  CHECK(input->metadataCalls == 0);
+  f.settle();
+  std::weak_ptr<const ImageViewportFrame> old = f.frame();
+  auto replacement = provider(f.source.root, f.source.images);
+  auto replacementSource = take(ImageViewportSource::create(replacement, f.source.root, f.source.images->domainId()));
+  auto occupied = take(f.source.root->reserve({f.source.root->options().maxBytes - f.source.root->usage().bytes}));
+  take(setImageViewportSource(*f.scene, f.node, replacementSource, 1, ImageViewportFrameRetention::PRESERVE));
+  f.pump();
+  CHECK(f.status().error == SourceError::WOULD_BLOCK);
+  CHECK(replacement->metadataCalls == 0);
+  CHECK_FALSE(old.expired());
+  Capture blocked(*f.app->rasterGeometry());
+  paint(f, blocked);
+  CHECK(blocked.images.size() == 1);
+  occupied = {};
+  take(retryImageViewport(*f.scene, f.node));
+  f.settle();
+  CHECK(old.expired());
+  std::weak_ptr<const ImageViewportFrame> last = f.frame();
+  take(setImageViewportSource(*f.scene, f.node, source, 1, ImageViewportFrameRetention::PRESERVE));
+  f.pump();
+  REQUIRE(f.executor.job);
+  take(f.app->tree().setVisible(f.node, false));
+  f.pump();
+  const auto calls = input->metadataCalls.load();
+  f.executor.runOne();
+  f.pump();
+  CHECK(input->metadataCalls == calls);
+  take(f.scene->remove(f.node));
+  take(f.app->scheduler().dispatch());
+  take(f.scene->afterDispatch(*f.app));
+  CHECK(last.expired());
+}
+
 TEST_CASE("hidden and removed image views cancel without joining or new source work") {
   Fixture f;
   f.pump();

@@ -247,8 +247,8 @@ struct MixedCompletion {
 class MixedJob final : public BackgroundJob {
 public:
   MixedJob(std::shared_ptr<MixedProjectionWork> work, std::uint64_t generation, SourceCredit credit,
-           Publisher<UiDeliveryEnvelope> publisher)
-      : result_(std::make_shared<MixedCompletion>()), publisher_(std::move(publisher)) {
+           Publisher<UiDeliveryEnvelope> publisher, std::uint8_t workerQuanta)
+      : result_(std::make_shared<MixedCompletion>()), publisher_(std::move(publisher)), workerQuanta_(workerQuanta) {
     result_->credit = std::move(credit);
     result_->work = std::move(work);
     result_->generation = generation;
@@ -256,12 +256,20 @@ public:
 
   void run(std::stop_token stop) noexcept override {
     try {
-      auto step = result_->work->advance(stop);
+      for (unsigned quantum = 0; quantum < workerQuanta_; ++quantum) {
+        auto step = result_->work->advance(stop);
 
-      if (step) {
+        if (!step) {
+          result_->error = step.error();
+
+          return;
+        }
+
         result_->step = std::move(*step);
-      } else {
-        result_->error = step.error();
+
+        if (result_->step.state != MixedProjectionState::MORE) {
+          return;
+        }
       }
     } catch (const std::bad_alloc &) {
       result_->error = SourceError::NO_MEMORY;
@@ -289,6 +297,7 @@ public:
 private:
   std::shared_ptr<MixedCompletion> result_;
   Publisher<UiDeliveryEnvelope> publisher_;
+  std::uint8_t workerQuanta_;
 };
 
 class MixedActivity final : public ui::detail::SceneActivity, public std::enable_shared_from_this<MixedActivity> {
@@ -372,7 +381,7 @@ public:
     try {
       auto state = state_.lock();
 
-      if (latest_) {
+      if (latest_ && (!admissionRetained_ || compatibleContinuation(*state))) {
         const auto serviced = latest_->service();
 
         if (!serviced) {
@@ -381,9 +390,20 @@ public:
 
           return;
         }
+
+        admissionRetained_ = *serviced == BackgroundAdmission::RETAINED;
       }
 
       if (completion_) {
+        if (!completion_->error && completion_->step.state == MixedProjectionState::MORE &&
+            completion_->generation == generation_ && compatibleContinuation(*state)) {
+          work_ = completion_->work;
+          completion_.reset();
+          dispatch(*state);
+
+          return;
+        }
+
         (void)app_.tree().invalidate(node_, Invalidation::LAYOUT);
       }
 
@@ -436,11 +456,7 @@ public:
 
       const bool sameTarget = visible_ && !retry_ && serial_ == state->navigationSerial && viewport == viewport_ &&
                               sameGeometry(geometry, geometry_);
-      const bool retainsBatch = inFlightRows_ > 0   ? state->rows >= inFlightRows_
-                                : inFlightRows_ < 0 ? state->rows <= inFlightRows_
-                                                    : true;
-
-      if (sameTarget && retainsBatch && (!state->status.error || inputSerial_ == state->serial)) {
+      if (sameTarget && retainsBatch(*state) && (!state->status.error || inputSerial_ == state->serial)) {
         applyCompletion(state);
 
         if (work_ || state->status.error || !state->rows) {
@@ -507,9 +523,17 @@ public:
                   state->source->remapsAnchors())) {
         intent.anchor = state->frame->firstAnchor;
 
-        if (requestedRows && state->frame->globalTopRow &&
+        if (!reveal && !state->frame->rowOrigins.empty() &&
             state->frame->intent.request.revision.dataRevision == state->status.revision &&
-            state->frame->intent.viewport == viewport && sameGeometry(state->frame->intent.geometry, geometry)) {
+            state->frame->intent.viewport == viewport && state->frame->intent.width == state->width &&
+            state->frame->config.imageMaxWidth == state->config.imageMaxWidth &&
+            state->frame->config.imageUpscale == state->config.imageUpscale &&
+            state->frame->config.imageCentered == state->config.imageCentered &&
+            sameGeometry(state->frame->intent.geometry, geometry)) {
+          intent.origin = state->frame->rowOrigins.front();
+        } else if (requestedRows && state->frame->globalTopRow &&
+                   state->frame->intent.request.revision.dataRevision == state->status.revision &&
+                   state->frame->intent.viewport == viewport && sameGeometry(state->frame->intent.geometry, geometry)) {
           const auto top = *state->frame->globalTopRow;
           const auto delta = requestedRows;
           const auto magnitude =
@@ -531,10 +555,10 @@ public:
         intent.rowDelta = 0;
       }
 
-      const auto admittedRows =
-        intent.tail || state->home || (!intent.anchor && !intent.absoluteTopRow && !intent.request.reveal)
-          ? std::int64_t{}
-          : requestedRows;
+      const auto admittedRows = intent.tail || state->home || intent.request.reveal ||
+                                    (!intent.anchor && !intent.absoluteTopRow && !intent.request.reveal)
+                                  ? std::int64_t{}
+                                  : requestedRows;
 
       if (!admittedRows) {
         intent.rowDelta = 0;
@@ -553,6 +577,9 @@ public:
       }
 
       work_ = std::move(*prepared);
+      resource_ = intent.request.resource;
+      revision_ = intent.request.revision.dataRevision;
+      width_ = intent.width;
       inFlightRows_ = admittedRows;
       state->status.preparing = true;
       state->status.error.reset();
@@ -587,6 +614,29 @@ private:
 
     visible_ = false;
     retry_ = true;
+  }
+
+  bool retainsBatch(const MixedViewState &state) const noexcept {
+    return inFlightRows_ > 0 ? state.rows >= inFlightRows_ : inFlightRows_ < 0 ? state.rows <= inFlightRows_ : true;
+  }
+
+  bool compatibleContinuation(const MixedViewState &state) const {
+    if (!visible_ || retry_ || serial_ != state.navigationSerial || !retainsBatch(state) || state.status.error ||
+        !state.source || state.source->resource() != resource_ || state.status.revision != revision_ ||
+        state.width != width_ || !sameGeometry(app_.rasterGeometry().value_or(RasterPaintGeometry{}), geometry_)) {
+      return false;
+    }
+
+    // Reuse only the last final geometry: invalidation, hiding and rearrangement revoke this observation.
+    const auto layout = scene_.geometry(node_);
+
+    if (!layout || layout->clip.empty()) {
+      return false;
+    }
+
+    const auto size = layout->local.size();
+
+    return CellSize{std::max(0, size.width - 1), size.height} == viewport_;
   }
 
   void applyCompletion(const std::shared_ptr<MixedViewState> &state) {
@@ -677,12 +727,17 @@ private:
       return;
     }
 
-    auto job = std::make_unique<MixedJob>(work_, generation_, std::move(*credit), connection_.publisher);
+    auto job = std::make_unique<MixedJob>(work_, generation_, std::move(*credit), connection_.publisher,
+                                         state.config.workerQuanta);
     const auto admitted = latest_->replace(std::move(job));
 
     if (!admitted) {
       fail(state, admitted.error() == BackgroundError::NO_MEMORY ? SourceError::NO_MEMORY : SourceError::CONTEXT_ERROR);
+
+      return;
     }
+
+    admissionRetained_ = *admitted == BackgroundAdmission::RETAINED;
   }
 
   ManagedScene &scene_;
@@ -697,6 +752,9 @@ private:
   std::shared_ptr<const MixedCompletion> completion_;
   CellSize viewport_;
   RasterPaintGeometry geometry_;
+  ModelResource resource_;
+  WidthPolicy width_;
+  std::uint64_t revision_{};
   std::uint64_t generation_{};
   std::uint64_t serial_{};
   std::uint64_t inputSerial_{};
@@ -705,6 +763,7 @@ private:
   bool visible_{};
   bool closed_{};
   bool retry_{};
+  bool admissionRetained_{};
 };
 } // namespace
 } // namespace portals::detail
@@ -827,11 +886,21 @@ std::expected<std::optional<MixedAnchor>, TreeError> selectedMixedDocumentLink(W
 std::expected<void, ManagedError> setMixedDocumentModel(ManagedScene &scene, Node<MixedDocumentView> node,
                                                         std::shared_ptr<MixedDocumentSource> source,
                                                         std::uint64_t revision) {
+  return setMixedDocumentModel(scene, node, std::move(source), revision, MixedDocumentFrameRetention::PRESERVE);
+}
+
+std::expected<void, ManagedError> setMixedDocumentModel(ManagedScene &scene, Node<MixedDocumentView> node,
+                                                        std::shared_ptr<MixedDocumentSource> source,
+                                                        std::uint64_t revision, MixedDocumentFrameRetention retention) {
   auto &tree = ui::detail::SceneAccess::application(scene).tree();
   SourceError error = SourceError::INVALID_ARGUMENT;
   bool admitted{};
   const auto edited = tree.edit(node, [&](MixedDocumentView &view) {
     auto &state = detail::MixedViewAccess::state(view);
+
+    if (retention != MixedDocumentFrameRetention::PRESERVE && retention != MixedDocumentFrameRetention::DISCARD) {
+      return;
+    }
 
     if (!source || !revision || !state.source || source->budget() != state.source->budget()) {
       return;
@@ -850,6 +919,17 @@ std::expected<void, ManagedError> setMixedDocumentModel(ManagedScene &scene, Nod
     state.home = false;
     state.tail = false;
     state.reveal.reset();
+
+    // Presentation replacement may retire old explicit colors immediately. Other
+    // scene/worker owners keep their immutable resources and ordinary reflow retains.
+    if (retention == MixedDocumentFrameRetention::DISCARD) {
+      state.frame.reset();
+      state.selectedLink.reset();
+      state.status.anchor.reset();
+      state.status.firstRow.reset();
+      state.status.finalEnd = false;
+    }
+
     admitted = true;
   });
 
