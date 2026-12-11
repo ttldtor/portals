@@ -3,8 +3,10 @@
 #include <portals/file_dialog.hpp>
 
 #include <algorithm>
+#include <cstdlib>
 #include <limits>
 #include <thread>
+#include <utf8proc.h>
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -14,11 +16,13 @@
 #endif
 
 namespace portals {
-bool validFileDialogOptions(const FileDialogOptions &options) noexcept {
+namespace {
+bool validOptions(const FileDialogOptions &options, bool paged) noexcept {
   if (options.initialDirectory.native().size() > options.maxPathUnits ||
       options.homeDirectory.native().size() > options.maxPathUnits || !options.maxEntries ||
-      !options.maxVisitedEntries || !options.maxPathUnits || options.maxRetainedBytes < sizeof(FileDialogListing) ||
-      options.suffixes.size() > 32 || options.maxEntries > options.maxVisitedEntries ||
+      (!paged && !options.maxVisitedEntries) || !options.maxPathUnits ||
+      options.maxRetainedBytes < sizeof(FileDialogListing) || options.suffixes.size() > 32 ||
+      (!paged && options.maxEntries > options.maxVisitedEntries) ||
       (options.mode != FileDialogMode::OPEN_FILE && options.mode != FileDialogMode::SELECT_DIRECTORY)) {
     return false;
   }
@@ -33,6 +37,11 @@ bool validFileDialogOptions(const FileDialogOptions &options) noexcept {
   }
 
   return true;
+}
+} // namespace
+
+bool validFileDialogOptions(const FileDialogOptions &options) noexcept {
+  return validOptions(options, false);
 }
 
 namespace {
@@ -58,6 +67,36 @@ bool matches(const std::filesystem::path &path, const FileDialogOptions &options
 
 std::size_t pathBytes(const std::filesystem::path &path) {
   return path.native().size() * sizeof(std::filesystem::path::value_type);
+}
+
+bool entryBefore(const FileDialogEntry &left, const FileDialogEntry &right) {
+  return left.directory != right.directory ? left.directory : left.path.native() < right.path.native();
+}
+
+std::size_t entryBytes(const FileDialogEntry &entry) {
+  return sizeof(entry) + pathBytes(entry.path) + entry.label.size();
+}
+
+std::expected<std::string, AsyncError> foldedFilename(std::string_view text) {
+  if (text.empty()) {
+    return std::string{};
+  }
+
+  if (text.size() > static_cast<std::size_t>(std::numeric_limits<utf8proc_ssize_t>::max())) {
+    return std::unexpected(AsyncError::INVALID_ARGUMENT);
+  }
+
+  utf8proc_uint8_t *raw{};
+  const auto count =
+    utf8proc_map(reinterpret_cast<const utf8proc_uint8_t *>(text.data()), static_cast<utf8proc_ssize_t>(text.size()),
+                 &raw, static_cast<utf8proc_option_t>(UTF8PROC_STABLE | UTF8PROC_CASEFOLD | UTF8PROC_COMPOSE));
+  const std::unique_ptr<utf8proc_uint8_t, decltype(&std::free)> owner(raw, &std::free);
+
+  if (count < 0) {
+    return std::unexpected(count == UTF8PROC_ERROR_NOMEM ? AsyncError::NO_MEMORY : AsyncError::INVALID_ARGUMENT);
+  }
+
+  return std::string(reinterpret_cast<const char *>(raw), static_cast<std::size_t>(count));
 }
 
 TreeError schedulerError(SchedulerError error) {
@@ -96,17 +135,21 @@ TreeError backgroundError(BackgroundError error) {
 class MetadataJob final : public BackgroundJob {
 public:
   MetadataJob(std::shared_ptr<const FileDialogOptions> options, std::filesystem::path path, std::uint64_t generation,
-              bool select, bool allFiles, Publisher<FileDialogListing> publisher, bool locations = false)
+              bool select, bool allFiles, Publisher<FileDialogListing> publisher, bool locations = false,
+              const FileDialogPageRequest *page = nullptr)
       : options_(std::move(options)), path_(path), generation_(generation), select_(select), allFiles_(allFiles),
-        locations_(locations), publisher_(std::move(publisher)), emergency_(std::make_shared<FileDialogListing>()) {
+        locations_(locations), page_(page ? std::optional(*page) : std::nullopt), publisher_(std::move(publisher)),
+        emergency_(std::make_shared<FileDialogListing>()) {
     emergency_->generation = generation;
     emergency_->status = FileDialogStatus::NO_MEMORY;
     emergency_->locations = locations;
+    emergency_->paged = page != nullptr;
   }
 
   void run(std::stop_token stop) noexcept override {
     const auto result = locations_ ? readFileDialogLocations(*options_, generation_, stop)
-                                  : readFileDialog(*options_, path_, generation_, select_, allFiles_, stop);
+                        : page_    ? readFileDialogPage(*options_, path_, generation_, *page_, stop)
+                                   : readFileDialog(*options_, path_, generation_, select_, allFiles_, stop);
 
     if (result) {
       result_ = *result;
@@ -139,6 +182,7 @@ private:
   bool select_;
   bool allFiles_;
   bool locations_;
+  std::optional<FileDialogPageRequest> page_;
   Publisher<FileDialogListing> publisher_;
   std::shared_ptr<FileDialogListing> emergency_;
   std::shared_ptr<const FileDialogListing> result_;
@@ -343,6 +387,235 @@ readFileDialog(const FileDialogOptions &options, const std::filesystem::path &pa
 }
 
 std::expected<std::shared_ptr<const FileDialogListing>, AsyncError>
+readFileDialogPage(const FileDialogOptions &options, const std::filesystem::path &path, std::uint64_t generation,
+                   const FileDialogPageRequest &page, std::stop_token stop) {
+  if (!validOptions(options, true) || !generation ||
+      page.filter.size() > options.maxRetainedBytes - sizeof(FileDialogListing)) {
+    return std::unexpected(AsyncError::INVALID_ARGUMENT);
+  }
+
+  try {
+    auto result = std::make_shared<FileDialogListing>();
+
+    result->generation = generation;
+    result->paged = true;
+    result->filter = page.filter;
+    result->allFiles = page.allFiles;
+
+    if (stop.stop_requested()) {
+      return std::unexpected(AsyncError::CANCELLED);
+    }
+
+    const auto query = foldedFilename(page.filter);
+
+    if (!query) {
+      return std::unexpected(query.error());
+    }
+
+    if (query->size() > options.maxRetainedBytes || path.empty() || path.native().size() > options.maxPathUnits ||
+        path.native().find(std::filesystem::path::value_type{}) != std::filesystem::path::string_type::npos) {
+      result->status = FileDialogStatus::INVALID_PATH;
+
+      return result;
+    }
+
+    std::error_code error;
+    auto resolved = std::filesystem::absolute(path, error);
+
+    if (error) {
+      result->status = ioStatus(error);
+
+      return result;
+    }
+
+    const auto availableBytes = options.maxRetainedBytes - sizeof(*result) - result->filter.size();
+
+    if (resolved.native().size() > options.maxPathUnits || pathBytes(resolved) > availableBytes) {
+      result->status = FileDialogStatus::INVALID_PATH;
+
+      return result;
+    }
+
+    if (page.after && (page.after->directory_ != resolved || page.after->path_.empty() ||
+                       page.after->filter_ != page.filter || page.after->allFiles_ != page.allFiles)) {
+      return std::unexpected(AsyncError::INVALID_ARGUMENT);
+    }
+
+    const auto status = std::filesystem::status(resolved, error);
+
+    if (stop.stop_requested()) {
+      return std::unexpected(AsyncError::CANCELLED);
+    }
+
+    if (error) {
+      result->status = ioStatus(error);
+
+      return result;
+    }
+
+    if (std::filesystem::is_regular_file(status) && options.mode == FileDialogMode::OPEN_FILE) {
+      result->directory = resolved;
+      result->status = FileDialogStatus::SELECTED;
+
+      return result;
+    }
+
+    if (!std::filesystem::is_directory(status)) {
+      result->status = FileDialogStatus::UNAVAILABLE;
+
+      return result;
+    }
+
+    result->directory = resolved;
+    const auto baseBytes = sizeof(*result) + pathBytes(result->directory) + result->filter.size();
+    auto retainedBytes = baseBytes;
+    std::optional<FileDialogEntry> firstExcluded;
+    const auto exclude = [&](const FileDialogEntry &entry) {
+      if (!firstExcluded || entryBefore(entry, *firstExcluded)) {
+        // Only the ordering key is needed; do not retain discarded display text.
+        firstExcluded = FileDialogEntry{0, entry.path, {}, entry.directory};
+      }
+    };
+    std::filesystem::directory_iterator iterator(result->directory, error);
+    const std::filesystem::directory_iterator end;
+
+    if (error) {
+      result->status = ioStatus(error);
+
+      return result;
+    }
+
+    while (iterator != end) {
+      if (stop.stop_requested()) {
+        return std::unexpected(AsyncError::CANCELLED);
+      }
+
+      if (result->visitedEntries != std::numeric_limits<std::size_t>::max()) {
+        ++result->visitedEntries;
+      }
+
+      const auto entryStatus = iterator->status(error);
+
+      if (error) {
+        result->status = ioStatus(error);
+        break;
+      }
+
+      const bool directory = std::filesystem::is_directory(entryStatus);
+      const auto &entryPath = iterator->path();
+      const bool accepted =
+        directory || (options.mode == FileDialogMode::OPEN_FILE && std::filesystem::is_regular_file(entryStatus) &&
+                      (page.allFiles || matches(entryPath, options)));
+      const bool after =
+        !page.after ||
+        (directory != page.after->entryDirectory_ ? !directory : entryPath.native() > page.after->path_.native());
+
+      if (accepted && after) {
+        FileDialogEntry candidate{0, entryPath, {}, directory};
+
+        if (!firstExcluded || entryBefore(candidate, *firstExcluded)) {
+          candidate.label = fileDialogDisplayPath(entryPath.filename());
+          bool match = query->empty();
+
+          if (!match) {
+            const auto folded = foldedFilename(candidate.label);
+
+            if (!folded) {
+              return std::unexpected(folded.error());
+            }
+
+            match = folded->find(*query) != std::string::npos;
+          }
+
+          if (match) {
+            const auto bytes = entryBytes(candidate);
+
+            if (entryPath.native().size() > options.maxPathUnits || bytes > options.maxRetainedBytes - baseBytes) {
+              exclude(candidate);
+            } else {
+              retainedBytes += bytes;
+              result->entries.push_back(std::move(candidate));
+              std::push_heap(result->entries.begin(), result->entries.end(), entryBefore);
+
+              // Keep a sorted prefix, not a byte-size knapsack: the smallest
+              // excluded key also blocks later smaller allocations from skipping it.
+              while (result->entries.size() > options.maxEntries || retainedBytes > options.maxRetainedBytes) {
+                std::pop_heap(result->entries.begin(), result->entries.end(), entryBefore);
+                exclude(result->entries.back());
+                retainedBytes -= entryBytes(result->entries.back());
+                result->entries.pop_back();
+              }
+            }
+          }
+        }
+      }
+
+      iterator.increment(error);
+
+      if (error) {
+        result->status = ioStatus(error);
+        break;
+      }
+    }
+
+    std::ranges::sort(result->entries, entryBefore);
+
+    while (firstExcluded && !result->entries.empty() && !entryBefore(result->entries.back(), *firstExcluded)) {
+      retainedBytes -= entryBytes(result->entries.back());
+      result->entries.pop_back();
+    }
+
+    result->hasMore = firstExcluded.has_value();
+
+    if (result->hasMore && result->status == FileDialogStatus::READY) {
+      // The continuation duplicates native keys/query bytes in the immutable
+      // result. Admit that payload as part of this page, not as an uncharged cache.
+      while (!result->entries.empty()) {
+        const auto cursorBytes =
+          pathBytes(result->directory) + pathBytes(result->entries.back().path) + page.filter.size();
+
+        if (cursorBytes <= options.maxRetainedBytes - retainedBytes) {
+          FileDialogPageCursor cursor;
+
+          cursor.directory_ = result->directory;
+          cursor.path_ = result->entries.back().path;
+          cursor.filter_ = page.filter;
+          cursor.entryDirectory_ = result->entries.back().directory;
+          cursor.allFiles_ = page.allFiles;
+          result->nextCursor = std::move(cursor);
+          break;
+        }
+
+        retainedBytes -= entryBytes(result->entries.back());
+        result->entries.pop_back();
+      }
+
+      if (result->entries.empty()) {
+        result->status = FileDialogStatus::TRUNCATED;
+      }
+    }
+
+    std::uint64_t token{};
+
+    for (auto &entry : result->entries) {
+      entry.token = ++token;
+    }
+
+    if (stop.stop_requested()) {
+      return std::unexpected(AsyncError::CANCELLED);
+    }
+
+    return result;
+  } catch (const std::bad_alloc &) {
+    return std::unexpected(AsyncError::NO_MEMORY);
+  } catch (const std::filesystem::filesystem_error &) {
+    return std::unexpected(AsyncError::CALLBACK_FAILED);
+  } catch (const std::length_error &) {
+    return std::unexpected(AsyncError::INVALID_ARGUMENT);
+  }
+}
+
+std::expected<std::shared_ptr<const FileDialogListing>, AsyncError>
 readFileDialogLocations(const FileDialogOptions &options, std::uint64_t generation, std::stop_token stop) {
   if (!validFileDialogOptions(options) || !generation) {
     return std::unexpected(AsyncError::INVALID_ARGUMENT);
@@ -439,7 +712,7 @@ struct FileDialogBrowser::State {
   }
 
   std::expected<std::uint64_t, TreeError> request(const std::filesystem::path &path, bool select, bool allFiles,
-                                                  bool locations);
+                                                  bool locations, const FileDialogPageRequest *page = nullptr);
 };
 
 FileDialogBrowser::FileDialogBrowser(std::unique_ptr<State> state) : state_(std::move(state)) {
@@ -511,8 +784,14 @@ std::expected<std::uint64_t, TreeError> FileDialogBrowser::requestLocations() {
   return state_->request({}, false, false, true);
 }
 
+std::expected<std::uint64_t, TreeError> FileDialogBrowser::requestPage(const std::filesystem::path &path,
+                                                                       const FileDialogPageRequest &page) {
+  return state_->request(path, false, page.allFiles, false, &page);
+}
+
 std::expected<std::uint64_t, TreeError> FileDialogBrowser::State::request(const std::filesystem::path &path,
-                                                                         bool select, bool allFiles, bool locations) {
+                                                                          bool select, bool allFiles, bool locations,
+                                                                          const FileDialogPageRequest *page) {
   if (owner != std::this_thread::get_id()) {
     return std::unexpected(TreeError::WRONG_THREAD);
   }
@@ -521,14 +800,15 @@ std::expected<std::uint64_t, TreeError> FileDialogBrowser::State::request(const 
     return std::unexpected(TreeError::IDENTITY_EXHAUSTED);
   }
 
-  if (!locations && (path.empty() || path.native().size() > options->maxPathUnits)) {
+  if ((!locations && (path.empty() || path.native().size() > options->maxPathUnits)) ||
+      (page && page->filter.size() > options->maxRetainedBytes - sizeof(FileDialogListing))) {
     return std::unexpected(TreeError::INVALID_ARGUMENT);
   }
 
   try {
     const auto generation = completion->generation + 1;
     std::unique_ptr<BackgroundJob> job =
-      std::make_unique<MetadataJob>(options, path, generation, select, allFiles, publisher, locations);
+      std::make_unique<MetadataJob>(options, path, generation, select, allFiles, publisher, locations, page);
     auto admitted = executor.submit(job);
 
     if (!admitted) {
@@ -562,6 +842,19 @@ FileDialogBrowser::activate(const std::shared_ptr<const FileDialogListing> &list
 
   if (found == listing->entries.end()) {
     return std::unexpected(TreeError::INVALID_ARGUMENT);
+  }
+
+  if (listing->paged && found->directory) {
+    try {
+      FileDialogPageRequest page;
+
+      page.filter = listing->filter;
+      page.allFiles = allFiles;
+
+      return requestPage(found->path, page);
+    } catch (const std::bad_alloc &) {
+      return std::unexpected(TreeError::NO_MEMORY);
+    }
   }
 
   return request(found->path, !found->directory, allFiles);

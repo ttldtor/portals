@@ -8,8 +8,10 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <stop_token>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace portals {
@@ -22,7 +24,7 @@ enum class FileDialogMode {
 
 /** @brief A metadata request's observable outcome. */
 enum class FileDialogStatus {
-  READY,             ///< Complete readable directory listing, possibly empty.
+  READY,             ///< Complete readable listing/page, possibly empty; a page can have a continuation.
   SELECTED,          ///< Worker checked the requested existing object type.
   TRUNCATED,         ///< A finite entry, byte, or visit bound stopped enumeration.
   UNAVAILABLE,       ///< Missing object, unsupported type, or other filesystem failure.
@@ -39,8 +41,8 @@ struct FileDialogOptions {
   std::filesystem::path initialDirectory;         ///< Initial native path; resolved on the worker, never during mount.
   std::filesystem::path homeDirectory;  ///< Explicit Home destination; empty disables Home, without environment I/O.
   std::vector<std::string> suffixes;    ///< ASCII case-insensitive suffixes (e.g. ".pdf"); empty accepts all files.
-  std::size_t maxEntries{2048};         ///< Positive maximum retained entries; cap includes directory entries.
-  std::size_t maxVisitedEntries{16384}; ///< Positive maximum visited entries, including filtered entries.
+  std::size_t maxEntries{2048};         ///< Positive maximum retained entries per listing/page, including directories.
+  std::size_t maxVisitedEntries{16384}; ///< Legacy listing visit cap; readFileDialogPage scans the complete directory.
   std::size_t maxPathUnits{32768};      ///< Positive native character count per full path.
   std::size_t maxRetainedBytes{2 * 1024 * 1024}; ///< Positive logical snapshot payload cap, including entry objects.
 };
@@ -60,6 +62,39 @@ struct FileDialogEntry {
   bool directory{};             ///< Directory navigation target; type is checked before selection/navigation.
 };
 
+struct FileDialogListing;
+struct FileDialogPageRequest;
+
+/** @brief Owning opaque continuation key, valid only with the same directory, filter and options.
+ * Copies retain native identity without retaining an iterator, worker, controller or earlier listing.
+ * Directory mutation between pages may add/remove rows; pagination does not claim a filesystem snapshot.
+ */
+class FileDialogPageCursor {
+public:
+  /** @brief Create an invalid cursor; obtain usable continuations from FileDialogListing::nextCursor. */
+  FileDialogPageCursor() = default;
+  ~FileDialogPageCursor() = default; ///< Preserve fallible owning copies in checked standard-library builds.
+
+private:
+  std::filesystem::path directory_; ///< Exact resolved request directory, without lexical rewriting.
+  std::filesystem::path path_;      ///< Last admitted native ordering key.
+  std::string filter_;              ///< Original filename query associated with the continuation.
+  bool entryDirectory_{};           ///< Directories sort before files, independently of labels.
+  bool allFiles_{};                 ///< Suffix policy associated with the continuation.
+  friend std::expected<std::shared_ptr<const FileDialogListing>, AsyncError>
+  readFileDialogPage(const FileDialogOptions &, const std::filesystem::path &, std::uint64_t,
+                     const FileDialogPageRequest &, std::stop_token);
+};
+
+/** @brief Owning bounded directory-page intent, copied into admitted worker jobs. */
+struct FileDialogPageRequest {
+  ~FileDialogPageRequest() = default; ///< Keep query/cursor transfers fallible on checked builds.
+  std::string
+    filter; ///< Unicode case-folded substring query against sanitized filename presentation; empty matches all.
+  std::optional<FileDialogPageCursor> after; ///< Absent starts at the first directories-first/native-path row.
+  bool allFiles{}; ///< Bypass configured suffix filters; filename filtering still applies to files and directories.
+};
+
 /** @brief Transitively immutable worker result; retain its shared owner while accessing rows. */
 struct FileDialogListing {
   ~FileDialogListing() = default; ///< Preserve fallible owning copies at checked allocation boundaries.
@@ -69,6 +104,12 @@ struct FileDialogListing {
   std::vector<FileDialogEntry> entries; ///< Bounded directories-first sorted snapshot, not a live iterator.
   std::size_t visitedEntries{};         ///< Number inspected before completion/truncation.
   bool locations{};                    ///< Virtual drive/root list; directory is empty and cannot be selected itself.
+  bool paged{};                        ///< Produced by readFileDialogPage, including recoverable page failures.
+  std::string filter;                  ///< Owning filename query for a paged result; empty for legacy listings.
+  bool allFiles{};                     ///< Paged request's suffix policy, retained for directory activation.
+  bool hasMore{};                      ///< At least one later matching row exists; not a visit-bound approximation.
+  std::optional<FileDialogPageCursor>
+    nextCursor; ///< Continuation after this page; absent at end or blocked truncation.
 };
 
 /** @brief Pure worker-side metadata operation, also usable by host-owned executors and tests.
@@ -85,6 +126,23 @@ struct FileDialogListing {
 std::expected<std::shared_ptr<const FileDialogListing>, AsyncError>
 readFileDialog(const FileDialogOptions &options, const std::filesystem::path &path, std::uint64_t generation,
                bool select = false, bool allFiles = false, std::stop_token stop = {});
+
+/** @brief Rescan a complete directory on the worker and retain one bounded sorted page after an opaque cursor.
+ * @param options Positive page-entry, path and logical snapshot payload limits; maxVisitedEntries is not applied.
+ * @param path Native candidate; relative paths resolve on the caller. An explicit accepted file remains SELECTED.
+ * @param generation Nonzero request identity, copied into the immutable result.
+ * @param page Owning query/continuation borrowed only for this call; a changed query requires an absent cursor.
+ * @param stop Cooperative cancellation between metadata calls; a syscall itself cannot be interrupted.
+ * @return Immutable page with READY/hasMore/nextCursor, or an explicit recoverable filesystem/payload status.
+ * CANCELLED, INVALID_ARGUMENT and NO_MEMORY use the typed async error channel. An oversized next row returns
+ * TRUNCATED without a continuation instead of silently omitting that name.
+ * @note Performs filesystem metadata I/O and scans all visited entries, with no visit or hard wall-time cap.
+ * Retained rows and cursor obey maxEntries/maxRetainedBytes; temporary filename normalization is worker-local.
+ * Native paths and row tokens remain authoritative; displayed/filter text is never an activation identity.
+ */
+std::expected<std::shared_ptr<const FileDialogListing>, AsyncError>
+readFileDialogPage(const FileDialogOptions &options, const std::filesystem::path &path, std::uint64_t generation,
+                   const FileDialogPageRequest &page = {}, std::stop_token stop = {});
 
 /** @brief Worker-side bounded list of Windows logical drives, or the POSIX filesystem root.
  * @param options Positive listing, native path and logical payload limits; suffixes do not filter locations.
@@ -130,6 +188,14 @@ public:
    */
   std::expected<std::uint64_t, TreeError> request(const std::filesystem::path &path, bool select = false,
                                                   bool allFiles = false);
+  /** @brief Admit one worker-side complete-directory scan retaining only a bounded page.
+   * @param path Owning native directory/file candidate copied into worker-safe request storage.
+   * @param page Filename query, suffix policy and optional continuation borrowed only until copied before admission.
+   * @return New request generation, or typed affinity, argument, capacity, identity or allocation refusal.
+   * Rejection preserves the previously admitted request; cancellation and stale activation match request().
+   */
+  std::expected<std::uint64_t, TreeError> requestPage(const std::filesystem::path &path,
+                                                      const FileDialogPageRequest &page = {});
   /** @brief Discover Windows logical drives or the POSIX root on the existing worker.
    * @return New request generation, or typed affinity, admission, identity or allocation refusal.
    * Rejection preserves the current accepted request; cancellation and stale-row checks match request().

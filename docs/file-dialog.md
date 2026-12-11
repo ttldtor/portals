@@ -37,14 +37,28 @@ work without invoking the result callback. A selected result owns its native pat
 and is delivered after dismissal. Avoid reopening or mutating the chooser from
 within a cancellation callback without accounting for synchronous completion.
 
-Parent, Home, the path field, and list activation navigate the chooser; Enter on a
-path validates or navigates, and Enter or double-click activates an entry. Tab and
-Shift+Tab move focus, Escape cancels. In directory mode, **Current folder** selects the directory being listed even when a child is highlighted; **Select** keeps selecting the highlighted child. Both choices revalidate the path on the worker. Set `homeDirectory` explicitly to enable
-Home. Optional `suffixes` filter the listing case-insensitively for ASCII suffixes;
+**Path** accepts a native path; Enter navigates or validates it. **Back** (Alt+Left)
+restores recent navigation, page and selection. **Up** (Alt+Up) opens the parent;
+returning from a listed child restores that child on its former page. Home uses
+explicit `homeDirectory`; an empty setting disables it. Enter or double-click on
+a list row enters a directory or opens a file. Tab/Shift+Tab move focus; Escape
+cancels without selecting a path. Page Up/Down move within the current page.
+
+**Find** filters filenames across the entire directory, using Unicode case folding;
+press Enter to apply and **Clear** to remove the query. **First**, **Previous** and
+**Next** change bounded sorted pages; the row count describes the current page,
+not an invented directory total. **Types** switches the optional suffix policy
+independently of the filename query. New directory navigation clears the query.
+The dialog defaults to a maximum 116×36-cell panel and shrinks to the available
+terminal. Explicit `DialogOptions` caps remain authoritative.
+
+In directory mode, **Current folder** selects the displayed directory even when
+a child is highlighted; **Select** selects that child. Both choices revalidate the
+native path on the worker. Optional suffixes are ASCII case-insensitive; explicit
 selection itself is not restricted by that filter.
 
 **Drives** opens a virtual list of logical drive letters on Windows, so changing
-drives does not require typing a path. Parent at a drive root opens the same
+drives does not require typing a path. Up at a drive root opens the same
 list. On POSIX, **Root** offers the filesystem root `/`. Enter/double-click
 navigates a listed location; in file mode, **Open** also enters it. In directory
 mode, **Select** validates and selects the highlighted root. **Current folder**
@@ -63,13 +77,38 @@ put `.field` in the form body and `.layer` in the same top-level overlay host.
 Enter or Browse opens that chooser. Only a worker-validated selection invokes
 `onSelected`; cancellation preserves the draft.
 
+## Preserving an open chooser
+
+Call `FileDialog::checkpoint()` on the UI thread before retiring the scene, then
+call `resume(checkpoint)` on a mounted, closed replacement chooser after layout.
+The owning checkpoint contains values, not widgets or worker handles. It preserves
+the directory, page, native selection, scroll position, applied query, unfinished
+Path/Find text and focused control. The replacement revalidates metadata with a
+fresh request; an already accepted explicit selection can finish after resuming.
+The mode, suffix policy and resource limits must match. A failed admission leaves
+the checkpoint reusable; check the returned error and whether the dialog opened.
+
+Folder history retains 16 locations and Previous retains 32 page positions.
+Forward paging remains available beyond that window; First restarts traversal.
+These are navigation bounds, not a limit on the directory's accessible entries.
+
 ## Bounds and filesystem changes
 
-Options limit retained entries, visited entries, native path units, and logical
-retained payload bytes. The byte limit excludes allocator and container overhead.
-When a limit truncates a listing, the chooser reports truncation and sorts only
-the visited finite prefix, directories first. Enter a path to reach an omitted
-entry. Directory symlinks are followed during metadata checks.
+The common chooser uses `FileDialogBrowser::requestPage()` and
+`readFileDialogPage()`. Each request scans the directory on the worker and keeps
+one directories-first, native-path-ordered page. `maxEntries` and
+`maxRetainedBytes` bound retained rows and the owning continuation cursor.
+`maxVisitedEntries` remains the limit for the legacy finite-prefix `request()` /
+`readFileDialog()` API; it does not truncate paged traversal. Following **Next**
+reaches later names instead of requiring a remembered full path. A single path or
+row that cannot fit the configured path/payload limits produces an explicit
+failure; it is not silently skipped.
+
+Pages rescan the directory and are not a transactional filesystem snapshot.
+Adding, renaming or deleting files between requests can change subsequent pages;
+restart with **First** to rescan from the beginning. No filesystem iterator is
+retained across requests or captured by the UI. Directory symlinks are followed
+only during ordinary metadata checks, without recursive scanning.
 
 The existing host background executor performs metadata work. Cancellation is
 cooperative between system calls: one filesystem call has no hard deadline. The

@@ -4,9 +4,11 @@
 #include <doctest.h>
 #include <portals/file_dialog.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <fstream>
+#include <set>
 #include <thread>
 
 namespace {
@@ -410,4 +412,249 @@ TEST_CASE("authoritative native path retains symlink parent semantics") {
   CHECK(selected->directory == std::filesystem::absolute(candidate));
   CHECK(std::filesystem::equivalent(selected->directory, files.root / "target" / "inside.txt"));
   CHECK_FALSE(std::filesystem::exists(candidate.lexically_normal()));
+}
+
+TEST_CASE("complete directory pages cover more than the legacy entry and visit caps") {
+  Files files;
+  std::vector<std::filesystem::path> expectedFiles{files.root / "a.PDF", files.root / "b.txt",
+                                                   files.root / std::filesystem::path(u8"c-книга.pdf")};
+
+  for (unsigned index = 0; index < 2200; ++index) {
+    const auto path = files.root / ("item-" + std::to_string(10000 + index) + ".txt");
+
+    std::ofstream(path) << "paged fixture";
+    expectedFiles.push_back(path);
+  }
+
+  std::ranges::sort(expectedFiles, [](const auto &left, const auto &right) {
+    return left.native() < right.native();
+  });
+  std::vector<std::filesystem::path> expected{files.root / "empty", files.root / "z-directory"};
+
+  expected.insert(expected.end(), expectedFiles.begin(), expectedFiles.end());
+  CHECK(take(readFileDialog({}, files.root, 1))->status == FileDialogStatus::TRUNCATED);
+  FileDialogOptions options;
+
+  options.maxEntries = 37;
+  options.maxVisitedEntries = 1; // Only the legacy operation applies this cap.
+  std::vector<std::filesystem::path> actual;
+  FileDialogPageRequest request;
+  std::uint64_t generation{2};
+
+  for (;;) {
+    const auto page = take(readFileDialogPage(options, files.root, generation++, request));
+
+    REQUIRE(page->status == FileDialogStatus::READY);
+    CHECK(page->paged);
+    CHECK(page->generation == generation - 1);
+    CHECK(page->visitedEntries == expected.size());
+    CHECK(page->entries.size() <= options.maxEntries);
+    CHECK(page->nextCursor.has_value() == page->hasMore);
+    std::set<std::uint64_t> tokens;
+
+    for (const auto &entry : page->entries) {
+      CHECK(entry.token != 0);
+      CHECK(tokens.insert(entry.token).second);
+      actual.push_back(entry.path);
+    }
+
+    if (!page->hasMore)
+      break;
+
+    REQUIRE_FALSE(page->entries.empty());
+    REQUIRE(generation < 100);
+    request.after = page->nextCursor;
+  }
+
+  CHECK(actual == expected);
+  CHECK(std::set(actual.begin(), actual.end()).size() == expected.size());
+}
+
+TEST_CASE("paged filename filtering folds Unicode and validates cursor provenance") {
+  Files files;
+
+  REQUIRE(std::filesystem::create_directory(files.root / std::filesystem::path(u8"ЖЁЛТАЯ КНИГА")));
+  std::ofstream(files.root / std::filesystem::path(u8"Straße.PDF")) << "unicode casefold fixture";
+  FileDialogOptions options;
+
+  options.maxEntries = 1;
+  options.suffixes = {".pdf"};
+  FileDialogPageRequest request;
+
+  request.filter = reinterpret_cast<const char *>(u8"книга");
+  const auto first = take(readFileDialogPage(options, files.root, 1, request));
+
+  REQUIRE(first->status == FileDialogStatus::READY);
+  REQUIRE(first->entries.size() == 1);
+  CHECK(first->entries.front().directory);
+  REQUIRE(first->nextCursor);
+  request.after = first->nextCursor;
+  const auto second = take(readFileDialogPage(options, files.root, 2, request));
+
+  REQUIRE(second->entries.size() == 1);
+  CHECK(second->entries.front().path.filename() == std::filesystem::path(u8"c-книга.pdf"));
+  CHECK_FALSE(second->hasMore);
+  request.filter = "different";
+  const auto changedFilter = readFileDialogPage(options, files.root, 3, request);
+
+  REQUIRE_FALSE(changedFilter);
+  CHECK(changedFilter.error() == AsyncError::INVALID_ARGUMENT);
+  request.filter = first->filter;
+  request.allFiles = true;
+  CHECK_FALSE(readFileDialogPage(options, files.root, 4, request));
+  request.allFiles = false;
+  CHECK_FALSE(readFileDialogPage(options, files.root / "empty", 5, request));
+  request.after = FileDialogPageCursor{};
+  CHECK_FALSE(readFileDialogPage(options, files.root, 6, request));
+  request.after.reset();
+  request.filter = "STRASSE";
+  const auto folded = take(readFileDialogPage(options, files.root, 7, request));
+
+  REQUIRE(folded->entries.size() == 1);
+  CHECK(folded->entries.front().path.filename() == std::filesystem::path(u8"Straße.PDF"));
+  request.filter = ".TXT";
+  CHECK(take(readFileDialogPage(options, files.root, 8, request))->entries.empty());
+  request.allFiles = true;
+  const auto allFiles = take(readFileDialogPage(options, files.root, 9, request));
+
+  REQUIRE(allFiles->entries.size() == 1);
+  CHECK(allFiles->entries.front().path.filename() == "b.txt");
+  request.filter = std::string(1, static_cast<char>(0xff));
+  const auto invalid = readFileDialogPage(options, files.root, 10, request);
+
+  REQUIRE_FALSE(invalid);
+  CHECK(invalid.error() == AsyncError::INVALID_ARGUMENT);
+  CHECK(take(readFileDialogPage(options, files.root / "b.txt", 11))->status == FileDialogStatus::SELECTED);
+  CHECK(take(readFileDialogPage(options, files.root / "missing", 12))->status == FileDialogStatus::UNAVAILABLE);
+}
+
+TEST_CASE("page byte limits retain a contiguous prefix and account for continuation payload") {
+  Files files;
+  const auto directory = files.root / "byte-page";
+
+  REQUIRE(std::filesystem::create_directory(directory));
+  const auto firstPath = directory / "a";
+  const auto middlePath = directory / ("b-" + std::string(64, 'x'));
+  const auto lastPath = directory / "c";
+
+  for (const auto &path : {firstPath, middlePath, lastPath}) {
+    INFO("Fixture native path units: " << path.native().size());
+    INFO("Fixture path: " << path.string());
+    std::ofstream stream(path);
+
+    REQUIRE(stream.is_open());
+    stream << "byte-budget fixture";
+    REQUIRE(stream.good());
+  }
+  const auto pathBytes = [](const std::filesystem::path &path) {
+    return path.native().size() * sizeof(std::filesystem::path::value_type);
+  };
+  const auto base = sizeof(FileDialogListing) + pathBytes(directory);
+  const auto middleBytes = sizeof(FileDialogEntry) + pathBytes(middlePath) + middlePath.filename().string().size();
+  const auto middleCursorBytes = pathBytes(directory) + pathBytes(middlePath);
+  FileDialogOptions options;
+
+  options.maxEntries = 2;
+  options.maxRetainedBytes = base + middleBytes + middleCursorBytes;
+  const auto first = take(readFileDialogPage(options, directory, 1));
+
+  REQUIRE(first->status == FileDialogStatus::READY);
+  REQUIRE(first->entries.size() == 1);
+  CHECK(first->entries.front().path == firstPath);
+  REQUIRE(first->nextCursor);
+  FileDialogPageRequest request;
+
+  request.after = first->nextCursor;
+  const auto next = take(readFileDialogPage(options, directory, 2, request));
+
+  REQUIRE(next->entries.size() == 2);
+  CHECK(next->entries[0].path == middlePath);
+  CHECK(next->entries[1].path == lastPath);
+  CHECK_FALSE(next->hasMore);
+  options.maxPathUnits = firstPath.native().size();
+  const auto beforeOversized = take(readFileDialogPage(options, directory, 3));
+
+  REQUIRE(beforeOversized->status == FileDialogStatus::READY);
+  REQUIRE(beforeOversized->entries.size() == 1);
+  CHECK(beforeOversized->entries.front().path == firstPath);
+  REQUIRE(beforeOversized->nextCursor);
+  request.after = beforeOversized->nextCursor;
+  const auto blocked = take(readFileDialogPage(options, directory, 4, request));
+
+  CHECK(blocked->status == FileDialogStatus::TRUNCATED);
+  CHECK(blocked->entries.empty());
+  CHECK(blocked->hasMore);
+  CHECK_FALSE(blocked->nextCursor);
+}
+
+TEST_CASE("paged browser jobs own query storage and retain cancellation admission and stale-row contracts") {
+  Files files;
+  auto scheduler = take(Scheduler::create());
+  ManualExecutor executor;
+  FileDialogOptions options;
+
+  options.maxEntries = 2;
+  std::vector<std::shared_ptr<const FileDialogListing>> received;
+  auto browser = take(FileDialogBrowser::create(*scheduler, executor, options, [&](auto value) {
+    received.push_back(std::move(value));
+  }));
+
+  take(browser->requestPage(files.root));
+  executor.finish(0);
+  take(scheduler->dispatch());
+  REQUIRE(received.size() == 1);
+  const auto first = received.back();
+
+  REQUIRE(first->nextCursor);
+  FileDialogPageRequest request;
+
+  request.after = first->nextCursor;
+  take(browser->requestPage(files.root, request));
+  const auto stale = browser->activate(first, first->entries.front().token);
+
+  REQUIRE_FALSE(stale);
+  CHECK(stale.error() == TreeError::STALE_NODE);
+  executor.finish(1);
+  take(scheduler->dispatch());
+  REQUIRE(received.size() == 2);
+  const auto second = received.back();
+
+  CHECK(second->entries.front().path != first->entries.front().path);
+  executor.reject = true;
+  const auto rejected = browser->requestPage(files.root);
+
+  REQUIRE_FALSE(rejected);
+  CHECK(rejected.error() == TreeError::WOULD_BLOCK);
+  CHECK(browser->listing() == second);
+  executor.reject = false;
+  request.after.reset();
+  request.filter = ".txt";
+  take(browser->requestPage(files.root, request));
+  request.filter = ".pdf";
+  executor.finish(2);
+  take(scheduler->dispatch());
+  REQUIRE(received.size() == 3);
+  CHECK(received.back()->filter == ".txt");
+  REQUIRE(received.back()->entries.size() == 1);
+  CHECK(received.back()->entries.front().path.filename() == "b.txt");
+  take(browser->requestPage(files.root));
+  executor.finish(3);
+  take(browser->cancel());
+  take(scheduler->dispatch());
+  CHECK(received.size() == 3);
+  std::stop_source stop;
+
+  stop.request_stop();
+  const auto cancelled = readFileDialogPage(options, files.root, 99, {}, stop.get_token());
+
+  REQUIRE_FALSE(cancelled);
+  CHECK(cancelled.error() == AsyncError::CANCELLED);
+  std::expected<std::uint64_t, TreeError> foreign;
+  std::thread thread([&] {
+    foreign = browser->requestPage(files.root);
+  });
+
+  thread.join();
+  REQUIRE_FALSE(foreign);
+  CHECK(foreign.error() == TreeError::WRONG_THREAD);
 }
