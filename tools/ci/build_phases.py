@@ -132,7 +132,7 @@ def all_targets(build_dir, config, generator, ninja, targets):
         raise ValueError(f"Ninja all graph failed ({result.returncode}): {result.stderr.strip()}")
     labels = set()
     for line in result.stdout.splitlines():
-        match = re.fullmatch(r'"[0-9A-Fa-f]+" \[label="((?:[^"\\]|\\.)*)"\]', line)
+        match = re.fullmatch(r'"[^"\\]+" \[label="((?:[^"\\]|\\.)*)"\]', line)
         if match:
             raw = match.group(1)
             if re.search(r'\\(?!["\\])', raw):

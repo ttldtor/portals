@@ -179,6 +179,17 @@ class BuildPhasesTests(unittest.TestCase):
             self.assertEqual(eligible, {"core", "header_probe"})
             self.assertEqual(command[-3:], ["-t", "graph", "all"])
 
+    def test_graph_node_ids_are_opaque(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            targets = {"included": {"type": "STATIC_LIBRARY", "artifacts": [{"path": "lib space.a"}]}, "excluded": {"type": "EXECUTABLE", "artifacts": [{"path": "excluded.exe"}]}}
+            for prefix in ("", "0x"):
+                graph = f'digraph ninja {{\n"{prefix}AB123" [label="all"]\n"{prefix}CD456" [label="lib space.a"]\n}}\n'
+                result = subprocess.CompletedProcess([], 0, stdout=graph, stderr="")
+                with self.subTest(prefix=prefix), mock.patch.object(build_phases.subprocess, "run", return_value=result):
+                    selected, _ = build_phases.all_targets(root, "Debug", "Ninja", "ninja", targets)
+                    self.assertEqual(selected, {"included"})
+
     @unittest.skipUnless(shutil.which("ninja") and shutil.which("cmake"), "CMake and Ninja are required for the fixture")
     def test_real_glob_and_custom_all_finalization(self):
         with tempfile.TemporaryDirectory(prefix="cmake glob ") as tmp:
