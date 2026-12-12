@@ -180,10 +180,12 @@ candidate; measured hosted runs must establish any timing improvement.
 
 The separate [WASM workflow](../.github/workflows/wasm.yml) runs Release on PRs
 that touch `CMake*`, `cmake/`, `include/`, `src/`, `vendor/`,
-`examples/wasm_gallery/`, `LICENSE.txt`, the WASM/release workflows, or the exact
+`examples/wasm_gallery/`, `tests/wasm_gallery/`, `LICENSE.txt`, the WASM/release
+workflows, or the exact
 selector dependencies `tools/ci/checks.py`, `tools/ci/check_contracts.json`,
-`tools/release/start.py` and `tools/release/metadata.py`. Changes
-limited to `tests/` or `tools/package/` do not trigger it. It has no `main` push
+`tools/release/start.py` and `tools/release/metadata.py`. Dedicated Node and
+Playwright tests under `tests/wasm_gallery/` trigger it; unrelated/native tests
+elsewhere under `tests/` and `tools/package/` alone do not. It has no `main` push
 trigger. An exactly validated release-preparation PR skips this WASM build;
 ordinary source changes retain it. Path selection uses the accumulated PR diff,
 not just its newest commit: an earlier source change keeps a later tooling-only

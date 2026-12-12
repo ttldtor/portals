@@ -194,10 +194,12 @@ hosted-запуски.
 
 Отдельный [WASM workflow](../../.github/workflows/wasm.yml) запускает Release
 для PR, затрагивающих `CMake*`, `cmake/`, `include/`, `src/`, `vendor/`,
-`examples/wasm_gallery/`, `LICENSE.txt`, WASM/release workflows либо точные
+`examples/wasm_gallery/`, `tests/wasm_gallery/`, `LICENSE.txt`, WASM/release
+workflows либо точные
 зависимости selector: `tools/ci/checks.py`, `tools/ci/check_contracts.json`,
-`tools/release/start.py` и `tools/release/metadata.py`. Изменения
-только в `tests/` или `tools/package/` его не запускают. Триггера push в `main`
+`tools/release/start.py` и `tools/release/metadata.py`. Специализированные Node
+и Playwright tests в `tests/wasm_gallery/` запускают его; остальные native-тесты
+в `tests/` и изменения только в `tools/package/` — нет. Триггера push в `main`
 нет. PR с точно проверенной подготовкой выпуска пропускает эту WASM-сборку;
 обычные изменения исходников сохраняют её. Выбор путей учитывает весь накопленный
 diff PR, а не только последний коммит: более ранняя правка исходников сохраняет

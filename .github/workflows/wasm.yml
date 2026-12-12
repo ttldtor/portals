@@ -9,6 +9,7 @@ on:
       - 'src/**'
       - 'vendor/**'
       - 'examples/wasm_gallery/**'
+      - 'tests/wasm_gallery/**'
       - 'LICENSE.txt'
       - 'tools/ci/checks.py'
       - 'tools/ci/check_contracts.json'
