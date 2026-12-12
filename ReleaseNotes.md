@@ -5,6 +5,8 @@ planned work is not included. An **Unreleased** heading has no publication date.
 
 ## Unreleased
 
+## v0.8.0 (2026-12-12)
+
 ### Added
 
 - `TextArea` adds finite UTF-8 multiline editing over the existing text history,
