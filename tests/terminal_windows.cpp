@@ -31,6 +31,8 @@ constexpr DWORD SLOW_DRAIN_PAUSE_MS = 3500;
 constexpr auto RESUMED_OUTPUT_TIMEOUT = std::chrono::seconds{10};
 constexpr auto SCREEN_MODE_TIMEOUT = std::chrono::seconds{2};
 constexpr DWORD PRESSURE_BYTES = 1024 * 1024;
+constexpr DWORD HOST_OUTPUT_PIPE_BUFFER_BYTES = 64 * 1024;
+static_assert(HOST_OUTPUT_PIPE_BUFFER_BYTES < PRESSURE_BYTES);
 constexpr DWORD WATCHDOG_EXIT = 75;
 constexpr COORD FRAME_VIEWPORT{240, 160};
 constexpr std::size_t FRAME_OUTPUT_LIMIT = 2 * 1024 * 1024;
@@ -2095,7 +2097,9 @@ void launch(Session &session, const wchar_t *kind) {
   require(CreatePipe(&read, &write, nullptr, 4096), "input pipe");
   session.inputRead.reset(read);
   session.inputWrite.reset(write);
-  require(CreatePipe(&read, &write, nullptr, 4096), "output pipe");
+  // Batch producer bursts across coarse Sleep(1) ticks on older ConPTY hosts.
+  // Paused-host assertions still require PENDING before the reader is enabled.
+  require(CreatePipe(&read, &write, nullptr, HOST_OUTPUT_PIPE_BUFFER_BYTES), "output pipe");
   session.outputRead.reset(read);
   session.outputWrite.reset(write);
 
