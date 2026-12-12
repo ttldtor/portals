@@ -12,8 +12,8 @@ contents, write files, scan recursively, or invoke a shell.
 
 The example mounts two independent chooser layers in one root overlay host. Choose
 **Open file** or **Select folder**; the label displays the selected path. Escape
-cancels the active chooser. F10 exits from the main form; close a chooser first. The owning native path is retained in
-`selected`; use that path for subsequent I/O, handling any opening errors.
+cancels the active chooser. F10 exits from the main form; close a chooser first. The owning native path is
+retained in `selected`; use that path for subsequent I/O, handling any opening errors.
 
 \include guide_file_dialog.cpp
 
@@ -37,32 +37,67 @@ work without invoking the result callback. A selected result owns its native pat
 and is delivered after dismissal. Avoid reopening or mutating the chooser from
 within a cancellation callback without accounting for synchronous completion.
 
-**Path** accepts a native path; Enter navigates or validates it. **Back** (Alt+Left)
-restores recent navigation, page and selection. **Up** (Alt+Up) opens the parent;
-returning from a listed child restores that child on its former page. Home uses
-explicit `homeDirectory`; an empty setting disables it. Enter or double-click on
-a list row enters a directory or opens a file. Tab/Shift+Tab move focus; Escape
-cancels without selecting a path. Page Up/Down move within the current page.
+### Navigate and find
 
-**Find** filters filenames across the entire directory, using Unicode case folding;
-press Enter to apply and **Clear** to remove the query. **First**, **Previous** and
-**Next** change bounded sorted pages; the row count describes the current page,
-not an invented directory total. **Types** switches the optional suffix policy
-independently of the filename query. New directory navigation clears the query.
-The dialog defaults to a maximum 116×36-cell panel and shrinks to the available
-terminal. Explicit `DialogOptions` caps remain authoritative.
+**Path** is the location field. Ctrl+L focuses it; Enter navigates or validates
+its native path. **Back** (Alt+Left) restores recent navigation, page and selection.
+**Up** (Alt+Up) opens the parent; returning from a listed child restores that child
+on its former page. In the list, arrow keys move the highlight, Page Up/Down move
+within the current page, and Enter or double-click enters a directory or opens a
+file. Tab/Shift+Tab move focus; Escape cancels without selecting a path.
 
-In directory mode, **Current folder** selects the displayed directory even when
-a child is highlighted; **Select** selects that child. Both choices revalidate the
-native path on the worker. Optional suffixes are ASCII case-insensitive; explicit
-selection itself is not restricted by that filter.
+**Places** provides **Home** and **Drives** on Windows, or **Home** and **Root** on
+POSIX. Home uses explicit `homeDirectory`; an empty setting disables it. Drives
+opens the virtual list of logical drive letters, and Up at a drive root opens the
+same list. Root offers `/`. Enter/double-click navigates a listed location. Native
+UNC paths can also be entered directly in Path.
 
-**Drives** opens a virtual list of logical drive letters on Windows, so changing
-drives does not require typing a path. Up at a drive root opens the same
-list. On POSIX, **Root** offers the filesystem root `/`. Enter/double-click
-navigates a listed location; in file mode, **Open** also enters it. In directory
-mode, **Select** validates and selects the highlighted root. **Current folder**
-is disabled for the virtual list and while navigation is pending.
+**Find** matches a substring in names across the entire current directory, using
+Unicode case folding for both folders and files. Press Enter to apply the query
+and **Clear** to remove it. **Types**, shown when suffixes are configured, switches
+between supported suffixes and all files independently of the applied name query
+and its unfinished editor draft. New directory navigation clears the query.
+
+**First**, **Previous** and **Next** appear only when paging is needed. A count or
+row range describes the retained page, rather than a directory total; `+` in a
+multi-page position means another page is available.
+
+### Choose an existing path
+
+The editable **Name** field in file mode accepts a filename or path. Relative
+names resolve against the displayed directory. Enter or **Open** submits the
+candidate for worker validation: a regular file selects it, while a directory
+opens that directory. An empty Name uses the highlighted row. Highlighting a file
+supplies its name, but changing the highlight does not replace a newer typed
+draft. Generated names retain their associated original native path; sanitized
+display text is not used to reconstruct that identity.
+
+In directory mode, the field is **Folder** and the primary action is **Select
+folder**. Folder accepts relative or absolute paths in the same way. Enter in
+Folder or Select folder validates and selects the directory candidate.
+Enter/double-click on a list row still navigates into that directory.
+The separate **Current folder** action selects the displayed directory regardless
+of the highlighted child or typed candidate. It is unavailable for the virtual
+location list and while navigation is pending. All selections revalidate the
+required object type on the worker.
+
+**Cancel** and the primary **Open** or **Select folder** action form a group at the
+right of the footer. The optional suffix policy is ASCII case-insensitive;
+explicit selection itself is not restricted by that filter.
+
+### Adapt to the terminal
+
+Wide panels place Places beside a list with **Name** and **Type** columns. Type
+shows `Folder`, a file extension, or `File` when no extension is present. In the
+compact 48-column layout, Places moves into the toolbar with the same destinations
+and Type is hidden to leave room for names. Long displayed names use an ellipsis;
+their native identity remains intact.
+
+The list adapts from one to eighteen rows according to the retained entries and
+available space. A short list does not reserve a tall empty area, and a single-page
+listing hides the page actions while retaining its position and status. The
+panel defaults to a maximum 116×36 cells and shrinks to the available terminal.
+Explicit `DialogOptions` caps remain authoritative.
 
 Drive discovery uses the worker-side
 [GetLogicalDrives](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getlogicaldrives)
@@ -70,7 +105,7 @@ bitmask. It does not query volume names or probe removable/network media before
 the user chooses a drive. A listed drive can be unavailable: ordinary metadata
 validation reports an error and keeps the chooser open. Drive changes after a
 listing are observed on an explicit refresh/navigation; they do not rewrite an
-earlier rendered row's identity. Native UNC paths can still be entered directly.
+earlier rendered row's identity.
 
 For a form field, `ui::pathPicker(initial, options, onSelected)` returns a bundle:
 put `.field` in the form body and `.layer` in the same top-level overlay host.
@@ -83,7 +118,9 @@ Call `FileDialog::checkpoint()` on the UI thread before retiring the scene, then
 call `resume(checkpoint)` on a mounted, closed replacement chooser after layout.
 The owning checkpoint contains values, not widgets or worker handles. It preserves
 the directory, page, native selection, scroll position, applied query, unfinished
-Path/Find text and focused control. The replacement revalidates metadata with a
+Path/Find/Name (or Folder) text and focused control. The generated Name/Folder
+value and its original native path remain paired independently of a newer draft.
+The replacement revalidates metadata with a
 fresh request; an already accepted explicit selection can finish after resuming.
 The mode, suffix policy and resource limits must match. A failed admission leaves
 the checkpoint reusable; check the returned error and whether the dialog opened.

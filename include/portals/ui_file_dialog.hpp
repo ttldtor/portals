@@ -54,8 +54,8 @@ public:
   /** @brief Copy the currently open chooser's context without filesystem I/O or cancelling its accepted request.
    * @return Owning checkpoint, WRONG_THREAD, CLOSED for an unavailable observation, INVALID_ARGUMENT for a mounted
    * closed chooser, NO_MEMORY, or the exact checked editor/state read failure. Refusal leaves the chooser unchanged.
-   * Applied query/native identity and unsubmitted Path/Find drafts are retained independently; displayed text never
-   * replaces its associated original native path. Capture before retiring the scene when preserving a resize.
+   * Applied query/native identity and unsubmitted Path/Find/Name drafts are retained independently; displayed text
+   * never replaces its associated original native path. Capture before retiring the scene when preserving a resize.
    */
   std::expected<FileDialogCheckpoint, TreeError> checkpoint() const;
   /** @brief Restore a checkpoint into a mounted closed chooser after valid host layout, without UI filesystem I/O.
@@ -85,9 +85,12 @@ private:
  * @param onResult Owning UI callback after selection/cancellation and dismissal; teardown never calls it.
  * @param dialogOptions Existing modal geometry; mode must remain MODAL and Escape cancellation is enabled.
  * @return Initially inactive Dialog recipe for overlayHost; mount and hidden views perform no filesystem I/O.
- * Back restores recent navigation; Up/Home/Drives change folders. The filename filter and page controls
- * reach the complete directory with bounded snapshots. Enter/double-click navigates or opens the selected row;
- * Open/Select validates it. Tab/Shift+Tab and Escape use the existing modal focus manager.
+ * Places remain visible beside a wide listing; narrow layouts expose the same destinations in the toolbar.
+ * Back restores recent navigation; Up/Home/Drives change folders. Path (Ctrl+L) navigates, Find filters the complete
+ * folder, and Name/Folder validates an explicit candidate on the worker. Row Enter/double-click navigates or opens;
+ * Open/Select folder uses the candidate without replacing a newer draft when the row selection changes.
+ * One-page listings hide page actions; bounded multi-page listings retain native selection and navigation history.
+ * Tab/Shift+Tab and Escape use the existing modal focus manager.
  * Directory symlinks are followed by metadata checks. There is no recursive scan, file read/write, or shell call.
  * Pages are sorted directories first and rescan metadata on workers; cancellation is cooperative between syscalls.
  * A changing filesystem is not a transactional snapshot across pages. Explicit resource/path failures remain visible.

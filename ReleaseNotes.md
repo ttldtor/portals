@@ -119,6 +119,12 @@ planned work is not included. An **Unreleased** heading has no publication date.
 
 ### Changed
 
+- The common file and directory chooser adds a Places sidebar and Name/Type
+  columns on wide terminals, with the same destinations in a compact toolbar.
+  Editable Name/Folder candidates, Ctrl+L location focus, grouped primary actions,
+  adaptive list height and page actions hidden for single-page lists simplify
+  navigation; checkpoints retain candidate drafts and native path identity.
+
 - SpinBox now uses visible `[ - ]` and `[ + ]` button contours by default. Its
   intrinsic width grows from 10 to 18 cells; `.skin("compact")` retains the former
   one-cell step buttons. The three-child structure, editor focus stop and numeric

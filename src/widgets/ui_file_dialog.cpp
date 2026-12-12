@@ -25,6 +25,29 @@ struct FileDialogAccess {
 };
 
 namespace {
+constexpr int PLACES_COLUMNS = 14;
+constexpr int PLACES_MIN_COLUMNS = 70;
+constexpr int LIST_COLUMNS = 76;
+constexpr int MAX_LIST_ROWS = 18;
+constexpr int TYPE_COLUMNS = 8;
+// Unthemed consumers retain the SDK Modern palette. Installed theme selectors
+// override these local defaults without a chooser-specific application sheet.
+constexpr RgbColor DEFAULT_INK{220, 225, 232};
+constexpr RgbColor DEFAULT_LIST{24, 28, 36};
+constexpr RgbColor DEFAULT_PANEL{45, 75, 110};
+constexpr RgbColor DEFAULT_ACCENT{75, 180, 220};
+constexpr RgbColor DEFAULT_MUTED{125, 130, 140};
+constexpr ControlStyle PANEL_STYLE{.normal = {DEFAULT_INK, DEFAULT_PANEL},
+                                   .focused = {DEFAULT_LIST, DEFAULT_ACCENT, true},
+                                   .disabled = {DEFAULT_MUTED, DEFAULT_PANEL}};
+constexpr ControlStyle LIST_STYLE{.normal = {DEFAULT_INK, DEFAULT_LIST},
+                                  .focused = {DEFAULT_INK, DEFAULT_LIST, true},
+                                  .disabled = {DEFAULT_MUTED, DEFAULT_LIST}};
+constexpr ControlStyle PRIMARY_STYLE{.normal = {DEFAULT_LIST, DEFAULT_ACCENT, true},
+                                     .focused = {DEFAULT_LIST, DEFAULT_ACCENT, true, false, true},
+                                     .disabled = {DEFAULT_MUTED, DEFAULT_PANEL}};
+constexpr ControlStyle HEADER_STYLE{.normal = {DEFAULT_INK, DEFAULT_PANEL, true}};
+
 TreeError treeCause(const ManagedError &error) {
   const auto *cause = std::get_if<TreeError>(&error.cause);
 
@@ -33,6 +56,24 @@ TreeError treeCause(const ManagedError &error) {
 
 std::filesystem::path typedPath(std::string_view text) {
   return std::filesystem::path(std::u8string_view(reinterpret_cast<const char8_t *>(text.data()), text.size()));
+}
+
+/** @brief Resolve a native restore key before applying a bounded row cursor fallback.
+ * @param listing Owning current metadata borrowed only during lookup.
+ * @param fallback Previous cursor for unchanged metadata, or zero for a fresh listing.
+ * @param restored Optional native history/checkpoint key; labels never identify rows.
+ * @return Matching entry index, bounded fallback, or zero for an empty listing.
+ */
+std::size_t selectionIndex(const FileDialogListing &listing, std::size_t fallback,
+                           const std::filesystem::path *restored = nullptr) {
+  if (restored && !restored->empty()) {
+    const auto found = std::ranges::find(listing.entries, *restored, &FileDialogEntry::path);
+
+    if (found != listing.entries.end())
+      return static_cast<std::size_t>(found - listing.entries.begin());
+  }
+
+  return std::min(fallback, listing.entries.empty() ? 0 : listing.entries.size() - 1);
 }
 
 const char *statusText(FileDialogStatus status) {
@@ -65,6 +106,7 @@ class FileDialogRows;
 enum class FileDialogFocusRole {
   PATH,      ///< Native path editor.
   FILTER,    ///< Current-folder filename editor.
+  NAME,      ///< Explicit file/folder candidate editor.
   ROWS,      ///< Selected native listing row.
   BACK,      ///< Previous visited location.
   UP,        ///< Native parent location.
@@ -86,6 +128,24 @@ struct FileDialogState : std::enable_shared_from_this<FileDialogState> {
   Ref<Dialog> dialog;
   Ref<LineEdit> pathbar;
   Ref<LineEdit> filterbar; ///< Observes the explicitly submitted current-folder filter.
+  /// Explicit candidate, separate from the current location and filename filter.
+  Ref<LineEdit> namebar;
+  /// Arranged dialog content used for adaptive Places geometry.
+  Node<Column> body;
+  /// Wide painted Places panel; the hidden panel owns no filesystem state.
+  Ref<Overlay> places;
+  /// Narrow Places equivalents and conditional pagination row.
+  Ref<Row> compactPlaces, pager;
+  /// Narrow equivalents of the owning scene's Places buttons.
+  Ref<Button> compactHomeButton, compactLocationsButton;
+  /// Optional wide type column; hidden beside the collapsed Places panel.
+  Ref<Label> typeHeading;
+  /// Last arranged Places presentation; semantic focus maps to its visible control.
+  bool widePlaces{};
+  /// Avoid repeated layout invalidation when the current query has a single page.
+  bool pagerVisible{};
+  /// Last published bounded list basis; one retained entry requests one row.
+  int listHeight{1};
   Ref<Label> status;
   Node<Label> positionLabel; ///< Single-line position updated after the rows borrow in layout preparation.
   Ref<Button> currentFolder;
@@ -131,6 +191,10 @@ struct FileDialogState : std::enable_shared_from_this<FileDialogState> {
   std::string displayedPath;
   std::string listingPathbarText;
   std::string listingFilterbarText; ///< Filter draft at admission; newer typing retains its editor focus.
+  /// Authority paired with the last published candidate caption.
+  std::filesystem::path displayedNameNative;
+  /// Candidate presentation, never parsed when its native sidecar is current.
+  std::string displayedName;
   bool active{};
   bool allFiles{};
   bool completing{};
@@ -144,6 +208,9 @@ struct FileDialogState : std::enable_shared_from_this<FileDialogState> {
   std::optional<FileDialogFocusRole> restoredFocus; ///< Pending semantic focus, including before first completion.
   Node<Widget> restoredFocusOrigin;                 ///< New-scene observer only; never retained in a checkpoint.
   std::string restoredPathBaseline, restoredFilterBaseline; ///< Newer typing cancels pending focus restoration.
+  std::string restoredNameBaseline; ///< Name draft retained independently through a pending checkpoint restore.
+  /// Draft comparison staged outside managed preparation; consumed only after adaptive layout stabilizes.
+  bool restoredFocusReady{};
 
   /** @brief Copy value-only continuation state from an open chooser.
    * @return Immutable independent values or the exact checked read/allocation refusal.
@@ -165,6 +232,8 @@ struct FileDialogState : std::enable_shared_from_this<FileDialogState> {
       return pathbar.node();
     case FileDialogFocusRole::FILTER:
       return filterbar.node();
+    case FileDialogFocusRole::NAME:
+      return namebar.node();
     case FileDialogFocusRole::ROWS:
       return rows;
     case FileDialogFocusRole::BACK:
@@ -172,9 +241,9 @@ struct FileDialogState : std::enable_shared_from_this<FileDialogState> {
     case FileDialogFocusRole::UP:
       return upButton.node();
     case FileDialogFocusRole::LOCATIONS:
-      return locationsButton.node();
+      return widePlaces ? locationsButton.node() : compactLocationsButton.node();
     case FileDialogFocusRole::HOME:
-      return homeButton.node();
+      return widePlaces ? homeButton.node() : compactHomeButton.node();
     case FileDialogFocusRole::FIRST:
       return firstButton.node();
     case FileDialogFocusRole::PREVIOUS:
@@ -201,11 +270,18 @@ struct FileDialogState : std::enable_shared_from_this<FileDialogState> {
    * @return Matching role; unknown temporary focus falls back to Path.
    */
   FileDialogFocusRole focusRole(Node<Widget> focused) const {
-    for (const auto role : {FileDialogFocusRole::PATH, FileDialogFocusRole::FILTER, FileDialogFocusRole::ROWS,
-                            FileDialogFocusRole::BACK, FileDialogFocusRole::UP, FileDialogFocusRole::LOCATIONS,
-                            FileDialogFocusRole::HOME, FileDialogFocusRole::FIRST, FileDialogFocusRole::PREVIOUS,
-                            FileDialogFocusRole::NEXT, FileDialogFocusRole::TYPES, FileDialogFocusRole::ACCEPT,
-                            FileDialogFocusRole::CURRENT, FileDialogFocusRole::CANCEL, FileDialogFocusRole::CLEAR}) {
+    if (focused == homeButton.node() || focused == compactHomeButton.node())
+      return FileDialogFocusRole::HOME;
+
+    if (focused == locationsButton.node() || focused == compactLocationsButton.node())
+      return FileDialogFocusRole::LOCATIONS;
+
+    for (const auto role :
+         {FileDialogFocusRole::PATH, FileDialogFocusRole::FILTER, FileDialogFocusRole::ROWS, FileDialogFocusRole::NAME,
+          FileDialogFocusRole::BACK, FileDialogFocusRole::UP, FileDialogFocusRole::LOCATIONS, FileDialogFocusRole::HOME,
+          FileDialogFocusRole::FIRST, FileDialogFocusRole::PREVIOUS, FileDialogFocusRole::NEXT,
+          FileDialogFocusRole::TYPES, FileDialogFocusRole::ACCEPT, FileDialogFocusRole::CURRENT,
+          FileDialogFocusRole::CANCEL, FileDialogFocusRole::CLEAR}) {
       if (focused == focusNode(role)) {
         return role;
       }
@@ -218,6 +294,106 @@ struct FileDialogState : std::enable_shared_from_this<FileDialogState> {
     return app && !lifetime.expired();
   }
 
+  /** @brief Whether the current query needs explicit page navigation.
+   * @return True for a continuation or a page reached through an earlier cursor.
+   */
+  bool multiplePages() const {
+    return snapshot && snapshot->paged && (snapshot->hasMore || location->query.after || location->pageNumber > 1);
+  }
+
+  /** @brief Stage an explicit candidate using its native sidecar or a current-folder-relative spelling.
+   * @param submitted Exact Enter receipt, or absent to inspect the idle Name editor.
+   * @return Checked editor/admission failure; filesystem validation remains on the worker.
+   */
+  std::expected<void, TreeError> acceptName(std::optional<std::string_view> submitted = std::nullopt) try {
+    if (busy)
+      return {};
+
+    std::string owned;
+
+    if (!submitted) {
+      auto text = namebar.text().get();
+
+      if (!text)
+        return std::unexpected(treeCause(text.error()));
+
+      owned.swap(*text);
+      submitted = owned;
+    }
+
+    if (submitted->empty())
+      return acceptSelection();
+
+    auto candidate = *submitted == displayedName ? displayedNameNative : typedPath(*submitted);
+
+    if (candidate.is_relative()) {
+      if (directory.empty()) {
+        message("Choose a location or enter an absolute name");
+
+        return {};
+      }
+
+      candidate = directory / candidate;
+    }
+
+    return request(candidate, options.mode == FileDialogMode::SELECT_DIRECTORY);
+  } catch (const std::bad_alloc &) {
+
+    return std::unexpected(TreeError::NO_MEMORY);
+  } catch (const std::filesystem::filesystem_error &) {
+    message(statusText(FileDialogStatus::INVALID_PATH));
+
+    return {};
+  }
+
+  /** @brief Publish the selected native candidate without replacing a newer editor draft.
+   * @param entry Current retained selection; absent clears an untouched candidate after navigation.
+   * @return Exact checked caption/allocation failure, leaving the previous native mapping intact.
+   */
+  std::expected<void, TreeError> publishName(const FileDialogEntry *entry) try {
+    const auto current = namebar.text().get();
+
+    if (!current)
+      return std::unexpected(treeCause(current.error()));
+
+    if (*current != displayedName)
+      return {};
+
+    const bool candidate = entry && (!entry->directory || options.mode == FileDialogMode::SELECT_DIRECTORY);
+    auto native = candidate ? entry->path
+                  : !entry && options.mode == FileDialogMode::SELECT_DIRECTORY && snapshot && !snapshot->locations
+                    ? snapshot->directory
+                    : std::filesystem::path{};
+    auto display =
+      native.empty() ? std::string{} : fileDialogDisplayPath(native.filename().empty() ? native : native.filename());
+
+    if (display == displayedName && native == displayedNameNative)
+      return {};
+
+    // Stage the checkpoint baseline before publication. Our generated caption
+    // must not look like a newer user draft if another resize interrupts restore.
+    std::optional<std::string> restoredBaseline;
+
+    if (restoredFocus && restoredFocusReady)
+      restoredBaseline.emplace(display);
+
+    const auto changed = namebar.text(ProgrammaticChange::RESET_BASELINE).set(display).result();
+
+    if (!changed)
+      return std::unexpected(treeCause(changed.error()));
+
+    displayedNameNative.swap(native);
+    displayedName.swap(display);
+
+    if (restoredBaseline)
+      restoredNameBaseline.swap(*restoredBaseline);
+
+    return {};
+  } catch (const std::bad_alloc &) {
+
+    return std::unexpected(TreeError::NO_MEMORY);
+  }
+
   void message(const char *text) {
     // Status failures must not convert a recoverable filesystem error into a selected result.
     try {
@@ -228,10 +404,9 @@ struct FileDialogState : std::enable_shared_from_this<FileDialogState> {
 
   void dirty() {
     if (live()) {
-      const bool currentDirectoryAvailable = active && !busy && snapshot && !snapshot->locations &&
-                                             !snapshot->directory.empty() &&
-                                             (snapshot->status == FileDialogStatus::READY ||
-                                              snapshot->status == FileDialogStatus::TRUNCATED);
+      const bool currentDirectoryAvailable =
+        active && !busy && snapshot && !snapshot->locations && !snapshot->directory.empty() &&
+        (snapshot->status == FileDialogStatus::READY || snapshot->status == FileDialogStatus::TRUNCATED);
 
       (void)app->tree().setEnabled(currentFolder.node(), currentDirectoryAvailable);
       const auto navigationEnabled = [&](Node<Widget> node, bool available) {
@@ -397,6 +572,7 @@ struct FileDialogState : std::enable_shared_from_this<FileDialogState> {
 
       pendingSelection.swap(nextPendingSelection);
       restoredFocus.reset();
+      restoredFocusReady = false;
       keepRestoredPathDraft = false;
       listingPathbarText.swap(expectedText);
       listingFilterbarText.swap(expectedFilterText);
@@ -675,9 +851,10 @@ struct FileDialogState : std::enable_shared_from_this<FileDialogState> {
     const auto ready = options.suffixes.empty() || allFiles ? "All files | Enter opens | Esc cancel"
                                                             : "Supported | Enter opens | Esc cancel";
 
-    message(snapshot->status == FileDialogStatus::READY
-              ? (snapshot->locations ? "Enter opens location | Esc cancel" : ready)
-              : statusText(snapshot->status));
+    message(snapshot->status == FileDialogStatus::READY ? (snapshot->entries.empty() ? "No matching items | Esc cancel"
+                                                           : snapshot->locations ? "Enter opens location | Esc cancel"
+                                                                                 : ready)
+                                                        : statusText(snapshot->status));
     if (focusRowsAfterRequest && untouchedDraft &&
         (snapshot->status == FileDialogStatus::READY || snapshot->status == FileDialogStatus::TRUNCATED) &&
         app->router().focused().value_or(Node<Widget>{}) == navigationFocus) {
@@ -692,18 +869,8 @@ struct FileDialogState : std::enable_shared_from_this<FileDialogState> {
     keepRestoredPathDraft = false;
     dirty();
 
-    if (restoredFocus && app->router().focused().value_or(Node<Widget>{}) == restoredFocusOrigin) {
-      const auto pathDraft = pathbar.text().get();
-      const auto filterDraft = filterbar.text().get();
-
-      if (pathDraft && filterDraft && *pathDraft == restoredPathBaseline && *filterDraft == restoredFilterBaseline) {
-        if (auto focused = app->router().setFocus(focusNode(*restoredFocus)); !focused) {
-          (void)app->router().setFocus(cancelButton.node());
-        }
-      }
-    }
-
-    restoredFocus.reset();
+    // Adaptive controls may still be hidden until the next arranged frame.
+    // The layout preparation adapter consumes the saved semantic focus there.
   }
 
   void dismissed() {
@@ -713,6 +880,7 @@ struct FileDialogState : std::enable_shared_from_this<FileDialogState> {
     busy = false;
     focusRowsAfterRequest = false;
     restoredFocus.reset();
+    restoredFocusReady = false;
     keepRestoredPathDraft = false;
     pendingSelection.reset();
     snapshot.reset();
@@ -750,13 +918,26 @@ struct FileDialogState : std::enable_shared_from_this<FileDialogState> {
     selectedSnapshot.reset();
     selectedToken = 0;
 
+    auto clearedName = namebar.text(ProgrammaticChange::RESET_BASELINE).set("").result();
+
+    if (!clearedName)
+      return std::unexpected(treeCause(clearedName.error()));
+
+    displayedName.clear();
+    displayedNameNative.clear();
+
     if (browser) {
       (void)browser->cancel();
     }
 
     const auto &candidate = start.empty() ? (directory.empty() ? options.initialDirectory : directory) : start;
 
-    return request(candidate);
+    auto accepted = request(candidate);
+
+    if (accepted && live() && active)
+      (void)app->router().setFocus(rows);
+
+    return accepted;
   }
 
   std::expected<void, TreeError> cancel() {
@@ -833,7 +1014,31 @@ struct FileDialogState : std::enable_shared_from_this<FileDialogState> {
     return request(snapshot->directory, true);
   }
 
+  /** @brief Validate the explicit Name candidate or activate the retained row.
+   * @return Checked editor/admission failure; filesystem type validation remains on the worker.
+   */
   std::expected<void, TreeError> accept() {
+    if (busy)
+      return {};
+
+    auto name = namebar.text().get();
+
+    if (!name)
+      return std::unexpected(treeCause(name.error()));
+
+    // Several inputs may share one scheduler dispatch before service/prepared.
+    // An untouched generated Name follows the current row, not its older caption.
+    const bool currentRow =
+      snapshot && selectedSnapshot == snapshot && browser && browser->listing() == snapshot &&
+      std::ranges::find(snapshot->entries, selectedToken, &FileDialogEntry::token) != snapshot->entries.end();
+
+    return name->empty() || (*name == displayedName && currentRow) ? acceptSelection() : acceptName(*name);
+  }
+
+  /** @brief Activate the retained row when no explicit Name candidate is present.
+   * @return Checked native selection/navigation admission, without label-derived identity.
+   */
+  std::expected<void, TreeError> acceptSelection() {
     if (busy) {
       return {};
     }
@@ -850,7 +1055,12 @@ struct FileDialogState : std::enable_shared_from_this<FileDialogState> {
       }
     }
 
-    return typed(options.mode == FileDialogMode::SELECT_DIRECTORY);
+    if (options.mode == FileDialogMode::SELECT_DIRECTORY) {
+      message("Choose a folder or use Current folder");
+      return {};
+    }
+
+    return typed();
   }
 };
 
@@ -863,6 +1073,10 @@ struct FileDialogCheckpointData {
   std::filesystem::path displayedNative; ///< Authority paired with the last programmatically displayed Path text.
   std::string displayedPath; ///< Presentation paired with displayedNative, never parsed as filesystem authority.
   std::string pathDraft, filterDraft; ///< Exact editor drafts, independent of the applied query.
+  /// Authority paired with the last programmatically published Name.
+  std::filesystem::path displayedNameNative;
+  /// Independent candidate mapping and latest unsubmitted text.
+  std::string displayedName, nameDraft;
   std::optional<std::filesystem::path>
     pendingSelection;                                   ///< Accepted existing-object check to replay on a fresh worker.
   FileDialogFocusRole focus{FileDialogFocusRole::PATH}; ///< Semantic focus, including pending navigation intent.
@@ -881,11 +1095,13 @@ std::expected<std::shared_ptr<const FileDialogCheckpointData>, TreeError> FileDi
 
   auto pathDraft = pathbar.text().get();
   auto filterDraft = filterbar.text().get();
+  auto nameDraft = namebar.text().get();
   const auto focused = app->router().focused();
 
-  if (!pathDraft || !filterDraft || !focused) {
+  if (!pathDraft || !filterDraft || !nameDraft || !focused) {
     return std::unexpected(!pathDraft     ? treeCause(pathDraft.error())
                            : !filterDraft ? treeCause(filterDraft.error())
+                           : !nameDraft   ? treeCause(nameDraft.error())
                                           : focused.error());
   }
 
@@ -912,6 +1128,9 @@ std::expected<std::shared_ptr<const FileDialogCheckpointData>, TreeError> FileDi
   data->displayedPath = displayedPath;
   data->pathDraft.swap(*pathDraft);
   data->filterDraft.swap(*filterDraft);
+  data->nameDraft.swap(*nameDraft);
+  data->displayedNameNative = displayedNameNative;
+  data->displayedName = displayedName;
   data->focus = focusRole(*focused);
 
   if (!busy && snapshot && selectedSnapshot == snapshot && selectedToken) {
@@ -927,7 +1146,7 @@ std::expected<std::shared_ptr<const FileDialogCheckpointData>, TreeError> FileDi
   }
 
   if (restoredFocus && *focused == restoredFocusOrigin && data->pathDraft == restoredPathBaseline &&
-      data->filterDraft == restoredFilterBaseline) {
+      data->filterDraft == restoredFilterBaseline && data->nameDraft == restoredNameBaseline) {
     data->focus = *restoredFocus;
   } else if (busy && focusRowsAfterRequest && *focused == navigationFocus && data->pathDraft == listingPathbarText &&
              data->filterDraft == listingFilterbarText) {
@@ -962,6 +1181,7 @@ std::expected<void, TreeError> FileDialogState::resume(const FileDialogCheckpoin
   auto restoredLocation = std::make_unique<NavigationPoint>(staged->location);
   auto pathBaseline = staged->pathDraft;
   auto filterBaseline = staged->filterDraft;
+  auto nameBaseline = staged->nameDraft;
   const auto target = staged->pendingSelection ? *staged->pendingSelection : staged->location.directory;
   const bool select = staged->pendingSelection.has_value();
   const bool locations = !select && staged->location.locations;
@@ -979,12 +1199,19 @@ std::expected<void, TreeError> FileDialogState::resume(const FileDialogCheckpoin
     return std::unexpected(treeCause(restoredFilter.error()));
   }
 
+  auto restoredName = namebar.text(ProgrammaticChange::RESET_BASELINE).set(staged->nameDraft).result();
+
+  if (!restoredName)
+    return std::unexpected(treeCause(restoredName.error()));
+
   // The target chooser is closed. Hidden owned values may be replaced, but no
   // modal, callback or visible selection is published on admission refusal.
   history.swap(restoredHistory);
   directory.swap(staged->directory);
   displayedNative.swap(staged->displayedNative);
   displayedPath.swap(staged->displayedPath);
+  displayedNameNative.swap(staged->displayedNameNative);
+  displayedName.swap(staged->displayedName);
   snapshot.reset();
   selectedSnapshot.reset();
   selectedToken = 0;
@@ -1005,8 +1232,10 @@ std::expected<void, TreeError> FileDialogState::resume(const FileDialogCheckpoin
 
   keepRestoredPathDraft = preserveDraft;
   restoredFocus = role;
+  restoredFocusReady = false;
   restoredPathBaseline.swap(pathBaseline);
   restoredFilterBaseline.swap(filterBaseline);
+  restoredNameBaseline.swap(nameBaseline);
   active = true;
   auto shown = dialog.open().result();
 
@@ -1017,6 +1246,7 @@ std::expected<void, TreeError> FileDialogState::resume(const FileDialogCheckpoin
       active = false;
       busy = false;
       restoredFocus.reset();
+      restoredFocusReady = false;
       if (browser) {
         (void)browser->cancel();
       }
@@ -1057,8 +1287,8 @@ std::expected<void, TreeError> FileDialogState::resume(const FileDialogCheckpoin
 class FileDialogRows final : public SizedWidget {
 public:
   FileDialogRows(std::shared_ptr<FileDialogState> state, WidthPolicy policy)
-      : SizedWidget({.width = {.minimum = 1, .preferred = 100, .mode = SizeMode::FLEX},
-                     .height = {.minimum = 1, .preferred = 20, .mode = SizeMode::FLEX}}),
+      : SizedWidget({.width = {.minimum = 1, .preferred = LIST_COLUMNS, .mode = SizeMode::FLEX},
+                     .height = {.minimum = 1, .preferred = 1, .maximum = MAX_LIST_ROWS}}),
         state_(std::move(state)), policy_(policy) {
   }
 
@@ -1072,7 +1302,11 @@ public:
   }
 
   std::expected<CellSize, TreeError> measure(CellSize available) override {
-    return CellSize{std::max(1, std::min(100, available.width)), std::max(1, std::min(20, available.height))};
+    const auto count = state_->snapshot ? state_->snapshot->entries.size() : 0;
+    const auto height = static_cast<int>(std::min<std::size_t>(MAX_LIST_ROWS, std::max<std::size_t>(1, count)));
+
+    return CellSize{std::max(1, std::min(LIST_COLUMNS, available.width)),
+                    std::max(1, std::min(height, available.height))};
   }
 
   std::expected<void, TreeError> arrange(CellRect local) override {
@@ -1091,16 +1325,10 @@ public:
       const auto candidate = state_->snapshot;
       const bool changed = prepared_ != candidate;
       const auto count = candidate ? candidate->entries.size() : 0;
-      auto cursor = changed ? 0 : std::min(cursor_, count ? count - 1 : 0);
+      auto cursor = candidate
+                      ? selectionIndex(*candidate, changed ? 0 : cursor_, changed ? &state_->restoreSelection : nullptr)
+                      : 0;
       auto first = changed ? state_->location->firstVisible : first_;
-
-      if (changed && candidate && !state_->restoreSelection.empty()) {
-        const auto restored = std::ranges::find(candidate->entries, state_->restoreSelection, &FileDialogEntry::path);
-
-        if (restored != candidate->entries.end()) {
-          cursor = static_cast<std::size_t>(restored - candidate->entries.begin());
-        }
-      }
       const auto height = static_cast<std::size_t>(std::max(1, viewport.height));
 
       if (cursor < first) {
@@ -1117,7 +1345,7 @@ public:
 
       for (std::size_t index = first; index < count && rows.size() < height; ++index) {
         const auto &entry = candidate->entries[index];
-        auto caption = GraphemeText::from((entry.directory ? "dir  " : "     ") + entry.label, policy_);
+        auto caption = GraphemeText::from((entry.directory ? "+ " : "  ") + entry.label, policy_);
 
         if (!caption) {
           caption = GraphemeText::from("[name exceeds display limits]", policy_);
@@ -1128,8 +1356,9 @@ public:
         }
 
         const auto width = std::max(0, viewport.width);
+        const auto nameWidth = std::max(0, width - (state_->widePlaces ? TYPE_COLUMNS + 1 : 0));
 
-        if (caption->measure() > width) {
+        if (caption->measure() > nameWidth) {
           auto ellipsis = GraphemeText::from("…", policy_);
 
           if (!ellipsis || ellipsis->measure() != 1) {
@@ -1140,10 +1369,10 @@ public:
             return std::unexpected(TreeError::INVALID_ARGUMENT);
           }
 
-          const auto prefix = caption->clipPrefix(std::max(0, width - ellipsis->measure()));
+          const auto prefix = caption->clipPrefix(std::max(0, nameWidth - ellipsis->measure()));
           std::string clipped(caption->bytes().substr(0, prefix.byte_end));
 
-          if (width >= ellipsis->measure()) {
+          if (nameWidth >= ellipsis->measure()) {
             clipped.append(ellipsis->bytes());
           }
 
@@ -1152,6 +1381,27 @@ public:
           if (!caption) {
             return std::unexpected(TreeError::INVALID_ARGUMENT);
           }
+        }
+
+        if (state_->widePlaces) {
+          auto type = entry.directory ? std::string("Folder") : fileDialogDisplayPath(entry.path.extension());
+
+          if (type.empty())
+            type = "File";
+
+          const auto kind = GraphemeText::from(type, policy_);
+
+          if (!kind)
+            return std::unexpected(TreeError::INVALID_ARGUMENT);
+
+          std::string text(caption->bytes());
+
+          text.append(static_cast<std::size_t>(std::max(0, nameWidth - caption->measure()) + 1), ' ');
+          text.append(kind->bytes().substr(0, kind->clipPrefix(TYPE_COLUMNS).byte_end));
+          caption = GraphemeText::from(text, policy_);
+
+          if (!caption)
+            return std::unexpected(TreeError::INVALID_ARGUMENT);
         }
 
         rows.push_back({entry.token, index, *caption});
@@ -1172,8 +1422,11 @@ public:
       }
 
       auto position =
-        std::format("Rows {}-{} of {} | Page {}{}", count ? first_ + 1 : 0, std::min(first_ + height, count), count,
-                    state_->location->pageNumber, candidate && candidate->hasMore ? " | more" : "");
+        state_->multiplePages()
+          ? std::format("Page {} | {}-{} / {}{}", state_->location->pageNumber, count ? first_ + 1 : 0,
+                        std::min(first_ + height, count), count, candidate && candidate->hasMore ? "+" : "")
+        : count <= height ? std::format("{} item{}", count, count == 1 ? "" : "s")
+                          : std::format("Rows {}-{} of {}", first_ + 1, std::min(first_ + height, count), count);
 
       if (!state_->busy) {
         state_->location->firstVisible = first_;
@@ -1195,14 +1448,20 @@ public:
   ComputedStyle styleDefaults() const override {
     ComputedStyle result;
 
-    result.selected = {.foreground = RgbColor{0, 0, 0}, .background = RgbColor{192, 216, 240}, .bold = true};
+    result.normal = LIST_STYLE.normal;
+    result.focused = LIST_STYLE.focused;
+    result.selected = PRIMARY_STYLE.normal;
+
     return result;
   }
 
   std::expected<void, TreeError> paint(PaintContext &context) override {
     const auto computed = computedStyle();
     const auto normal = computed ? computed->normal : CellStyle{};
-    const auto selected = computed ? computed->selected : CellStyle{.bold = true, .underline = true};
+    auto selected = computed ? computed->selected : CellStyle{.bold = true, .underline = true};
+
+    selected.underline = selected.underline || focused_;
+
     const std::array<RenderCommand, 1> fill{FillCommand{bounds_, bounds_, normal}};
     auto result = context.submit(fill);
 
@@ -1212,7 +1471,7 @@ public:
 
     for (std::size_t row = 0; row < visible_.size(); ++row) {
       const auto &entry = visible_[row];
-      const auto style = entry.index == cursor_ && focused_ ? selected : normal;
+      const auto style = entry.index == cursor_ ? selected : normal;
       const auto rowBounds = CellRect::from({0, static_cast<std::int32_t>(row)}, {bounds_.size().width, 1});
 
       if (!rowBounds) {
@@ -1380,6 +1639,12 @@ public:
   }
 
   void service() noexcept override {
+    prepareOwnedPresentation();
+  }
+
+  /** @brief Synchronize owning editor values before layout preparation enters its guarded phase. */
+  void prepared() noexcept override {
+    prepareOwnedPresentation();
   }
 
   void cancel() noexcept override {
@@ -1398,6 +1663,95 @@ public:
     }
 
     try {
+      const auto body = layout.geometry(state->body);
+
+      if (!body) {
+        fail(*state, body.error());
+        return;
+      }
+
+      const bool wide = body->geometry.surface.size().width >= PLACES_MIN_COLUMNS;
+      const auto count = state->snapshot ? state->snapshot->entries.size() : 0;
+      const auto height = static_cast<int>(std::min<std::size_t>(MAX_LIST_ROWS, std::max<std::size_t>(1, count)));
+      const bool paging = state->multiplePages();
+      bool changed{};
+
+      if (wide != state->widePlaces) {
+        const auto focused = app_->router().focused().value_or(Node<Widget>{});
+        const auto role = state->focusRole(focused);
+        const bool placeFocus = focused == state->homeButton.node() || focused == state->compactHomeButton.node() ||
+                                focused == state->locationsButton.node() ||
+                                focused == state->compactLocationsButton.node();
+        auto shown = app_->tree().setVisible(state->places.node(), wide);
+        auto compact = app_->tree().setVisible(state->compactPlaces.node(), !wide);
+        auto type = app_->tree().setVisible(state->typeHeading.node(), wide);
+
+        if (!shown || !compact || !type) {
+          fail(*state, !shown ? shown.error() : !compact ? compact.error() : type.error());
+          return;
+        }
+
+        state->widePlaces = wide;
+
+        if (placeFocus) {
+          const bool pendingOrigin = state->restoredFocus && focused == state->restoredFocusOrigin;
+
+          (void)app_->router().setFocus(state->focusNode(role));
+
+          if (state->live() && state->active && pendingOrigin)
+            state->restoredFocusOrigin = app_->router().focused().value_or(Node<Widget>{});
+        }
+
+        if (!state->live() || !state->active)
+          return;
+
+        changed = true;
+      }
+
+      if (height != state->listHeight) {
+        auto sized = setSizePolicy(app_->tree(), rows_,
+                                   {.width = {.minimum = 1, .preferred = LIST_COLUMNS, .mode = SizeMode::FLEX},
+                                    .height = {.minimum = 1, .preferred = height, .maximum = MAX_LIST_ROWS}});
+
+        if (!sized) {
+          fail(*state, sized.error());
+          return;
+        }
+
+        state->listHeight = height;
+        changed = true;
+      }
+
+      if (paging != state->pagerVisible) {
+        const auto focused = app_->router().focused().value_or(Node<Widget>{});
+        const bool pagerFocus = app_->tree().contains(state->pager.node(), focused).value_or(false);
+        auto shown = app_->tree().setVisible(state->pager.node(), paging);
+
+        if (!shown) {
+          fail(*state, shown.error());
+          return;
+        }
+
+        state->pagerVisible = paging;
+
+        if (!paging && pagerFocus) {
+          const bool pendingOrigin = state->restoredFocus && focused == state->restoredFocusOrigin;
+
+          (void)app_->router().setFocus(rows_);
+
+          if (state->live() && state->active && pendingOrigin)
+            state->restoredFocusOrigin = app_->router().focused().value_or(Node<Widget>{});
+        }
+
+        if (!state->live() || !state->active)
+          return;
+
+        changed = true;
+      }
+
+      if (changed || !state->live() || !state->active)
+        return;
+
       const auto viewport = layout.viewport(rows_);
 
       if (!viewport) {
@@ -1409,6 +1763,29 @@ public:
       // scroll position until the opening layout offers actual row cells.
       if (viewport->width <= 0 || viewport->height <= 0) {
         return;
+      }
+
+      if (!state->busy && state->snapshot && state->restoredFocus &&
+          (state->snapshot->status == FileDialogStatus::READY ||
+           state->snapshot->status == FileDialogStatus::TRUNCATED)) {
+        const auto role = *state->restoredFocus;
+        const bool ready = state->restoredFocusReady;
+
+        state->restoredFocus.reset();
+        state->restoredFocusReady = false;
+
+        if (ready && app_->router().focused().value_or(Node<Widget>{}) == state->restoredFocusOrigin) {
+          const auto restored = app_->router().setFocus(state->focusNode(role));
+
+          if (!state->live() || !state->active)
+            return;
+
+          if (!restored)
+            (void)app_->router().setFocus(state->cancelButton.node());
+        }
+
+        if (!state->live() || !state->active)
+          return;
       }
 
       const auto focused = app_->router().focused();
@@ -1454,6 +1831,71 @@ public:
   }
 
 private:
+  void prepareOwnedPresentation() noexcept {
+    const auto state = state_.lock();
+
+    if (!active() || !state || !state->live() || !state->active || state->busy || !state->browser)
+      return;
+
+    // Both service and prepared run outside ManagedScene's preparation guard.
+    // Pin the exact current worker generation before borrowing any entry path.
+    const auto snapshot = state->snapshot;
+
+    if (!snapshot || snapshot != state->browser->listing() ||
+        (snapshot->status != FileDialogStatus::READY && snapshot->status != FileDialogStatus::TRUNCATED))
+      return;
+
+    try {
+      if (state->restoredFocus) {
+        const auto path = state->pathbar.text().get();
+        const auto filter = state->filterbar.text().get();
+        const auto name = state->namebar.text().get();
+        const auto focused = app_->router().focused();
+
+        if (!state->live() || !state->active)
+          return;
+
+        if (!path || !filter || !name || !focused) {
+          state->restoredFocusReady = false;
+          fail(*state, !path     ? treeCause(path.error())
+                       : !filter ? treeCause(filter.error())
+                       : !name   ? treeCause(name.error())
+                                 : focused.error());
+
+          return;
+        }
+
+        state->restoredFocusReady = *path == state->restoredPathBaseline && *filter == state->restoredFilterBaseline &&
+                                    *name == state->restoredNameBaseline && *focused == state->restoredFocusOrigin;
+      }
+
+      if (!state->live() || !state->active || state->busy || state->snapshot != snapshot ||
+          state->browser->listing() != snapshot)
+        return;
+
+      std::size_t fallback{};
+
+      if (state->selectedSnapshot == snapshot) {
+        const auto selected = std::ranges::find(snapshot->entries, state->selectedToken, &FileDialogEntry::token);
+
+        if (selected != snapshot->entries.end())
+          fallback = static_cast<std::size_t>(selected - snapshot->entries.begin());
+      }
+
+      const auto cursor =
+        selectionIndex(*snapshot, fallback, state->selectedSnapshot == snapshot ? nullptr : &state->restoreSelection);
+      const auto selected = snapshot->entries.empty() ? nullptr : &snapshot->entries[cursor];
+      const auto named = state->publishName(selected);
+
+      if (!named)
+        fail(*state, named.error());
+    } catch (const std::bad_alloc &) {
+      fail(*state, TreeError::NO_MEMORY);
+    } catch (...) {
+      fail(*state, TreeError::CALLBACK_FAILED);
+    }
+  }
+
   void fail(FileDialogState &state, TreeError error) noexcept {
     if (!state.live()) {
       return;
@@ -1579,6 +2021,8 @@ Description<Dialog> fileDialog(FileDialog reference, FileDialogOptions options,
   const auto weak = std::weak_ptr(state);
   LineEditConfig editor;
 
+  editor.options.style = detail::LIST_STYLE;
+  editor.options.cursor = detail::PRIMARY_STYLE.normal;
   editor.options.editMode = EditMode::EXPLICIT;
   editor.options.limits.max_input_bytes = state->options.maxPathUnits * 4;
   editor.options.limits.max_graphemes = state->options.maxPathUnits;
@@ -1627,7 +2071,10 @@ Description<Dialog> fileDialog(FileDialog reference, FileDialogOptions options,
                   return view.event(event);
                 });
   const auto control = [](auto description) {
-    return std::move(description).style({.type = "Button", .classes = {"file-dialog-control"}}).fitWidth();
+    return std::move(description)
+      .style({.type = "Button", .classes = {"file-dialog-control"}})
+      .chrome(ButtonChrome::NONE)
+      .fitWidth();
   };
   // Reserve single-line chrome before the flexible list yields space. Otherwise
   // the linear layout shrinks the trailing pager and actions to zero first.
@@ -1637,15 +2084,27 @@ Description<Dialog> fileDialog(FileDialog reference, FileDialogOptions options,
       .height(1);
   };
   const auto caption = [](auto description) {
-    return std::move(description).style({.type = "Label", .classes = {"file-dialog-control"}}).height(1);
+    return std::move(description).style({.type = "Label", .classes = {"file-dialog-footer"}}).height(1);
+  };
+  const auto styledButton = [](Ref<Button> reference, std::string_view text, auto callback,
+                               ControlStyle style = detail::PANEL_STYLE) {
+    return button(reference, text, std::move(callback), style);
   };
   LineEditConfig filterEditor;
 
+  filterEditor.options.style = detail::LIST_STYLE;
+  filterEditor.options.cursor = detail::PRIMARY_STYLE.normal;
   filterEditor.options.editMode = EditMode::EXPLICIT;
   filterEditor.options.limits.max_input_bytes = 1024;
   filterEditor.options.limits.max_graphemes = 256;
   filterEditor.options.limits.max_cells = 512;
   filterEditor.result = [weak](LineEditResult result) -> std::expected<void, TreeError> {
+    if (result.status == LineEditStatus::CANCELLED && result.trigger == LineEditTrigger::INPUT) {
+      if (const auto current = weak.lock()) {
+        return current->cancel();
+      }
+    }
+
     if (result.status == LineEditStatus::COMMITTED && result.trigger == LineEditTrigger::INPUT && result.commit) {
       if (const auto current = weak.lock()) {
         return current->filter(result.commit->snapshot->value);
@@ -1655,141 +2114,211 @@ Description<Dialog> fileDialog(FileDialog reference, FileDialogOptions options,
     return {};
   };
 
-  auto body =
-    column(
-      {.gap = 0, .padding = {.left = 1, .top = 1, .right = 1, .bottom = 1}},
-      controlRow(caption(label("Path")).fitWidth(), lineEdit(state->pathbar, "", std::move(editor))
-                                                      .style({.type = "LineEdit", .classes = {"file-dialog-input"}})
-                                                      .flexX(1)),
-      controlRow(control(button(state->backButton, "Back",
-                                [weak] {
-                                  if (const auto current = weak.lock()) {
-                                    return current->back();
-                                  }
+  LineEditConfig nameEditor;
 
-                                  return std::expected<void, TreeError>{};
-                                }))
-                   .enabled(false),
-                 control(button(state->upButton, "Up",
-                                [weak] {
-                                  if (const auto current = weak.lock()) {
-                                    return current->parent();
-                                  }
+  nameEditor.options.style = detail::LIST_STYLE;
+  nameEditor.options.cursor = detail::PRIMARY_STYLE.normal;
+  nameEditor.options.editMode = EditMode::EXPLICIT;
+  nameEditor.options.limits = editor.options.limits;
+  nameEditor.result = [weak](LineEditResult result) -> std::expected<void, TreeError> {
+    if (result.status == LineEditStatus::CANCELLED && result.trigger == LineEditTrigger::INPUT) {
+      if (const auto current = weak.lock()) {
+        return current->cancel();
+      }
+    }
 
-                                  return std::expected<void, TreeError>{};
-                                })),
+    if (result.status == LineEditStatus::COMMITTED && result.trigger == LineEditTrigger::INPUT && result.commit) {
+      if (const auto current = weak.lock())
+        return current->acceptName(result.commit->snapshot->value);
+    }
+
+    return {};
+  };
+  const auto goHome = [weak] {
+    if (const auto current = weak.lock()) {
+      return current->request(current->options.homeDirectory, false, std::nullopt, false, std::nullopt,
+                              detail::FileDialogState::Navigation::NEW_PATH, true);
+    }
+
+    return std::expected<void, TreeError>{};
+  };
+  const auto goLocations = [weak] {
+    if (const auto current = weak.lock())
+      return current->requestLocations();
+
+    return std::expected<void, TreeError>{};
+  };
 #ifdef _WIN32
-                 control(button(state->locationsButton, "Drives",
-                                [weak] {
+  constexpr std::string_view LOCATIONS_CAPTION = "Drives";
 #else
-        control(button(state->locationsButton, "Root", [weak] {
+  constexpr std::string_view LOCATIONS_CAPTION = "Root";
 #endif
-                                  if (const auto current = weak.lock()) {
-                                    return current->requestLocations();
-                                  }
+  auto places =
+    overlay(
+      label("", detail::PANEL_STYLE).style({.type = "Label", .classes = {"file-dialog-surface"}}).flex(),
+      column({.gap = 0},
+             caption(label("Places", detail::PANEL_STYLE)).style({.type = "Label", .classes = {"file-dialog-header"}}),
+             control(styledButton(state->homeButton, "Home", goHome))
+               .flexX(1)
+               .enabled(!state->options.homeDirectory.empty()),
+             control(styledButton(state->locationsButton, LOCATIONS_CAPTION, goLocations)).flexX(1)))
+      .reference(state->places)
+      .width(detail::PLACES_COLUMNS)
+      .minHeight(3)
+      .flexY(1)
+      .visible(false);
+  auto fileHeading =
+    overlay(label("", detail::HEADER_STYLE).style({.type = "Label", .classes = {"file-dialog-header"}}).flex(),
+            controlRow(caption(label("Name", detail::HEADER_STYLE))
+                         .style({.type = "Label", .classes = {"file-dialog-header"}})
+                         .flexX(1),
+                       caption(label(state->typeHeading, "Type", detail::HEADER_STYLE))
+                         .style({.type = "Label", .classes = {"file-dialog-header"}})
+                         .width(detail::TYPE_COLUMNS)
+                         .visible(false)))
+      .height(1);
+  auto fileArea = overlay(
+    OverlayOptions{}, SizePolicy{.width = {.minimum = 1, .preferred = detail::LIST_COLUMNS, .mode = SizeMode::FLEX}},
+    label("", detail::LIST_STYLE).style({.type = "Label", .classes = {"file-dialog-list-surface"}}).flex(),
+    column(std::move(fileHeading), std::move(rows)));
+  auto body =
+    column({.gap = 0, .padding = {.left = 1, .top = 1, .right = 1, .bottom = 1}},
+           controlRow(caption(label("Path", detail::PANEL_STYLE)).width(6),
+                      lineEdit(state->pathbar, "", std::move(editor))
+                        .style({.type = "LineEdit", .classes = {"file-dialog-input"}})
+                        .flexX(1)),
+           controlRow(control(styledButton(state->backButton, "Back",
+                                           [weak] {
+                                             if (const auto current = weak.lock())
+                                               return current->back();
 
-                                  return std::expected<void, TreeError>{};
-                                })),
-                 control(button(state->homeButton, "Home",
-                                [weak] {
-                                  if (const auto current = weak.lock()) {
-                                    return current->request(current->options.homeDirectory, false, std::nullopt, false,
-                                                            std::nullopt, detail::FileDialogState::Navigation::NEW_PATH,
-                                                            true);
-                                  }
+                                             return std::expected<void, TreeError>{};
+                                           }))
+                        .enabled(false),
+                      control(styledButton(state->upButton, "Up",
+                                           [weak] {
+                                             if (const auto current = weak.lock())
+                                               return current->parent();
 
-                                  return std::expected<void, TreeError>{};
+                                             return std::expected<void, TreeError>{};
+                                           })),
+                      controlRow(caption(label("Places", detail::PANEL_STYLE)).fitWidth(),
+                                 control(styledButton(state->compactHomeButton, "Home", goHome))
+                                   .enabled(!state->options.homeDirectory.empty()),
+                                 control(styledButton(state->compactLocationsButton, LOCATIONS_CAPTION, goLocations)))
+                        .reference(state->compactPlaces)
+                        .fitWidth()),
+           controlRow(caption(label("Find", detail::PANEL_STYLE)).width(6),
+                      lineEdit(state->filterbar, "", std::move(filterEditor))
+                        .style({.type = "LineEdit", .classes = {"file-dialog-input"}})
+                        .flexX(1),
+                      control(styledButton(
+                        state->clearButton, "Clear",
+                        [weak] {
+                          if (const auto current = weak.lock()) {
+                            auto cleared = current->filterbar.text(ProgrammaticChange::RESET_BASELINE).set("").result();
+
+                            return cleared ? current->filter() : std::unexpected(detail::treeCause(cleared.error()));
+                          }
+
+                          return std::expected<void, TreeError>{};
+                        }))),
+           row(LinearOptions{.gap = 1}, std::move(places), std::move(fileArea)).minHeight(2),
+           controlRow(caption(label("0 items", detail::PANEL_STYLE)
+                                .setup([state](ManagedScene &, Node<Label> node) -> std::expected<void, ManagedError> {
+                                  state->positionLabel = node;
+
+                                  return {};
                                 }))
-                   .enabled(!state->options.homeDirectory.empty())),
-      controlRow(caption(label("Find")).fitWidth(),
-                 lineEdit(state->filterbar, "", std::move(filterEditor))
-                   .style({.type = "LineEdit", .classes = {"file-dialog-input"}})
-                   .flexX(1),
-                 control(button(state->clearButton, "Clear",
-                                [weak] {
-                                  if (const auto current = weak.lock()) {
-                                    auto cleared =
-                                      current->filterbar.text(ProgrammaticChange::RESET_BASELINE).set("").result();
+                        .flexX(1),
+                      controlRow(control(styledButton(state->firstButton, "First",
+                                                      [weak] {
+                                                        if (const auto current = weak.lock())
+                                                          return current->page(0);
 
-                                    return cleared ? current->filter()
-                                                   : std::unexpected(detail::treeCause(cleared.error()));
-                                  }
+                                                        return std::expected<void, TreeError>{};
+                                                      }))
+                                   .enabled(false),
+                                 control(styledButton(state->previousButton, "Previous",
+                                                      [weak] {
+                                                        if (const auto current = weak.lock())
+                                                          return current->page(-1);
 
-                                  return std::expected<void, TreeError>{};
-                                }))),
-      std::move(rows),
-      caption(label("Rows 0-0 of 0 | Page 1")
-                .setup([state](ManagedScene &, Node<Label> node) -> std::expected<void, ManagedError> {
-                  state->positionLabel = node;
-                  return {};
-                })),
-      controlRow(control(button(state->firstButton, "First",
-                                [weak] {
-                                  if (const auto current = weak.lock()) {
-                                    return current->page(0);
-                                  }
+                                                        return std::expected<void, TreeError>{};
+                                                      }))
+                                   .enabled(false),
+                                 control(styledButton(state->nextButton, "Next",
+                                                      [weak] {
+                                                        if (const auto current = weak.lock())
+                                                          return current->page(1);
 
-                                  return std::expected<void, TreeError>{};
-                                }))
-                   .enabled(false),
-                 control(button(state->previousButton, "Previous",
-                                [weak] {
-                                  if (const auto current = weak.lock()) {
-                                    return current->page(-1);
-                                  }
+                                                        return std::expected<void, TreeError>{};
+                                                      }))
+                                   .enabled(false))
+                        .reference(state->pager)
+                        .width(19)
+                        .visible(false)),
+           controlRow(
+             caption(label(state->options.mode == FileDialogMode::OPEN_FILE ? "Name" : "Folder", detail::PANEL_STYLE))
+               .width(6),
+             lineEdit(state->namebar, "", std::move(nameEditor))
+               .style({.type = "LineEdit", .classes = {"file-dialog-input"}})
+               .flexX(1)),
+           caption(label(state->status, "Find: name in this folder; Enter applies", detail::PANEL_STYLE)),
+           controlRow(
+             control(styledButton(state->typesButton, "Types",
+                                  [weak] {
+                                    if (const auto current = weak.lock())
+                                      return current->toggleTypes();
 
-                                  return std::expected<void, TreeError>{};
-                                }))
-                   .enabled(false),
-                 control(button(state->nextButton, "Next",
-                                [weak] {
-                                  if (const auto current = weak.lock()) {
-                                    return current->page(1);
-                                  }
+                                    return std::expected<void, TreeError>{};
+                                  }))
+               .visible(!state->options.suffixes.empty()),
+             control(styledButton(state->currentFolder, "Current folder",
+                                  [weak] {
+                                    if (const auto current = weak.lock())
+                                      return current->acceptCurrentDirectory();
 
-                                  return std::expected<void, TreeError>{};
-                                }))
-                   .enabled(false),
-                 control(button(state->typesButton, "Types",
-                                [weak] {
-                                  if (const auto current = weak.lock()) {
-                                    return current->toggleTypes();
-                                  }
-
-                                  return std::expected<void, TreeError>{};
-                                }))
-                   .enabled(!state->options.suffixes.empty())),
-      caption(label(state->status, "Find: name in this folder; Enter applies")),
-      controlRow(
-        control(button(state->acceptButton, state->options.mode == FileDialogMode::OPEN_FILE ? "Open" : "Select",
+                                    return std::expected<void, TreeError>{};
+                                  }))
+               .visible(state->options.mode == FileDialogMode::SELECT_DIRECTORY)
+               .enabled(false),
+             caption(label("", detail::PANEL_STYLE)).flexX(1),
+             control(styledButton(state->cancelButton, "Cancel",
+                                  [reference] {
+                                    return reference.cancel();
+                                  }))
+               .minWidth(6),
+             control(styledButton(
+                       state->acceptButton, state->options.mode == FileDialogMode::OPEN_FILE ? "Open" : "Select folder",
                        [weak] {
-                         if (const auto current = weak.lock()) {
+                         if (const auto current = weak.lock())
                            return current->accept();
-                         }
 
                          return std::expected<void, TreeError>{};
-                       })),
-        control(button(state->currentFolder, "Current folder",
-                       [weak] {
-                         if (const auto current = weak.lock()) {
-                           return current->acceptCurrentDirectory();
-                         }
-
-                         return std::expected<void, TreeError>{};
-                       }))
-          .visible(state->options.mode == FileDialogMode::SELECT_DIRECTORY)
-          .enabled(false),
-        control(button(state->cancelButton, "Cancel",
-                       [reference] {
-                         return reference.cancel();
-                       }))))
+                       },
+                       detail::PRIMARY_STYLE))
+               .style({.type = "Button", .classes = {"file-dialog-control", "file-dialog-primary"}})
+               .minWidth(8)))
       .style({.type = "Column", .classes = {"file-dialog-body"}})
       .setup([state, weak](ManagedScene &scene, Node<Column> node) -> std::expected<void, ManagedError> {
+        state->body = node;
+
         auto &app = detail::SceneAccess::application(scene);
         auto binding = app.router().bind(
           node,
           [weak](Column &, const RoutedEvent &event) {
             const auto current = weak.lock();
+
+            if (const auto *key = std::get_if<KeyEvent>(&event);
+                current && current->active && key && key->action != KeyAction::RELEASE &&
+                key->key == InputKey::CHARACTER && (key->scalar == U'l' || key->scalar == U'L') &&
+                key->modifiers.control && !key->modifiers.alt && !key->modifiers.super) {
+              (void)current->pathbar.focus();
+
+              return EventReply::HANDLED;
+            }
+
             const InputModifiers *modifiers{};
             KeyAction phase{KeyAction::PRESS};
             bool upward{};
@@ -1837,8 +2366,11 @@ Description<Dialog> fileDialog(FileDialog reference, FileDialogOptions options,
 
   dialogOptions.closeOnEscape = true;
 
-  return dialog(state->dialog, state->options.mode == FileDialogMode::OPEN_FILE ? "Open file" : "Select directory",
-                std::move(body), dialogOptions)
+  return dialog(
+           state->dialog, state->options.mode == FileDialogMode::OPEN_FILE ? "Open file" : "Select directory",
+           overlay(label("", detail::PANEL_STYLE).style({.type = "Label", .classes = {"file-dialog-surface"}}).flex(),
+                   std::move(body)),
+           dialogOptions)
     .onDismiss([weak](DialogDismissReason) {
       if (const auto current = weak.lock()) {
         current->dismissed();

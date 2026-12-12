@@ -305,7 +305,29 @@ struct Fixture {
     key(InputKey::ENTER);
   }
 
-  Node<Widget> button(std::string_view caption) {
+  /** @brief Check inherited presentation visibility without relying on stale arranged bounds.
+   * @param node Mounted node whose ancestors belong to this fixture's scene.
+   * @return True only when the node and every owning ancestor are visible.
+   */
+  bool visible(Node<Widget> node) {
+    while (node != Node<Widget>{}) {
+      const auto current = take(app->tree().inspect(node));
+
+      if (!current.visible)
+        return false;
+
+      node = current.parent;
+    }
+
+    return true;
+  }
+
+  /** @brief Find the active presentation of a labelled control.
+   * @param caption Exact user-visible caption.
+   * @param visibleOnly Ignore the hidden wide/narrow counterpart unless false.
+   * @return Mounted matching node; a missing control fails the scenario.
+   */
+  Node<Widget> button(std::string_view caption, bool visibleOnly = true) {
     std::vector<Node<Widget>> pending{layer.node()};
 
     while (!pending.empty()) {
@@ -320,7 +342,7 @@ struct Fixture {
         matches = button && button->text().bytes() == caption;
       }));
 
-      if (matches) {
+      if (matches && (!visibleOnly || visible(node))) {
         return node;
       }
 
@@ -488,6 +510,112 @@ struct Fixture {
     return cells;
   }
 
+  /** @brief Resolve one complete dialog frame while all borrowed paint text remains live.
+   * @return Owning cells suitable for geometry-independent style assertions.
+   */
+  CellBuffer paintedDialog() {
+    std::optional<CellBuffer> result;
+
+    take(app->tree().frame([&] {
+      // Mirror Application's parent-before-child paint path. WidgetTree::paint
+      // paints only one widget and emits widget-local borrowed commands.
+      class Commands final : public PaintContext {
+      public:
+        /** @brief Translate one widget's output into the enclosing synchronous surface frame.
+         * @param geometry Arranged widget surface origin and inherited content clip.
+         * @param decorationClip Ancestor content clip used by out-of-body shadows.
+         * @param values Frame-local commands consumed before the tree borrow ends.
+         */
+        Commands(NodeGeometry geometry, CellRect decorationClip, std::vector<RenderCommand> &values)
+            : geometry_(geometry), decorationClip_(decorationClip), values_(values) {
+        }
+
+        /** @brief Retain paint commands only for the enclosing synchronous frame.
+         * @param commands Borrowed widget output, valid through this frame.
+         * @return Success or INVALID_GEOMETRY for an overflowing surface transform.
+         */
+        std::expected<void, TreeError> submit(std::span<const RenderCommand> commands) override {
+          for (const auto &command : commands) {
+            auto transformed = std::visit(
+              [&](const auto &value) -> std::expected<void, TreeError> {
+                const auto clip = value.clip.translated(geometry_.surface.origin());
+
+                if (!clip)
+                  return std::unexpected(TreeError::INVALID_GEOMETRY);
+
+                auto surface = value;
+
+                if constexpr (std::same_as<std::decay_t<decltype(value)>, TextCommand>) {
+                  const auto origin = translated(value.origin, geometry_.surface.origin());
+
+                  if (!origin)
+                    return std::unexpected(TreeError::INVALID_GEOMETRY);
+
+                  surface.origin = *origin;
+                  surface.clip = clip->intersection(geometry_.clip);
+                } else {
+                  const auto area = value.area.translated(geometry_.surface.origin());
+
+                  if (!area)
+                    return std::unexpected(TreeError::INVALID_GEOMETRY);
+
+                  surface.area = *area;
+
+                  if constexpr (std::same_as<std::decay_t<decltype(value)>, FillCommand>) {
+                    surface.clip = clip->intersection(geometry_.clip);
+                  } else {
+                    const auto occluder = value.occluder.translated(geometry_.surface.origin());
+
+                    if (!occluder)
+                      return std::unexpected(TreeError::INVALID_GEOMETRY);
+
+                    surface.clip = clip->intersection(decorationClip_);
+                    surface.occluder = *occluder;
+                  }
+                }
+
+                // TextCommand borrows text and is constructible, not assignable.
+                values_.emplace_back(surface);
+
+                return {};
+              },
+              command);
+
+            if (!transformed)
+              return transformed;
+          }
+
+          return {};
+        }
+
+      private:
+        NodeGeometry geometry_;
+        CellRect decorationClip_;
+        std::vector<RenderCommand> &values_;
+      };
+
+      std::vector<RenderCommand> commands;
+      const auto paint = [&](auto &&self, Node<Widget> node) -> void {
+        const auto snapshot = take(app->tree().inspect(node));
+
+        if (!snapshot.visible || !snapshot.geometry.valid)
+          return;
+
+        Commands sink(snapshot.geometry, snapshot.decorationClip.value_or(snapshot.geometry.clip), commands);
+
+        take(app->tree().paint(node, sink));
+
+        for (const auto child : snapshot.children)
+          self(self, child);
+      };
+
+      paint(paint, layer.node());
+      result = take(renderFullFrame(terminal.viewport, commands));
+    }));
+
+    return std::move(*result);
+  }
+
   bool hasLabel(std::string_view text) {
     std::vector<Node<Widget>> pending{layer.node()};
 
@@ -544,6 +672,35 @@ TEST_CASE("cold dialog is inactive and cancellation returns focus without a sele
   CHECK(fixture.executor.jobs.size() == jobs);
 }
 
+TEST_CASE("Escape from dirty Find and Name closes once and cancels pending metadata") {
+  for (const auto caption : {"Find", "Name"}) {
+    INFO("editor=" << caption);
+
+    Fixture fixture;
+
+    take(fixture.chooser.open());
+    REQUIRE(fixture.executor.jobs.size() == 1);
+    const auto pending = fixture.executor.jobs.front();
+
+    REQUIRE_FALSE(pending->stopToken().stop_requested());
+    fixture.focusEditor(caption);
+    fixture.input(KeyEvent{InputKey::CHARACTER, U'a', {.control = true}, KeyAction::PRESS});
+    fixture.input(PasteInputEvent{"unsubmitted draft"});
+    REQUIRE(fixture.editorText(caption) == "unsubmitted draft");
+    fixture.key(InputKey::ESCAPE);
+    CHECK_FALSE(fixture.chooser.opened());
+    CHECK_FALSE(take(fixture.layer.opened()));
+    REQUIRE(fixture.results.size() == 1);
+    CHECK_FALSE(fixture.results.front().path);
+    CHECK(pending->stopToken().stop_requested());
+    CHECK(take(fixture.app->router().focused()) == fixture.opener.node());
+    fixture.finishLatest(); // A cancelled generation cannot deliver a second result.
+    CHECK(fixture.results.size() == 1);
+    take(fixture.chooser.cancel());
+    CHECK(fixture.results.size() == 1);
+  }
+}
+
 TEST_CASE("typed file selection is asynchronous and cancellation/reopen drops earlier completion") {
   Fixture fixture;
 
@@ -575,7 +732,8 @@ TEST_CASE("pending initial listing preserves a newer unsubmitted pathbar draft")
 
   take(fixture.chooser.open());
   REQUIRE(fixture.executor.jobs.size() == 1);
-  const auto pathbar = take(fixture.app->router().focused());
+  const auto pathbar = fixture.editor("Path");
+  take(fixture.app->router().setFocus(pathbar));
   const auto draft = fileDialogDisplayPath(fixture.root / "unsubmitted.pdf");
 
   fixture.input(KeyEvent{InputKey::CHARACTER, U'a', {.control = true}, KeyAction::PRESS});
@@ -608,7 +766,7 @@ TEST_CASE("unchanged pathbar still adopts initial and Parent directory displays"
   Fixture fixture;
 
   take(fixture.chooser.open(fixture.root / "empty"));
-  const auto pathbar = take(fixture.app->router().focused());
+  const auto pathbar = fixture.editor("Path");
 
   fixture.executor.finish(0);
   fixture.step();
@@ -640,6 +798,7 @@ TEST_CASE("typed path enters the same worker chooser and missing paths remain re
   Fixture fixture;
 
   fixture.load();
+  fixture.focusEditor("Path");
   fixture.type(fileDialogDisplayPath(fixture.root / "missing"));
   REQUIRE(fixture.executor.jobs.size() == 2);
   fixture.executor.finish(1);
@@ -666,7 +825,7 @@ TEST_CASE("directory selection uses listing keyboard identity and validates the 
   fixture.step();
   CHECK(fixture.results.empty());
   CHECK(fixture.chooser.opened());
-  fixture.clickButton("Select");
+  fixture.clickButton("Select folder");
   REQUIRE(fixture.executor.jobs.size() == 3);
   fixture.executor.finish(2);
   fixture.step();
@@ -700,7 +859,7 @@ TEST_CASE("directory Select still chooses the selected child instead of current 
 
   fixture.load();
   fixture.focusRows();
-  fixture.clickButton("Select");
+  fixture.clickButton("Select folder");
   REQUIRE(fixture.executor.jobs.size() == 2);
   CHECK(fixture.results.empty());
   fixture.executor.finish(1);
@@ -714,6 +873,7 @@ TEST_CASE("Current folder ignores a pending navigation instead of selecting the 
   Fixture fixture(FileDialogMode::SELECT_DIRECTORY);
 
   fixture.load();
+  fixture.focusEditor("Path");
   fixture.type(fileDialogDisplayPath(fixture.root / "empty"));
   REQUIRE(fixture.executor.jobs.size() == 2);
   const auto currentFolder = fixture.button("Current folder");
@@ -738,7 +898,7 @@ TEST_CASE("location navigation has no current folder and retains newer typed dra
   Fixture fixture(FileDialogMode::SELECT_DIRECTORY);
 
   fixture.load();
-  const auto pathbar = take(fixture.app->router().focused());
+  const auto pathbar = fixture.editor("Path");
 
   fixture.clickButton(LOCATION_BUTTON);
   REQUIRE(fixture.executor.jobs.size() == 2);
@@ -768,7 +928,7 @@ TEST_CASE("Parent at a filesystem root enters locations and Open navigates its s
   Fixture fixture;
 
   take(fixture.chooser.open(fixture.root.root_path()));
-  const auto pathbar = take(fixture.app->router().focused());
+  const auto pathbar = fixture.editor("Path");
 
   fixture.executor.finish(0);
   fixture.step();
@@ -829,7 +989,7 @@ TEST_CASE("directory mode Select validates the highlighted filesystem root") {
   }
 
   CHECK_FALSE(take(fixture.app->tree().inspect(fixture.button("Current folder"))).enabled);
-  fixture.clickButton("Select");
+  fixture.clickButton("Select folder");
   REQUIRE(fixture.executor.jobs.size() == 3);
   CHECK(fixture.results.empty());
   fixture.executor.finish(2);
@@ -898,14 +1058,7 @@ TEST_CASE("PathPicker Browse lists the file parent while Enter still accepts the
   fixture.step();
   REQUIRE(fixture.results.empty());
   CHECK(take(fixture.layer.opened()));
-  bool expectedDirectoryDisplayed{};
-
-  take(fixture.app->tree().read(take(fixture.app->router().focused()), [&](const Widget &widget) {
-    const auto *editor = dynamic_cast<const LineEdit *>(&widget);
-
-    expectedDirectoryDisplayed = editor && editor->text().bytes() == fileDialogDisplayPath(fixture.root);
-  }));
-  CHECK(expectedDirectoryDisplayed);
+  CHECK(fixture.editorText("Path") == fileDialogDisplayPath(fixture.root));
   fixture.key(InputKey::ESCAPE);
   CHECK_FALSE(take(fixture.layer.opened()));
   CHECK(fixture.results.empty());
@@ -933,14 +1086,7 @@ TEST_CASE("directory PathPicker Browse and Current folder select the exact field
   fixture.step();
   REQUIRE(fixture.results.empty());
   CHECK(take(fixture.layer.opened()));
-  bool expectedDirectoryDisplayed{};
-
-  take(fixture.app->tree().read(take(fixture.app->router().focused()), [&](const Widget &widget) {
-    const auto *editor = dynamic_cast<const LineEdit *>(&widget);
-
-    expectedDirectoryDisplayed = editor && editor->text().bytes() == fileDialogDisplayPath(fixture.root);
-  }));
-  CHECK(expectedDirectoryDisplayed);
+  CHECK(fixture.editorText("Path") == fileDialogDisplayPath(fixture.root));
   fixture.clickButton("Current folder");
   REQUIRE(fixture.executor.jobs.size() == 2);
   fixture.executor.finish(1);
@@ -1044,13 +1190,13 @@ TEST_CASE("whole-folder filter and bounded pages expose matches beyond the first
   INFO("filtered labels=" << fixture.labelTexts());
   INFO("filtered focus geometry=" << filteredGeometry.surface.size().width << "x"
                                   << filteredGeometry.surface.size().height);
-  CHECK(fixture.hasLabel("Rows 1-2 of 2 | Page 1"));
+  CHECK(fixture.hasLabel("Page 1 | 1-2 / 2+"));
   fixture.clickButton("Next");
   fixture.finishLatest();
   CHECK(fixture.hasLabel("Page 2"));
   fixture.clickButton("Next");
   fixture.finishLatest();
-  CHECK(fixture.hasLabel("Rows 1-1 of 1 | Page 3"));
+  CHECK(fixture.hasLabel("Page 3 | 1-1 / 1"));
   CHECK_FALSE(take(fixture.app->tree().inspect(fixture.button("Next"))).enabled);
   fixture.clickButton("Previous");
   fixture.finishLatest();
@@ -1153,7 +1299,7 @@ TEST_CASE("Up into an unvisited parent retains All files policy") {
   fixture.finishLatest();
   fixture.clickButton("Up");
   fixture.finishLatest();
-  CHECK(fixture.hasLabel("of 3 | Page 1")); // empty/, book.pdf and the otherwise excluded TXT.
+  CHECK(fixture.hasLabel("3 items")); // empty/, book.pdf and the otherwise excluded TXT.
   fixture.focusEditor("Find");
   fixture.type("visible-only-in-all");
   fixture.finishLatest();
@@ -1273,7 +1419,7 @@ TEST_CASE("checkpoint survives scene retirement with page selection drafts and f
   resumed.finishLatest();
   resumed.key(InputKey::ENTER);
   resumed.finishLatest();
-  CHECK(resumed.hasLabel("Page 1"));
+  CHECK(resumed.hasLabel("1 item"));
   resumed.key(InputKey::ENTER);
   resumed.finishLatest();
   REQUIRE(resumed.results.size() == 2);
@@ -1499,7 +1645,7 @@ TEST_CASE("file dialog keeps list pager and actions visible after wide to narrow
     fullyVisible(fixture.editor("Path"));
     fullyVisible(fixture.editor("Find"));
 
-    for (const auto caption : {"Back", "Up", "Clear", "First", "Previous", "Next", "Types", "Open", "Cancel"}) {
+    for (const auto caption : {"Back", "Up", "Clear", "First", "Previous", "Next", "Open", "Cancel"}) {
       INFO("control=" << caption);
       fullyVisible(fixture.button(caption));
     }
@@ -1554,7 +1700,9 @@ TEST_CASE("file dialog keeps list pager and actions visible after wide to narrow
   INFO("first resumed row cells=" << firstPaint);
   CHECK(firstPaint.find("item-2.pdf") != std::string::npos);
   CHECK(firstPaint.find("item-3.pdf") != std::string::npos);
-  CHECK(resumed.hasLabel("Rows 1-2 of 2 | Page 2"));
+  CHECK(resumed.hasLabel("Page 2 | 1-2 / 2+"));
+  CHECK(resumed.editorText("Name") == "item-3.pdf");
+  CHECK_FALSE(resumed.hasLabel("Cannot prepare directory view"));
   checkNarrowLayout(resumed);
   resumed.key(InputKey::ENTER);
   resumed.finishLatest();
@@ -1598,7 +1746,7 @@ TEST_CASE("Types preserves the applied query and separate Find draft while resta
     CHECK(dynamic_cast<const LineEdit *>(&widget) == nullptr);
   }));
   CHECK(fixture.hasLabel("All files"));
-  CHECK(fixture.hasLabel("Rows 1-2 of 2 | Page 1 | more"));
+  CHECK(fixture.hasLabel("Page 1 | 1-2 / 2+"));
   CHECK_FALSE(take(fixture.app->tree().inspect(fixture.button("Previous"))).enabled);
   const auto firstPage = fixture.paintedRows();
 
@@ -1610,7 +1758,7 @@ TEST_CASE("Types preserves the applied query and separate Find draft while resta
   fixture.finishLatest();
   fixture.clickButton("Next");
   fixture.finishLatest();
-  CHECK(fixture.hasLabel("Rows 1-1 of 1 | Page 3"));
+  CHECK(fixture.hasLabel("Page 3 | 1-1 / 1"));
   CHECK(fixture.paintedRows().find("item-4.bin") != std::string::npos);
   fixture.clickButton("Types");
   fixture.finishLatest();
@@ -1630,4 +1778,271 @@ TEST_CASE("Types preserves the applied query and separate Find draft while resta
   CHECK(fixture.hasLabel("All files"));
   CHECK(fixture.editorText("Find") == "newer draft during type change");
   CHECK(take(fixture.app->router().focused()) == fixture.editor("Find"));
+}
+
+TEST_CASE("Explorer single-entry layouts stay compact and keep Places and primary actions reachable") {
+  for (const auto viewport : {CellSize{48, 18}, CellSize{144, 36}}) {
+    Fixture fixture;
+    const auto directory = fixture.root / "empty";
+
+    {
+      std::ofstream file(directory / "single.pdf");
+
+      REQUIRE(file.is_open());
+      file << "single native entry";
+    }
+
+    fixture.resize(viewport);
+    take(fixture.chooser.open(directory));
+    REQUIRE_FALSE(fixture.executor.jobs.empty());
+    fixture.executor.finish(fixture.executor.jobs.size() - 1);
+    fixture.step(); // The first metadata frame must already include Name and position.
+    const auto rows = take(fixture.app->router().focused());
+    bool listing{};
+
+    take(fixture.app->tree().read(rows, [&](const Widget &widget) {
+      listing = dynamic_cast<const SizedWidget *>(&widget) && !dynamic_cast<const Layout *>(&widget) &&
+                !dynamic_cast<const Control *>(&widget) && !dynamic_cast<const LineEdit *>(&widget);
+    }));
+    REQUIRE(listing);
+    const auto rowBounds = take(fixture.app->tree().inspect(rows)).geometry.surface;
+    const auto home = take(fixture.app->tree().inspect(fixture.button("Home"))).geometry.surface;
+    const auto open = take(fixture.app->tree().inspect(fixture.button("Open"))).geometry;
+    const auto cancel = take(fixture.app->tree().inspect(fixture.button("Cancel"))).geometry;
+
+    CHECK(rowBounds.size().height == 1);
+    CHECK(fixture.hasLabel("1 item"));
+    CHECK_FALSE(fixture.visible(fixture.button("Next", false)));
+    CHECK_FALSE(fixture.visible(fixture.button("First", false)));
+    CHECK(open.clip.contains(open.surface));
+    CHECK(cancel.clip.contains(cancel.surface));
+    CHECK(cancel.surface.origin().y == open.surface.origin().y);
+    CHECK(cancel.surface.origin().x < open.surface.origin().x);
+    CHECK(fixture.editorText("Name") == "single.pdf");
+    CHECK_FALSE(fixture.hasLabel("Cannot prepare directory view"));
+
+    if (viewport.width >= 100)
+      CHECK(home.origin().x < rowBounds.origin().x);
+    else
+      CHECK(home.origin().y < rowBounds.origin().y);
+
+    fixture.input(KeyEvent{InputKey::CHARACTER, U'l', {.control = true}, KeyAction::PRESS});
+    fixture.step();
+    CHECK(take(fixture.app->router().focused()) == fixture.editor("Path"));
+    fixture.focusRows();
+    fixture.key(InputKey::ENTER);
+    fixture.finishLatest();
+    REQUIRE(fixture.results.size() == 1);
+    REQUIRE(fixture.results.back().path);
+    CHECK(*fixture.results.back().path == directory / "single.pdf");
+  }
+}
+
+TEST_CASE("Explorer paints distinct surfaces and a real primary action without application styling") {
+  for (unsigned theme = 0; theme < 3; ++theme) {
+    Fixture fixture;
+
+    if (theme)
+      take(fixture.scene->theme(theme == 1 ? nordTheme() : catppuccinLatteTheme()));
+
+    fixture.resize({144, 36});
+    fixture.load();
+    const auto rows = take(fixture.app->router().focused());
+    const auto rowBounds = take(fixture.app->tree().inspect(rows)).geometry.surface;
+    const auto path = take(fixture.app->tree().inspect(fixture.editor("Path"))).geometry.surface;
+    const auto open = take(fixture.app->tree().inspect(fixture.button("Open"))).geometry.surface;
+    const auto cancel = take(fixture.app->tree().inspect(fixture.button("Cancel"))).geometry.surface;
+    auto frame = fixture.paintedDialog();
+    const auto inputCell = take(frame.at(path.origin()));
+    const auto headingCell = take(frame.at({rowBounds.origin().x, rowBounds.origin().y - 1}));
+    const auto listCell = take(frame.at({rowBounds.origin().x, rowBounds.origin().y + 1}));
+    const auto primary = take(frame.at(open.origin()));
+    const auto secondary = take(frame.at(cancel.origin()));
+
+    CHECK(inputCell.style.background != headingCell.style.background);
+    CHECK(listCell.style.background != headingCell.style.background);
+    CHECK(primary.style.background != secondary.style.background);
+    CHECK(primary.glyph == "O");
+    CHECK(primary.style.bold);
+    CHECK(headingCell.style.bold);
+  }
+}
+
+TEST_CASE("Explorer transfers Places focus to the visible counterpart across live resizing") {
+  Fixture fixture;
+
+  fixture.resize({144, 36});
+  fixture.load();
+  const auto widePlaces = fixture.button(LOCATION_BUTTON);
+  const auto jobs = fixture.executor.jobs.size();
+
+  take(fixture.app->router().setFocus(widePlaces));
+  fixture.resize({48, 18});
+  const auto compactPlaces = fixture.button(LOCATION_BUTTON);
+
+  CHECK(compactPlaces != widePlaces);
+  CHECK(take(fixture.app->router().focused()) == compactPlaces);
+  CHECK_FALSE(fixture.visible(widePlaces));
+  fixture.resize({144, 36});
+  CHECK(take(fixture.app->router().focused()) == widePlaces);
+  CHECK_FALSE(fixture.visible(compactPlaces));
+  CHECK(fixture.executor.jobs.size() == jobs);
+  fixture.key(InputKey::ENTER);
+  fixture.finishLatest();
+  CHECK(fixture.editorText("Path").empty());
+  CHECK(fixture.results.empty());
+}
+
+TEST_CASE("Name keeps newer drafts while native row selection changes and validates relative candidates") {
+  Fixture fixture;
+
+  fixture.load();
+  fixture.key(InputKey::DOWN);
+  CHECK(fixture.editorText("Name") == "book.pdf");
+  fixture.focusEditor("Name");
+  fixture.input(KeyEvent{InputKey::CHARACTER, U'a', {.control = true}, KeyAction::PRESS});
+  fixture.input(PasteInputEvent{"not-created.pdf"});
+  fixture.focusRows();
+  fixture.key(InputKey::UP);
+  CHECK(fixture.editorText("Name") == "not-created.pdf");
+  fixture.clickButton("Open");
+  fixture.finishLatest();
+  CHECK(fixture.chooser.opened());
+  CHECK(fixture.results.empty());
+  CHECK(fixture.editorText("Name") == "not-created.pdf");
+  fixture.focusEditor("Name");
+  fixture.type("book.pdf");
+  fixture.finishLatest();
+  REQUIRE(fixture.results.size() == 1);
+  REQUIRE(fixture.results.back().path);
+  CHECK(*fixture.results.back().path == fixture.root / "book.pdf");
+}
+
+TEST_CASE("Open follows the latest native row when several inputs precede service and render") {
+  Fixture fixture;
+
+  {
+    std::ofstream file(fixture.root / "alpha.pdf");
+
+    REQUIRE(file.is_open());
+    file << "preceding generated Name candidate";
+  }
+
+  fixture.load();
+  fixture.key(InputKey::DOWN); // empty/ -> alpha.pdf, with one completed presentation.
+  REQUIRE(fixture.editorText("Name") == "alpha.pdf");
+  const auto jobs = fixture.executor.jobs.size();
+
+  fixture.input(KeyEvent{InputKey::DOWN, {}, {}, KeyAction::PRESS}); // alpha.pdf -> book.pdf.
+  take(fixture.app->router().setFocus(fixture.button("Open")));
+  fixture.input(KeyEvent{InputKey::ENTER, {}, {}, KeyAction::PRESS});
+  REQUIRE(fixture.executor.jobs.size() == jobs + 1);
+  fixture.finishLatest();
+  REQUIRE(fixture.results.size() == 1);
+  REQUIRE(fixture.results.back().path);
+  CHECK(*fixture.results.back().path == fixture.root / "book.pdf");
+}
+
+TEST_CASE("Folder candidate rejects a file and explicitly selects a worker-validated native folder") {
+  Fixture fixture(FileDialogMode::SELECT_DIRECTORY);
+
+  fixture.load();
+  fixture.focusEditor("Folder");
+  fixture.type("book.pdf");
+  fixture.finishLatest();
+  CHECK(fixture.chooser.opened());
+  CHECK(fixture.results.empty());
+  CHECK(fixture.editorText("Folder") == "book.pdf");
+  fixture.focusEditor("Folder");
+  fixture.type("empty");
+  fixture.finishLatest();
+  REQUIRE(fixture.results.size() == 1);
+  REQUIRE(fixture.results.back().path);
+  CHECK(*fixture.results.back().path == fixture.root / "empty");
+}
+
+TEST_CASE("Explorer checkpoints retain independent Name draft focus and native directory after resize") {
+  Fixture original;
+
+  original.resize({144, 36});
+  original.load();
+  original.key(InputKey::DOWN);
+  original.focusEditor("Name");
+  original.input(KeyEvent{InputKey::CHARACTER, U'a', {.control = true}, KeyAction::PRESS});
+  original.input(PasteInputEvent{"unsubmitted-name.pdf"});
+  const auto checkpoint = take(original.chooser.checkpoint());
+
+  original.retireScene();
+  Fixture resumed;
+
+  resumed.resize({48, 18});
+  take(resumed.chooser.resume(checkpoint));
+  resumed.finishLatest();
+  CHECK(resumed.editorText("Name") == "unsubmitted-name.pdf");
+  CHECK(take(resumed.app->router().focused()) == resumed.editor("Name"));
+  resumed.resize({144, 36});
+  CHECK(resumed.editorText("Name") == "unsubmitted-name.pdf");
+  CHECK(take(resumed.app->router().focused()) == resumed.editor("Name"));
+  resumed.type("book.pdf");
+  resumed.finishLatest();
+  REQUIRE(resumed.results.size() == 1);
+  REQUIRE(resumed.results.back().path);
+  CHECK(*resumed.results.back().path == original.root / "book.pdf");
+}
+
+TEST_CASE("Explorer reaches the last of 19501 native names and filters beyond the legacy visit limit") {
+  Fixture fixture(FileDialogMode::OPEN_FILE, false, 2048);
+  const auto directory = fixture.root / "large";
+
+  REQUIRE(std::filesystem::create_directory(directory));
+
+  for (unsigned index = 0; index < 19500; ++index) {
+    std::ofstream file(directory / ("record-" + std::to_string(100000 + index) + ".txt"));
+
+    REQUIRE(file.is_open());
+    file << "large-directory fixture";
+  }
+
+  const auto last = directory / std::filesystem::path(u8"zz-книга.txt");
+
+  {
+    std::ofstream file(last);
+
+    REQUIRE(file.is_open());
+    file << "Unicode match after 19500 preceding names";
+  }
+
+  fixture.resize({48, 18});
+  take(fixture.chooser.open(directory));
+  fixture.finishLatest();
+
+  for (unsigned page = 1; page <= 10; ++page) {
+    CHECK(fixture.hasLabel("Page " + std::to_string(page)));
+    fixture.key(InputKey::HOME);
+    const auto first = fixture.paintedRows();
+
+    CHECK(first.find("record-" + std::to_string(100000 + (page - 1) * 2048) + ".txt") != std::string::npos);
+
+    if (page != 10) {
+      fixture.key(InputKey::END);
+      CHECK(fixture.paintedRows().find("record-" + std::to_string(100000 + page * 2048 - 1) + ".txt") !=
+            std::string::npos);
+      fixture.clickButton("Next");
+      fixture.finishLatest();
+    }
+  }
+
+  fixture.key(InputKey::END);
+  CHECK(fixture.paintedRows().find(reinterpret_cast<const char *>(u8"zz-книга.txt")) != std::string::npos);
+  fixture.focusEditor("Find");
+  fixture.type(reinterpret_cast<const char *>(u8"КНИГА"));
+  fixture.finishLatest();
+  CHECK(fixture.hasLabel("1 item"));
+  CHECK_FALSE(fixture.visible(fixture.button("Next", false)));
+  CHECK(fixture.paintedRows().find(reinterpret_cast<const char *>(u8"zz-книга.txt")) != std::string::npos);
+  fixture.key(InputKey::ENTER);
+  fixture.finishLatest();
+  REQUIRE(fixture.results.size() == 1);
+  REQUIRE(fixture.results.back().path);
+  CHECK(*fixture.results.back().path == last);
 }
