@@ -414,9 +414,11 @@ if(PORTALS_BUILD_TESTS)
     set_tests_properties(portals.change-impact PROPERTIES TIMEOUT 30)
     add_test(NAME portals.ci-selection COMMAND "${Python3_EXECUTABLE}"
       -m unittest discover -s "${CMAKE_CURRENT_SOURCE_DIR}/tools/ci" -p test_checks.py -v)
+    add_test(NAME portals.ci-build-phases COMMAND "${Python3_EXECUTABLE}"
+      -m unittest discover -s "${CMAKE_CURRENT_SOURCE_DIR}/tools/ci" -p test_build_phases.py -v)
     add_test(NAME portals.check-plan COMMAND "${Python3_EXECUTABLE}"
       "${CMAKE_CURRENT_SOURCE_DIR}/tools/ci/test_check_plan.py")
-    set_tests_properties(portals.ci-selection portals.check-plan PROPERTIES TIMEOUT 30 LABELS "quality;contract")
+    set_tests_properties(portals.ci-selection portals.ci-build-phases portals.check-plan PROPERTIES TIMEOUT 30 LABELS "quality;contract")
     if(PORTALS_BUILD_TOOLS)
       add_test(NAME portals.tools-benchmark-help COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/tool_help.py"

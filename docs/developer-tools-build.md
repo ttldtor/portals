@@ -2,7 +2,7 @@
 
 [Русская версия](ru/developer-tools-build.md)
 
-This reference covers naming checks, CI check selection and generated HTML.
+This reference covers build measurements, naming checks, CI selection and generated HTML.
 Run the PowerShell commands from the repository root. Use Python 3.10 or newer;
 these Python tools use the standard library. Paths below are examples and may
 be replaced with your build directories.
@@ -66,6 +66,81 @@ exports, source references against the pinned Git revision, SVG geometry and
 offline resources. It returns the standard unittest success/failure status and
 uses temporary directories for CLI checks. Browser and independent fact review
 remain separate checks.
+
+<a id="tool-build-phases"></a>
+## Measure build categories
+
+[`tools/ci/build_phases.py`](../tools/ci/build_phases.py) measures sequential
+`library`, `examples`, `tests` and `tools` builds in one configured Ninja or
+Ninja Multi-Config tree, followed by a separate finalization for a full selection.
+Configure the tree first; the tool never cleans it.
+Create a `codemodel-v2` query **before configuring** the measured tree, as described
+in the [CMake File API](https://cmake.org/cmake/help/latest/manual/cmake-file-api.7.html).
+For example, from a developer shell with the preset's compiler available:
+
+```powershell
+$buildDir = 'build/windows-msvc-debug'
+$query = Join-Path $buildDir '.cmake/api/v1/query/client-portals-ci/codemodel-v2'
+New-Item -ItemType Directory -Force (Split-Path $query) | Out-Null
+New-Item -ItemType File -Force $query | Out-Null
+cmake --preset windows-msvc-debug
+python tools/ci/build_phases.py --build-dir $buildDir --output-dir build/build-timings
+python tools/ci/build_phases.py --help
+python -m unittest discover -s tools/ci -p test_build_phases.py -v
+```
+
+Use a new configured tree to measure a clean library build. Later phases reuse
+its outputs and may build further dependencies; they are incremental costs,
+not independent clean-build measurements. Repeating the command on a warm tree
+measures that warm state. Do not run another writer against the same tree or
+Ninja log during measurement.
+
+| Argument | Meaning | Default |
+| --- | --- | --- |
+| `--build-dir DIR` | Existing configured tree with a matching codemodel-v2 reply and CMake cache | Required |
+| `--output-dir DIR` | Output directory for `receipt.json` and log snapshots; existing output files are rejected | Required |
+| `--config NAME` | Exact configuration from the codemodel | Required when configuration is ambiguous |
+| `--jobs N` | Positive parallel build job limit | `2` |
+| `--phases PHASE ...` | Subset of `library examples tests tools`, always executed in that order | All four |
+| `--target NAME` | Exact classifiable target; repeat for multiple targets, including excluded targets | Targets reachable from Ninja's `all` graph |
+
+For example, append `--phases library examples tests` to omit the tools phase,
+or `--target portals_core --target portals_consumer` to measure those targets
+and their dependencies. Explicit targets must belong to requested phases.
+The default graph excludes `EXCLUDE_FROM_ALL` negative fixtures. Target categories
+come from the File API target type and source paths, not a hand-maintained target
+list. Unsupported generators, unknown or ambiguous executable categories and
+missing/mismatched model inputs fail with a diagnostic.
+
+For the default target selection with all four phases, a final measured
+`cmake --build ... --target all` runs after the category builds. Its
+`phases[]` entry with `phase: finalize-all` and `targets: ["all"]` records the
+command, exit status, wall seconds and Ninja log delta separately, with the log
+snapshot in `ninja-finalize-all.log`. `all_verification.status` records `passed`,
+`failed` or `not_run`, with a reason for failure or skipped scope. It accounts for generated build-system maintenance
+and custom `ALL` actions; CMake glob checks may legitimately trigger maintenance
+even when compiled targets are current. Finalization must compile zero remaining
+object files. Any additional C++ compilation fails classification coverage instead
+of silently adding it to a category's measurement. Explicit `--target` selections
+and `--phases` subsets skip this full-tree finalization with the limited scope
+recorded in the receipt. Finalization time is not library, example or test time.
+
+The tool creates the output directory and writes a JSON receipt with toolchain,
+configuration, commands, phase wall seconds, exit status, compiled-object deltas
+and selected-target artifact bytes. It snapshots `.ninja_log` after nonempty
+phases as `ninja-<phase>.log` when the log exists. Missing artifacts are null;
+shared artifacts may be counted in more than one target. Object counts are
+attributed from output paths; generated or external outputs may be unattributed.
+Neither these counts nor wall seconds measure CPU time. A rewritten or malformed
+Ninja log makes the object delta unavailable and fails diagnostics. Receipts
+retain completed phase evidence on build failure; later phases are not run.
+
+`--help`/`-h` needs no build inputs and performs no operations or writes. Exit
+codes: `0` success, the positive failed build-command status on build failure,
+`1` for invalid model/data, diagnostics or I/O errors, and `2` for invalid CLI
+arguments. The PR workflow uploads receipts and log snapshots for both native
+Debug jobs. This instrumentation is an implementation candidate; measured CI
+results are required before claiming a timing improvement.
 
 <a id="tool-check-plan"></a>
 ## Plan local contract checks
@@ -134,13 +209,14 @@ skipping; even complete dependency coverage does not qualify runtime exclusions
 in this pilot. Unknown/new/deleted/renamed paths, missing witnesses or missing
 CTest names also give full.
 
-The JSON retains integration and milestone obligations and reports the hosted
-mode from the unchanged `checks.py` selector. A narrow Python task preflight
-still requires full hosted checks for infrastructure changes. The existing
-docs-only hosted classification is preserved. Integration/milestone plans
-select every configured test; applicability of broader platform/native/docs
-checks follows the verification matrix. No hosted runtime reduction or measured
-time saving is claimed.
+The local planner retains integration and milestone obligations and the legacy
+hosted `docs`/`full` mode. It does not choose the separate hosted native profile
+described [below](#tool-ci). C++ changes still receive full local plans; narrow
+Python task preflight still requires full hosted checks for infrastructure
+changes. Integration/milestone plans select every configured test; applicability
+of broader platform/native/docs checks follows the verification matrix. The
+recorded pilot below predates the hosted file-dialog profile and supplies no
+evidence of its runtime coverage or timing improvement.
 
 The [recorded pilot](measurements/check-plan-pilot-968651a.json) uses 136 actual
 CTest registrations from a Ninja Release configuration with tests enabled and
@@ -166,6 +242,7 @@ existing selector/gate fixtures; `portals.check-plan` registers this driver.
 | Task | Command or target | Changes |
 |---|---|---|
 | Check C++ names | `python tools/check_naming.py <build>` | Runs clang-tidy; does not request fixes |
+| Measure sequential build categories | `python tools/ci/build_phases.py --build-dir <build> --output-dir <new-output>` | Builds targets; writes receipt and Ninja log snapshots |
 | Determine required PR checks | `python tools/ci/checks.py select --base <base> --head <head>` | Reads Git; optionally appends CI output files |
 | Validate completed CI jobs | `python tools/ci/checks.py gate` | Reads `CI_NEEDS` |
 | Build the complete HTML documentation | `cmake --build <build> --target portals_docs` | Generates and finalizes the HTML tree |
@@ -310,13 +387,13 @@ python tools/ci/checks.py select --base origin/main --head HEAD
 
 | Argument | Required/default | Meaning |
 |---|---|---|
-| `select` | Required subcommand | Select `docs` or `full` |
+| `select` | Required subcommand | Select `docs`/`full` and a separate native profile |
 | `--base REF` | Required; no default | Base Git revision already available locally |
 | `--head REF` | Required; no default | Head Git revision already available locally |
 | `-h`, `--help` | Optional on the main parser and each subcommand | Print the corresponding usage |
 
 Requires Git on `PATH` and a current directory inside the intended checkout.
-The exact comparison is `git diff --name-only --no-renames -z <base>...<head> --`:
+The exact comparison is `git diff --name-status --no-renames -z <base>...<head> --`:
 it compares the merge base with the head. The checkout must contain the refs
 and history needed to find that merge base. CI checks out the full history
 and supplies the PR base and head SHAs. The command reads the full Git diff;
@@ -337,14 +414,50 @@ processing script both require `full`.
 
 | Environment variable | Default | Effect |
 |---|---|---|
-| `GITHUB_OUTPUT` | Unset or empty | If nonempty, append `mode=docs` or `mode=full` plus a newline to this UTF-8 file |
+| `GITHUB_OUTPUT` | Unset or empty | Append `mode`, `native_profile`, JSON arrays `targets`/`tests` and `ctest_regex` as UTF-8 output entries |
 | `GITHUB_STEP_SUMMARY` | Unset or empty | If nonempty, append a Markdown heading, selection reason and changed-path count to this UTF-8 file |
 
-Standard output is one JSON object with `mode`, `reason` and `paths`. The files
+Standard output is one JSON object with `mode`, `reason`, `paths`,
+`native_profile`, `targets`, `tests` and the anchored exact-name `ctest_regex`. The files
 above are opened in append mode, so repeated calls append repeated entries.
 Without these variables, no output files are written. A valid selection exits
 `0`, including `full`. Argument errors exit `2`; Git or file-access errors
 terminate unsuccessfully with a Python diagnostic.
+
+### Audited hosted native profiles
+
+The legacy `docs`/`full` mode remains. Within `full`, `native_profile` is either
+`full` or `file-dialog`. The exact path allowlist and test/target mapping live in
+[`hosted_profiles.file-dialog`](../tools/ci/check_contracts.json), separately
+from the conservative local planner's contract registry. Only present regular
+files with Git status exactly `M` qualify. All native paths must be one of:
+
+- `src/models/file_dialog.cpp`;
+- `src/widgets/ui_file_dialog.cpp`;
+- `tests/file_dialog.cpp`;
+- `tests/ui_file_dialog.cpp`;
+- `docs/examples/guide_file_dialog.cpp`.
+
+Recognized documentation changes may accompany them. Headers, shared styles,
+CMake files, workflows, vendor files, unknown paths, additions, deletions,
+renames, missing files and an empty diff retain `native_profile=full`.
+
+Both native profiles retain naming, strict EN/RU docs and Windows MSVC/Linux GCC
+Debug jobs. The focused profile builds `portals_core`, the in-tree
+`portals_consumer` and the mapped test targets. It runs ten exact CTest names:
+`portals.file-dialog`, `portals.ui-file-dialog`, `portals.ui-ref`,
+`portals.ui-layout`, `portals.ui-click`, `portals.ui-scene`,
+`portals.focus-layout`, `portals.style`, `portals.raster_paint` and
+`portals.docs-file-dialog-help`. The workflow checks the configured inventory
+against this exact set before running it, then runs the in-tree consumer
+executable separately. The full profile keeps the complete configured CTest
+suite, package/relocation checks and the separate standalone consumer build/run.
+Release qualification retains its full four-configuration matrix.
+
+Native builds use the [sequential category measurement](#tool-build-phases)
+with two jobs; phase receipts are evidence of that run and do not establish
+coverage of omitted tests. This profile is an implementation candidate;
+no timing improvement is claimed before measured hosted runs.
 
 ### Validate results
 
@@ -367,6 +480,7 @@ sets the variable for its gate step from `toJSON(needs)`.
 |---|---|
 | `changes.result` | `success` |
 | `changes.outputs.mode` | `docs` or `full` |
+| `changes.outputs.native_profile` in `full` mode | `full` or a qualified profile in the hosted registry |
 | `docs.result` | `success` in both modes |
 | `naming.result`, `smoke.result` in `full` mode | Both `success` |
 | `naming.result`, `smoke.result` in `docs` mode | Each `success` or `skipped` |

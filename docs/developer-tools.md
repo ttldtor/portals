@@ -13,6 +13,7 @@ this source revision; the installed SDK and the release HTML may contain an olde
 | Inspect a scrollable illustrated document | `portals_mixed_document_example --seconds 30` | [Mixed source, anchors and viewport](mixed-document.md) |
 | Try file and directory selection | `portals_docs_file_dialog --help` | [Common file dialog](file-dialog.md) |
 | Build the library and run tests | CMake and CTest | [Build and testing commands](developer-tools-build.md) |
+| Measure build categories | `python tools/ci/build_phases.py` | [Sequential build timings](developer-tools-build.md#tool-build-phases) |
 | Check names | `python tools/check_naming.py` | [Naming](developer-tools-build.md#tool-naming) |
 | Select and validate CI checks | `python tools/ci/checks.py` | [CI selection](developer-tools-build.md#tool-ci) |
 | Build and check HTML help | `portals_docs`, then `check_links.py` | [Documentation tools](developer-tools-build.md#tool-documentation) |
@@ -53,6 +54,7 @@ operational inputs. These commands print help without starting the main operatio
 ```powershell
 python tools/docs/finalize_html.py --help
 python tools/ci/checks.py select --help
+python tools/ci/build_phases.py --help
 Get-Help ./tools/native_windows.ps1 -Full
 cmake -DHELP=ON -P tools/quality/performance.cmake
 ./build/tools/portals_mvp_benchmark.exe --help
@@ -73,6 +75,8 @@ are in the linked reference.
 | [tools/benchmarks/check_managed.cmake](../tools/benchmarks/check_managed.cmake) | [Measurements](developer-tools-measure.md) |
 | [tools/check_naming.py](../tools/check_naming.py) | [Build and checks](developer-tools-build.md) |
 | [tools/test_check_naming.py](../tools/test_check_naming.py) | [Naming runner regression tests](developer-tools-build.md#tool-naming) |
+| [tools/ci/build_phases.py](../tools/ci/build_phases.py) | [Sequential build timings](developer-tools-build.md#tool-build-phases) |
+| [tools/ci/test_build_phases.py](../tools/ci/test_build_phases.py) | [Build measurement regression tests](developer-tools-build.md#tool-build-phases) |
 | [tools/ci/checks.py](../tools/ci/checks.py) | [Build and checks](developer-tools-build.md) |
 | [tools/ci/check_plan.py](../tools/ci/check_plan.py) | [Local contract check plans](developer-tools-build.md#tool-check-plan) |
 | [tools/ci/test_check_plan.py](../tools/ci/test_check_plan.py) | [Regression test](developer-tools-build.md#tool-check-plan) |

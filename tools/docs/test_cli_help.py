@@ -23,6 +23,7 @@ class ToolHelpTests(unittest.TestCase):
             ("tools/check_naming.py", [], ["--clang-tidy", "compile_commands.json"]),
             ("tools/ci/checks.py", ["select"], ["--base", "--head", "GITHUB_OUTPUT"]),
             ("tools/ci/checks.py", ["gate"], ["CI_NEEDS"]),
+            ("tools/ci/build_phases.py", [], ["--build-dir", "--output-dir", "--jobs", "--target", "Ninja all graph"]),
             ("tools/docs/check_links.py", [], ["html", "anchor"]),
             ("tools/docs/finalize_html.py", [], ["tag_file", "CMake", "in place"]),
             ("tools/docs/prepare_languages.py", [], ["manifest", "layout", "--output"]),

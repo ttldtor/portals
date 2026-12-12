@@ -2,7 +2,7 @@
 
 [Английская версия](../developer-tools-build.md)
 
-Здесь описаны проверка имён, выбор проверок CI и обработка HTML. Команды
+Здесь описаны измерения сборки, проверка имён, выбор проверок CI и обработка HTML. Команды
 PowerShell выполняются из корня репозитория. Нужен Python 3.10 или новее;
 эти Python-скрипты используют стандартную библиотеку. Пути сборки в примерах
 можно заменить своими.
@@ -63,6 +63,85 @@ python tools/docs/architecture_test.py
 source references в закреплённой Git-ревизии, геометрию SVG и автономные ресурсы.
 Код завершения соответствует unittest; CLI-проверки используют временные
 каталоги. Browser-проверка и независимое fact review выполняются отдельно.
+
+<a id="tool-build-phases-ru"></a>
+## Измерить категории сборки
+
+[`tools/ci/build_phases.py`](../../tools/ci/build_phases.py) последовательно
+измеряет фазы `library`, `examples`, `tests` и `tools` в одном настроенном дереве
+Ninja или Ninja Multi-Config, затем отдельно завершает полный набор целей.
+Сначала настройте дерево; утилита сама его не очищает. Создайте запрос `codemodel-v2` **до
+конфигурирования** измеряемого дерева; формат описан в
+[CMake File API](https://cmake.org/cmake/help/latest/manual/cmake-file-api.7.html).
+Пример для developer shell, где доступен компилятор выбранного preset:
+
+```powershell
+$buildDir = 'build/windows-msvc-debug'
+$query = Join-Path $buildDir '.cmake/api/v1/query/client-portals-ci/codemodel-v2'
+New-Item -ItemType Directory -Force (Split-Path $query) | Out-Null
+New-Item -ItemType File -Force $query | Out-Null
+cmake --preset windows-msvc-debug
+python tools/ci/build_phases.py --build-dir $buildDir --output-dir build/build-timings
+python tools/ci/build_phases.py --help
+python -m unittest discover -s tools/ci -p test_build_phases.py -v
+```
+
+Для измерения чистой сборки библиотеки используйте новое настроенное дерево.
+Последующие фазы используют её результаты и могут собирать дополнительные
+зависимости: это добавочная стоимость, а не независимые чистые сборки.
+Повторный запуск в прогретом дереве измеряет именно это состояние. Во время
+измерения не запускайте другие процессы, записывающие в дерево или лог Ninja.
+
+| Аргумент | Назначение | По умолчанию |
+| --- | --- | --- |
+| `--build-dir DIR` | Настроенное дерево с соответствующим ответом codemodel-v2 и кэшем CMake | Обязательный |
+| `--output-dir DIR` | Каталог для `receipt.json` и снимков лога; существующие выходные файлы отклоняются | Обязательный |
+| `--config NAME` | Точное имя конфигурации из codemodel | Обязателен при неоднозначной конфигурации |
+| `--jobs N` | Положительный предел параллельных заданий сборки | `2` |
+| `--phases PHASE ...` | Подмножество `library examples tests tools`, всегда в этом порядке | Все четыре |
+| `--target NAME` | Точная классифицируемая цель; повторяется для нескольких целей, включая исключённые из `all` | Цели, достижимые в графе Ninja `all` |
+
+Например, добавьте `--phases library examples tests`, чтобы исключить фазу tools,
+либо `--target portals_core --target portals_consumer` для измерения этих целей
+и их зависимостей. Явные цели должны относиться к запрошенным фазам.
+Граф по умолчанию исключает отрицательные fixtures с `EXCLUDE_FROM_ALL`.
+Категории определяются по типу цели и путям исходников из File API, а не по
+вручную составленному списку. Неподдерживаемый генератор, неизвестная или
+неоднозначная категория executable, отсутствующая либо несоответствующая модель
+приводят к ошибке с диагностикой.
+
+При выборе целей по умолчанию и всех четырёх фаз после категорий выполняется
+отдельная измеряемая команда `cmake --build ... --target all`. Запись
+в `phases[]` с `phase: finalize-all` и `targets: ["all"]` отдельно сохраняет
+команду, код завершения, календарное время в секундах и прирост лога Ninja;
+снимок записывается в `ninja-finalize-all.log`. Поле `all_verification.status`
+содержит `passed`, `failed` или `not_run` с причиной ошибки или пропуска. Она учитывает служебные действия системы
+сборки и custom `ALL`: проверки glob в CMake могут запускать обслуживание даже
+при актуальных скомпилированных целях. В завершающей фазе не должно компилироваться
+ни одного оставшегося object file. Дополнительная компиляция C++ означает ошибку
+полноты классификации, а не незаметное добавление времени к одной из категорий.
+При явных `--target` и подмножествах `--phases` эта проверка всего дерева
+пропускается, а ограниченная область записывается в receipt. Время завершения
+не относится ко времени библиотеки, примеров или тестов.
+
+Утилита создаёт выходной каталог и JSON receipt с данными toolchain,
+конфигурацией, командами, календарным временем фаз в секундах, кодами завершения,
+приростом числа скомпилированных object files и размерами артефактов выбранных
+целей в байтах. После непустой фазы существующий `.ninja_log` сохраняется как
+`ninja-<phase>.log`. Отсутствующий артефакт обозначается null; общий артефакт
+может учитываться у нескольких целей. Object files относятся к категориям по
+выходным путям; generated/external outputs могут остаться без категории.
+Ни эти количества, ни календарное время не измеряют CPU time. Перезаписанный
+или повреждённый лог Ninja не позволяет вычислить прирост и даёт ошибку
+диагностики. При отказе сборки receipt сохраняет результаты выполненных фаз;
+последующие фазы не запускаются.
+
+`--help`/`-h` доступен без рабочих входов, ничего не запускает и не записывает.
+Коды завершения: `0` — успех; положительный код неудачной команды сборки — её
+отказ; `1` — ошибка модели/данных, диагностики или I/O; `2` — неверные аргументы
+CLI. Workflow PR сохраняет receipts и снимки логов обеих native Debug jobs.
+Это кандидат реализации измерений; утверждать улучшение времени можно только
+после получения измеренных результатов CI.
 
 <a id="tool-check-plan-ru"></a>
 ## Составить локальный contract check plan
@@ -129,12 +208,14 @@ unbuilt/unobserved coverage записывается и не разрешает 
 dependency coverage в этом пилоте не обосновывает runtime exclusions.
 Unknown/new/deleted/renamed paths, missing witnesses и CTest names также дают full.
 
-JSON сохраняет обязанности integration/milestone и hosted mode из неизменённого
-`checks.py`. Узкий Python task preflight по-прежнему требует full hosted checks
-для infrastructure changes. Существующий docs-only hosted режим сохранён.
-Integration/milestone plans выбирают все настроенные tests; применимость более
-широких platform/native/docs checks определяется матрицей. Сокращение hosted
-runtime matrix и измеренная экономия времени не заявляются.
+Локальный planner сохраняет обязанности integration/milestone и прежний hosted
+mode `docs`/`full`. Он не выбирает отдельный hosted native profile, описанный
+[ниже](#tool-ci-ru). Изменения C++ по-прежнему получают полный локальный plan;
+узкий Python task preflight требует full hosted checks для infrastructure
+changes. Integration/milestone plans выбирают все настроенные tests;
+применимость более широких platform/native/docs checks определяется матрицей.
+Записанный ниже pilot предшествует hosted-профилю file-dialog и не подтверждает
+ни его runtime coverage, ни улучшение времени.
 
 [Записанный pilot](../measurements/check-plan-pilot-968651a.json) использует 136
 реально зарегистрированных CTest-проверок в Ninja Release: tests включены,
@@ -160,6 +241,7 @@ selector/gate fixtures; `portals.check-plan` — этот driver.
 | Задача | Команда или цель | Что изменяет |
 |---|---|---|
 | Проверить имена в C++ | `python tools/check_naming.py <build>` | Запускает clang-tidy без запроса исправлений |
+| Измерить категории сборки | `python tools/ci/build_phases.py --build-dir <build> --output-dir <new-output>` | Собирает цели; записывает receipt и снимки лога Ninja |
 | Определить проверки PR | `python tools/ci/checks.py select --base <base> --head <head>` | Читает Git; при заданных переменных дописывает файлы вывода CI |
 | Проверить результаты CI | `python tools/ci/checks.py gate` | Читает `CI_NEEDS` |
 | Собрать полный HTML справки | `cmake --build <build> --target portals_docs` | Создаёт и обрабатывает дерево HTML |
@@ -311,14 +393,14 @@ python tools/ci/checks.py select --base origin/main --head HEAD
 
 | Аргумент | Обязательность / значение по умолчанию | Назначение |
 |---|---|---|
-| `select` | Обязательная подкоманда | Выбрать `docs` или `full` |
+| `select` | Обязательная подкоманда | Выбрать `docs`/`full` и отдельный native profile |
 | `--base REF` | Обязательный; значения по умолчанию нет | Базовая ревизия Git, уже доступная локально |
 | `--head REF` | Обязательный; значения по умолчанию нет | Проверяемая ревизия Git, уже доступная локально |
 | `-h`, `--help` | Есть у основного парсера и каждой подкоманды | Показать соответствующую справку |
 
 Нужен Git в `PATH`; текущий каталог должен находиться внутри нужной копии
 репозитория. Точное сравнение:
-`git diff --name-only --no-renames -z <base>...<head> --`. Оно сравнивает
+`git diff --name-status --no-renames -z <base>...<head> --`. Оно сравнивает
 общего предка с проверяемой ревизией. Локально должны быть обе ревизии и
 история, необходимая для поиска общего предка. CI загружает полную историю
 и передаёт SHA базовой и проверяемой ревизий PR. Команда читает полный diff
@@ -341,15 +423,52 @@ Git, без постраничного списка изменённых фай�
 
 | Переменная окружения | По умолчанию | Действие |
 |---|---|---|
-| `GITHUB_OUTPUT` | Не задана или пуста | При непустом значении дописать `mode=docs` или `mode=full` и перевод строки в этот UTF-8 файл |
+| `GITHUB_OUTPUT` | Не задана или пуста | Дописать `mode`, `native_profile`, JSON-массивы `targets`/`tests` и `ctest_regex` в UTF-8 файл вывода |
 | `GITHUB_STEP_SUMMARY` | Не задана или пуста | При непустом значении дописать в этот UTF-8 файл Markdown-заголовок, причину выбора и число изменённых путей |
 
-В стандартный вывод записывается один JSON-объект с полями `mode`, `reason`
-и `paths`. Указанные файлы открываются на добавление: повторные вызовы
+В стандартный вывод записывается один JSON-объект с полями `mode`, `reason`,
+`paths`, `native_profile`, `targets`, `tests` и регулярным выражением
+`ctest_regex` с привязкой к полному имени проверки. Указанные файлы открываются на добавление: повторные вызовы
 добавляют повторные записи. Без этих переменных файлы вывода не создаются.
 Успешный выбор завершается с кодом `0`, в том числе при выборе `full`.
 Ошибки аргументов дают `2`; ошибки Git и доступа к файлам завершают скрипт
 неуспешно с диагностикой Python.
+
+### Проверяемые hosted native profiles
+
+Прежние режимы `docs`/`full` сохраняются. Внутри `full` поле `native_profile`
+выбирает `full` либо `file-dialog`. Точный список путей и соответствие
+проверок/целей находятся в
+[`hosted_profiles.file-dialog`](../../tools/ci/check_contracts.json), отдельно
+от реестра консервативного локального planner. Подходят только существующие
+обычные файлы со статусом Git точно `M`. Все native-пути должны входить в список:
+
+- `src/models/file_dialog.cpp`;
+- `src/widgets/ui_file_dialog.cpp`;
+- `tests/file_dialog.cpp`;
+- `tests/ui_file_dialog.cpp`;
+- `docs/examples/guide_file_dialog.cpp`.
+
+Вместе с ними допустимы известные изменения документации. Заголовки, общие
+стили, файлы CMake, workflows, vendor, неизвестные пути, добавления, удаления,
+переименования, отсутствующие файлы и пустой diff сохраняют `native_profile=full`.
+
+Оба native profiles сохраняют naming, строгую EN/RU документацию и задания
+Windows MSVC/Linux GCC Debug. Узкий профиль собирает `portals_core`, in-tree
+`portals_consumer` и указанные в реестре test targets. Он запускает десять
+точных имён CTest: `portals.file-dialog`, `portals.ui-file-dialog`,
+`portals.ui-ref`, `portals.ui-layout`, `portals.ui-click`, `portals.ui-scene`,
+`portals.focus-layout`, `portals.style`, `portals.raster_paint` и
+`portals.docs-file-dialog-help`. Перед запуском workflow сверяет этот точный
+набор с настроенным inventory, затем отдельно запускает in-tree consumer.
+Полный профиль сохраняет весь настроенный CTest, package/relocation checks
+и отдельную сборку/запуск standalone consumer. Release qualification сохраняет
+полную матрицу из четырёх конфигураций.
+
+Native-сборки используют [последовательное измерение категорий](#tool-build-phases-ru)
+с двумя заданиями; receipts подтверждают конкретный запуск, но не прохождение
+исключённых тестов. Профиль — кандидат реализации; улучшение времени до
+измеренных hosted-запусков не заявляется.
 
 ### Проверить результаты
 
@@ -373,6 +492,7 @@ try {
 |---|---|
 | `changes.result` | `success` |
 | `changes.outputs.mode` | `docs` или `full` |
+| `changes.outputs.native_profile` в режиме `full` | `full` или допустимый профиль из hosted registry |
 | `docs.result` | `success` в обоих режимах |
 | `naming.result`, `smoke.result` в режиме `full` | Оба `success` |
 | `naming.result`, `smoke.result` в режиме `docs` | Каждое — `success` или `skipped` |
