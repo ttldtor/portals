@@ -82,7 +82,8 @@ struct ImageSink : CellSink, RasterPaintContext {
 };
 
 void compatibilityAndOwnership() {
-  static_assert(std::variant_size_v<RenderCommand> == 2);
+  static_assert(
+    std::is_same_v<RenderCommand, std::variant<TextCommand, FillCommand, ShadowCommand, TexturedShadowCommand>>);
   static_assert(!std::is_convertible_v<CellRect, CanvasPixelRect>);
   static_assert(!std::is_convertible_v<ImagePixelRect, CanvasPixelRect>);
 
