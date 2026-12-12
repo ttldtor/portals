@@ -62,9 +62,10 @@ with `GITHUB_TOKEN` does not itself trigger a push workflow; `workflow_dispatch`
 is an exception to that restriction. See [GitHub token event rules](https://docs.github.com/en/actions/concepts/security/github_token).
 
 The release workflow verifies Windows/Linux builds and package consumers before
-publication. It also calls the reusable WASM workflow with
-`checkout_ref: needs.prepare.outputs.commit` and `full_matrix: true`, requiring
-both WASM Debug and Release at that exact commit before `publish` can run.
+publication. Both WASM Debug and Release must also have passed at that exact
+commit before `publish` can run. Normally it calls the reusable WASM workflow
+with `checkout_ref: needs.prepare.outputs.commit` and `full_matrix: true`;
+the validated qualification-reuse path below may instead provide that proof.
 A lightweight release-preparation PR does not replace these release checks. RC releases are prereleases and never become `latest`. A qualifying
 release includes a versioned HTML archive. The live documentation site updates independently from main through Actions Pages.
 
@@ -84,6 +85,37 @@ Manual runs default to build-only. A release-start workflow failure after mergin
 can be rerun from the Actions page; an existing tag must still identify the same
 merge commit. The publisher verifies existing assets and refuses to replace
 changed bytes. A pushed `v*` tag also remains a supported manual release trigger.
+
+### Reuse exact-source qualification for a packaging repair
+
+Manual `release.yml` dispatch accepts optional `qualification_run_id` (empty by
+default). Leaving it empty retains the full native, naming and WASM validation
+path. Supplying it requests reuse of completed qualification from the official
+release workflow in the same repository at exactly the tag's source commit.
+It does not move the tag, change the version or waive a validation gate.
+Set `$qualificationRunId` to the verified positive Actions run ID and append
+`-f qualification_run_id=$qualificationRunId` to the build-only manual command
+above. An unverified or ineligible run makes preparation fail.
+
+The verifier requires successful prepare, naming, all four native configuration
+jobs and both WASM configurations. It rejects PR/fork runs, another source
+commit, cancellation, partial or malformed evidence. A failed packaging job in
+the earlier run does not by itself invalidate its completed qualification.
+The latest run attempt is checked against its attempt-specific jobs;
+four unique, nonexpired native receipt artifacts must match the source, tag,
+platform, configuration and toolchain. Downloads use the verified immutable
+artifact IDs, not names that a later attempt could replace. See the
+[qualification verifier reference](developer-tools-release.md#tool-release-qualification).
+
+The repair still compiles and packages the SDK afresh from a `git archive` of
+the unchanged tagged source. Fixed packaging tools come from a separate checkout
+pinned to `github.workflow_sha`; `SOURCE_DIR` HEAD and the release tag remain at
+the source commit. The bundle manifest records the separate tool revision as
+`bundleToolingCommit`. See [GitHub's workflow commit variable](https://docs.github.com/en/actions/reference/workflows-and-actions/variables).
+Old native qualification artifacts supply evidence, not a prebuilt replacement
+SDK. Fresh package, relocation/consumer checks, assembly and publication checks
+must pass, together with the verified reused WASM proof or fresh WASM validation.
+No timing improvement follows merely from selecting this path.
 
 ## Release assets and compatibility
 

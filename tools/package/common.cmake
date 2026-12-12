@@ -5,6 +5,12 @@
 # Shared, build-independent validation for bundle creation and fresh unpack tests.
 cmake_minimum_required(VERSION 3.24)
 
+# Targets needed by the installed SDK, examples and documentation.
+function(bundleBuildTargets output)
+  set(${output} portals_core portals_sixel portals_dashboard portals_gallery
+    portals_custom_widget portals_editor_history portals_click_handlers portals_docs PARENT_SCOPE)
+endfunction()
+
 function(bundleStageConsumer source destination)
   file(COPY "${source}/tests/package_consumer/" DESTINATION "${destination}")
   # Keep complete guide sources beside the consumer targets without a second file list to maintain.

@@ -16,7 +16,16 @@
     "tools/ci/test_checks.py",
     "tools/ci/test_naming_selection.py",
     ".github/workflows/wasm.yml",
-    ".github/workflows/release.yml"
+    ".github/workflows/release.yml",
+    "tools/package/bundle.cmake",
+    "tools/package/common.cmake",
+    "tests/bundle_script_test.cmake",
+    "tools/release/qualification.py",
+    "tools/ci/test_release_qualification.py"
+  ],
+  "hosted_tooling_additions": [
+    "tools/release/qualification.py",
+    "tools/ci/test_release_qualification.py"
   ],
   "hosted_profiles": {
     "file-dialog": {

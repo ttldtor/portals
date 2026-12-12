@@ -30,6 +30,7 @@
 | Собрать переносимый комплект | `tools/package/bundle.ps1` или `bundle.cmake` | [Упаковка](developer-tools-release.md) |
 | Запустить пример из комплекта | Входящие в комплект `run.ps1` / `run.sh` | [Скрипты запуска](developer-tools-release.md) |
 | Подготовить PR релиза | `tools/release/start.ps1` или `start.py` | [Подготовка релиза](developer-tools-release.md) |
+| Проверить повторно используемую квалификацию | `python tools/release/qualification.py --help` | [Квалификация выпуска](developer-tools-release.md#tool-release-qualification-ru) |
 | Собрать и опубликовать файлы релиза | Workflow релиза | [Помощники CI](developer-tools-release.md) |
 
 ## Как читать команды
@@ -55,6 +56,7 @@
 ```powershell
 python tools/docs/finalize_html.py --help
 python tools/ci/checks.py select --help
+python tools/release/qualification.py --help
 python tools/ci/build_phases.py --help
 Get-Help ./tools/native_windows.ps1 -Full
 cmake -DHELP=ON -P tools/quality/performance.cmake
@@ -81,6 +83,7 @@ cmake -DHELP=ON -P tools/quality/performance.cmake
 | [tools/ci/checks.py](../../tools/ci/checks.py) | [Сборка и проверки](developer-tools-build.md) |
 | [tools/ci/check_plan.py](../../tools/ci/check_plan.py) | [Локальный contract check plan](developer-tools-build.md#tool-check-plan-ru) |
 | [tools/ci/test_check_plan.py](../../tools/ci/test_check_plan.py) | [Регрессионная проверка](developer-tools-build.md#tool-check-plan-ru) |
+| [tools/ci/test_release_qualification.py](../../tools/ci/test_release_qualification.py) | [Регрессионные тесты проверки квалификации](developer-tools-release.md#tool-release-qualification-ru) |
 | [tools/ci/test_checks.py](../../tools/ci/test_checks.py) | [Регрессионный тест](developer-tools-build.md) |
 | [tools/docs/check_links.py](../../tools/docs/check_links.py) | [Сборка и проверки](developer-tools-build.md) |
 | [tools/docs/architecture.py](../../tools/docs/architecture.py) | [Exports архитектуры](developer-tools-build.md#tool-architecture-ru) |
@@ -100,6 +103,7 @@ cmake -DHELP=ON -P tools/quality/performance.cmake
 | [tools/quality/test_change_impact.py](../../tools/quality/test_change_impact.py) | [Регрессионная проверка](developer-tools-measure.md#tool-change-impact-ru) |
 | [tools/quality/readability.cmake](../../tools/quality/readability.cmake) | [Измерения](developer-tools-measure.md) |
 | [tools/release/metadata.py](../../tools/release/metadata.py) | [Упаковка и выпуск](developer-tools-release.md) |
+| [tools/release/qualification.py](../../tools/release/qualification.py) | [Проверка квалификации выпуска](developer-tools-release.md#tool-release-qualification-ru) |
 | [tools/release/package.cmake](../../tools/release/package.cmake) | [Упаковка и выпуск](developer-tools-release.md) |
 | [tools/release/publish.py](../../tools/release/publish.py) | [Упаковка и выпуск](developer-tools-release.md) |
 | [tools/release/start.ps1](../../tools/release/start.ps1) | [Упаковка и выпуск](developer-tools-release.md) |

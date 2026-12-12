@@ -14,7 +14,9 @@ Required:
   WORK_DIR         New absolute staging directory outside SOURCE_DIR.
   OUTPUT_ARCHIVE   New absolute .zip (Windows) or .tar.gz (Linux), outside WORK_DIR.
 Optional -D settings:
-  SOURCE_REVISION=HEAD   Git revision resolved to a commit; excludes uncommitted edits.
+  SOURCE_REVISION=HEAD   Source Git revision archived for the SDK; excludes uncommitted edits.
+  TOOLING_REVISION      Optional 40-hex commit matching this script checkout HEAD;
+                        bundle.cmake and common.cmake must match that commit.
   GENERATOR=Ninja       CMake generator.
   PARALLEL=2            Positive integer build parallelism (no explicit upper bound).
   MSVC_RUNTIME_LIBRARY=MultiThreaded  Windows: MultiThreaded or MultiThreadedDLL.
@@ -90,6 +92,22 @@ else()
   find_program(DEPENDENCY_INSPECTOR NAMES ldd REQUIRED)
 endif()
 find_program(GIT_EXECUTABLE NAMES git REQUIRED)
+# Tooling can come from a different checkout than the archived release source.
+execute_process(COMMAND "${GIT_EXECUTABLE}" -C "${CMAKE_CURRENT_LIST_DIR}" rev-parse --verify HEAD
+  RESULT_VARIABLE toolingResult OUTPUT_VARIABLE bundleToolingCommit OUTPUT_STRIP_TRAILING_WHITESPACE)
+string(LENGTH "${bundleToolingCommit}" toolingCommitLength)
+if(NOT toolingResult EQUAL 0 OR NOT toolingCommitLength EQUAL 40 OR
+    NOT bundleToolingCommit MATCHES "^[0-9a-f]+$")
+  message(FATAL_ERROR "Cannot resolve bundle tooling checkout HEAD")
+endif()
+if(DEFINED TOOLING_REVISION AND NOT "${TOOLING_REVISION}" STREQUAL "${bundleToolingCommit}")
+  message(FATAL_ERROR "TOOLING_REVISION must be the 40-hex bundle tooling checkout HEAD")
+endif()
+execute_process(COMMAND "${GIT_EXECUTABLE}" -C "${CMAKE_CURRENT_LIST_DIR}" diff --quiet HEAD -- bundle.cmake common.cmake
+  RESULT_VARIABLE toolingDirty)
+if(NOT toolingDirty EQUAL 0)
+  message(FATAL_ERROR "Bundle tooling scripts differ from their committed HEAD")
+endif()
 execute_process(COMMAND "${GIT_EXECUTABLE}" -C "${SOURCE_DIR}" rev-parse --verify --end-of-options
   "${SOURCE_REVISION}^{commit}" RESULT_VARIABLE gitResult OUTPUT_VARIABLE commit OUTPUT_STRIP_TRAILING_WHITESPACE)
 if(NOT gitResult EQUAL 0 OR NOT commit MATCHES "^[0-9a-f]+$")
@@ -157,8 +175,9 @@ cmake_host_system_information(RESULT hostArchitecture QUERY OS_PLATFORM)
 if(NOT hostArchitecture MATCHES "^(AMD64|amd64|x86_64|X86_64)$")
   message(FATAL_ERROR "Bundle requires an x64 host, found ${hostArchitecture}")
 endif()
+bundleBuildTargets(buildTargets)
 bundleRun("${CMAKE_COMMAND}" --build "${build}" --config Release --parallel "${PARALLEL}"
-  --target portals_dashboard portals_gallery portals_custom_widget portals_editor_history portals_click_handlers portals_docs)
+  --target ${buildTargets})
 file(MAKE_DIRECTORY "${payload}/bin" "${payload}/docs/html" "${payload}/install"
   "${payload}/examples/external-consumer" "${payload}/licenses" "${payload}/data")
 bundleRun("${CMAKE_COMMAND}" --install "${build}" --config Release --prefix "${payload}/install")
@@ -235,7 +254,7 @@ endif()
 cmake_host_system_information(RESULT osName QUERY OS_NAME)
 cmake_host_system_information(RESULT osRelease QUERY OS_RELEASE)
 set(manifest "{\"schema_version\":1}")
-foreach(field IN ITEMS commit sourceArchiveHash platform osName osRelease CMAKE_CXX_COMPILER
+foreach(field IN ITEMS commit sourceArchiveHash bundleToolingCommit platform osName osRelease CMAKE_CXX_COMPILER
     CMAKE_CXX_COMPILER_ID CMAKE_CXX_COMPILER_VERSION CMAKE_C_COMPILER CMAKE_C_COMPILER_ID
     CMAKE_C_COMPILER_VERSION MSVC_RUNTIME_LIBRARY libcVersion GENERATOR linkStatus)
   bundleJsonQuote(value "${${field}}")
