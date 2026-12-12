@@ -54,9 +54,11 @@ UNC paths can also be entered directly in Path.
 
 **Find** matches a substring in names across the entire current directory, using
 Unicode case folding for both folders and files. Press Enter to apply the query
-and **Clear** to remove it. **Types**, shown when suffixes are configured, switches
-between supported suffixes and all files independently of the applied name query
-and its unfinished editor draft. New directory navigation clears the query.
+and **Clear** to remove it. In file mode with configured suffixes, one button
+shows the active policy: **File types: Supported** applies the configured suffix list;
+**File types: All** bypasses it. Activate the button to switch policies without
+changing the applied name query or submitting its unfinished editor draft.
+New directory navigation clears the query.
 
 **First**, **Previous** and **Next** appear only when paging is needed. A count or
 row range describes the retained page, rather than a directory total; `+` in a
@@ -85,6 +87,10 @@ required object type on the worker.
 right of the footer. The optional suffix policy is ASCII case-insensitive;
 explicit selection itself is not restricted by that filter.
 
+The message line sits below the action buttons. It reports loading, recoverable
+errors or **No matching items**. A normal ready listing has no status message;
+the file-type policy remains visible in its button.
+
 ### Adapt to the terminal
 
 Wide panels place Places beside a list with **Name** and **Type** columns. Type
@@ -95,8 +101,8 @@ their native identity remains intact.
 
 The list adapts from one to eighteen rows according to the retained entries and
 available space. A short list does not reserve a tall empty area, and a single-page
-listing hides the page actions while retaining its position and status. The
-panel defaults to a maximum 116×36 cells and shrinks to the available terminal.
+listing hides the page actions while retaining its position. The panel defaults
+to a maximum 116×36 cells and shrinks to the available terminal.
 Explicit `DialogOptions` caps remain authoritative.
 
 Drive discovery uses the worker-side

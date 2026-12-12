@@ -6,6 +6,7 @@
 #include <portals/ui_file_dialog.hpp>
 
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
@@ -854,6 +855,33 @@ TEST_CASE("directory footer can choose current folder despite an automatically s
   CHECK(*fixture.results.front().path == fixture.root);
 }
 
+TEST_CASE("folder mode omits irrelevant file types and keeps its native selection actions visible") {
+  Fixture fixture(FileDialogMode::SELECT_DIRECTORY, false, 2048, {".pdf"});
+
+  fixture.resize({48, 18});
+  fixture.load();
+  CHECK_FALSE(fixture.visible(fixture.button("File types: Supported", false)));
+
+  for (const auto caption : {"Current folder", "Select folder", "Cancel"}) {
+    const auto geometry = take(fixture.app->tree().inspect(fixture.button(caption))).geometry;
+
+    CHECK(geometry.valid);
+    CHECK(geometry.surface.size().height == 1);
+    CHECK(geometry.clip.contains(geometry.surface));
+  }
+
+  fixture.key(InputKey::ENTER); // A listed native directory remains navigable with an irrelevant suffix policy.
+  fixture.finishLatest();
+  CHECK(fixture.hasLabel("No matching items"));
+  CHECK_FALSE(fixture.hasLabel("Enter"));
+  CHECK_FALSE(fixture.hasLabel("Esc"));
+  fixture.clickButton("Current folder");
+  fixture.finishLatest();
+  REQUIRE(fixture.results.size() == 1);
+  REQUIRE(fixture.results.back().path);
+  CHECK(*fixture.results.back().path == fixture.root / "empty");
+}
+
 TEST_CASE("directory Select still chooses the selected child instead of current folder") {
   Fixture fixture(FileDialogMode::SELECT_DIRECTORY);
 
@@ -1295,7 +1323,7 @@ TEST_CASE("Up into an unvisited parent retains All files policy") {
   std::ofstream(extra) << "original fixture";
   take(fixture.chooser.open(fixture.root / "empty"));
   fixture.finishLatest();
-  fixture.clickButton("Types");
+  fixture.clickButton("File types: Supported");
   fixture.finishLatest();
   fixture.clickButton("Up");
   fixture.finishLatest();
@@ -1733,19 +1761,19 @@ TEST_CASE("Types preserves the applied query and separate Find draft while resta
   const auto jobs = fixture.executor.jobs.size();
 
   fixture.executor.reject = true;
-  fixture.clickButton("Types");
+  fixture.clickButton("File types: Supported");
   CHECK(fixture.executor.jobs.size() == jobs);
   CHECK(fixture.editorText("Find") == "unsubmitted query draft");
   CHECK(fixture.hasLabel("Page 2"));
   fixture.executor.reject = false;
-  fixture.clickButton("Types");
+  fixture.clickButton("File types: Supported");
   fixture.finishLatest();
   CHECK(fixture.editorText("Find") == "unsubmitted query draft");
   take(fixture.app->tree().read(take(fixture.app->router().focused()), [&](const Widget &widget) {
     CHECK(dynamic_cast<const Control *>(&widget) == nullptr);
     CHECK(dynamic_cast<const LineEdit *>(&widget) == nullptr);
   }));
-  CHECK(fixture.hasLabel("All files"));
+  CHECK(fixture.visible(fixture.button("File types: All")));
   CHECK(fixture.hasLabel("Page 1 | 1-2 / 2+"));
   CHECK_FALSE(take(fixture.app->tree().inspect(fixture.button("Previous"))).enabled);
   const auto firstPage = fixture.paintedRows();
@@ -1760,9 +1788,9 @@ TEST_CASE("Types preserves the applied query and separate Find draft while resta
   fixture.finishLatest();
   CHECK(fixture.hasLabel("Page 3 | 1-1 / 1"));
   CHECK(fixture.paintedRows().find("item-4.bin") != std::string::npos);
-  fixture.clickButton("Types");
+  fixture.clickButton("File types: All");
   fixture.finishLatest();
-  CHECK(fixture.hasLabel("Supported"));
+  CHECK(fixture.visible(fixture.button("File types: Supported")));
   CHECK(fixture.hasLabel("Page 1"));
   CHECK(fixture.editorText("Find") == "item-");
   fixture.clickButton("Next");
@@ -1770,12 +1798,12 @@ TEST_CASE("Types preserves the applied query and separate Find draft while resta
   CHECK(fixture.hasLabel("Page 2"));
   CHECK_FALSE(take(fixture.app->tree().inspect(fixture.button("Next"))).enabled);
   CHECK(fixture.paintedRows().find("item-4.bin") == std::string::npos);
-  fixture.clickButton("Types");
+  fixture.clickButton("File types: Supported");
   fixture.focusEditor("Find");
   fixture.input(KeyEvent{InputKey::CHARACTER, U'a', {.control = true}, KeyAction::PRESS});
   fixture.input(PasteInputEvent{"newer draft during type change"});
   fixture.finishLatest();
-  CHECK(fixture.hasLabel("All files"));
+  CHECK(fixture.visible(fixture.button("File types: All")));
   CHECK(fixture.editorText("Find") == "newer draft during type change");
   CHECK(take(fixture.app->router().focused()) == fixture.editor("Find"));
 }
@@ -1820,6 +1848,19 @@ TEST_CASE("Explorer single-entry layouts stay compact and keep Places and primar
     CHECK(cancel.surface.origin().x < open.surface.origin().x);
     CHECK(fixture.editorText("Name") == "single.pdf");
     CHECK_FALSE(fixture.hasLabel("Cannot prepare directory view"));
+    CHECK_FALSE(fixture.hasLabel("Enter"));
+    CHECK_FALSE(fixture.hasLabel("Esc"));
+    CHECK_FALSE(fixture.hasLabel("Tab"));
+
+    const auto path = take(fixture.app->tree().inspect(fixture.editor("Path"))).geometry.surface;
+    const auto find = take(fixture.app->tree().inspect(fixture.editor("Find"))).geometry.surface;
+    const auto name = take(fixture.app->tree().inspect(fixture.editor("Name"))).geometry.surface;
+
+    CHECK(path.origin().x == find.origin().x);
+    CHECK(path.origin().x == name.origin().x);
+    CHECK(find.origin().y == path.origin().y + 3); // Path/navigation, then one section gap.
+    CHECK(open.surface.origin().y == name.origin().y + 1);
+    CHECK(rowBounds.origin().y == find.origin().y + (viewport.width >= 100 ? 2 : 1));
 
     if (viewport.width >= 100)
       CHECK(home.origin().x < rowBounds.origin().x);
@@ -1838,7 +1879,7 @@ TEST_CASE("Explorer single-entry layouts stay compact and keep Places and primar
   }
 }
 
-TEST_CASE("Explorer paints distinct surfaces and a real primary action without application styling") {
+TEST_CASE("Explorer paints a unified surface with subtle fields and a real primary action") {
   for (unsigned theme = 0; theme < 3; ++theme) {
     Fixture fixture;
 
@@ -1847,24 +1888,110 @@ TEST_CASE("Explorer paints distinct surfaces and a real primary action without a
 
     fixture.resize({144, 36});
     fixture.load();
+
+    std::vector<Node<Widget>> pending{fixture.layer.node()};
+    Node<Widget> heading;
+
+    for (std::size_t index = 0; index < pending.size(); ++index) {
+      const auto node = pending[index];
+
+      if (!fixture.visible(node))
+        continue;
+
+      bool matches{};
+
+      take(fixture.app->tree().read(node, [&](const Widget &widget) {
+        const auto *label = dynamic_cast<const Label *>(&widget);
+
+        matches = label && label->text().bytes() == "Type";
+      }));
+
+      if (matches) {
+        heading = node;
+
+        break;
+      }
+
+      const auto snapshot = take(fixture.app->tree().inspect(node));
+
+      pending.insert(pending.end(), snapshot.children.begin(), snapshot.children.end());
+    }
+
+    REQUIRE(heading != Node<Widget>{});
+
+    const auto headingGeometry = take(fixture.app->tree().inspect(heading)).geometry;
     const auto rows = take(fixture.app->router().focused());
+    bool focusedList{};
+
+    take(fixture.app->tree().read(rows, [&](const Widget &widget) {
+      focusedList = dynamic_cast<const SizedWidget *>(&widget) && !dynamic_cast<const Layout *>(&widget) &&
+                    !dynamic_cast<const Control *>(&widget) && !dynamic_cast<const LineEdit *>(&widget);
+    }));
+
     const auto rowBounds = take(fixture.app->tree().inspect(rows)).geometry.surface;
     const auto path = take(fixture.app->tree().inspect(fixture.editor("Path"))).geometry.surface;
+    const auto find = take(fixture.app->tree().inspect(fixture.editor("Find"))).geometry.surface;
+    const auto name = take(fixture.app->tree().inspect(fixture.editor("Name"))).geometry.surface;
     const auto open = take(fixture.app->tree().inspect(fixture.button("Open"))).geometry.surface;
     const auto cancel = take(fixture.app->tree().inspect(fixture.button("Cancel"))).geometry.surface;
     auto frame = fixture.paintedDialog();
     const auto inputCell = take(frame.at(path.origin()));
-    const auto headingCell = take(frame.at({rowBounds.origin().x, rowBounds.origin().y - 1}));
+    const auto guessedHeading = CellPoint{rowBounds.origin().x, rowBounds.origin().y - 1};
+    const auto guessedCell = take(frame.at(guessedHeading));
+    const auto headingCell = take(frame.at(headingGeometry.surface.origin()));
     const auto listCell = take(frame.at({rowBounds.origin().x, rowBounds.origin().y + 1}));
     const auto primary = take(frame.at(open.origin()));
     const auto secondary = take(frame.at(cancel.origin()));
+    const auto gap = take(frame.at({path.origin().x - 1, path.origin().y}));
+    const auto selected = take(frame.at(rowBounds.origin()));
+    const auto rgb = [](const std::optional<RgbColor> &color) {
+      return color ? std::to_string(color->red) + "," + std::to_string(color->green) + "," + std::to_string(color->blue)
+                   : std::string("default");
+    };
+
+    INFO("theme=" << theme << "; focused-list=" << focusedList << "; rows=" << rowBounds.origin().x << ","
+                  << rowBounds.origin().y << "; Type=" << headingGeometry.surface.origin().x << ","
+                  << headingGeometry.surface.origin().y
+                  << "; guessed-on-header-row=" << (guessedHeading.y == headingGeometry.surface.origin().y)
+                  << "; guessed-glyph=" << guessedCell.glyph << "; guessed-fore=" << rgb(guessedCell.style.foreground)
+                  << "; guessed-back=" << rgb(guessedCell.style.background) << "; Type-glyph=" << headingCell.glyph
+                  << "; Type-fore=" << rgb(headingCell.style.foreground)
+                  << "; Type-back=" << rgb(headingCell.style.background));
+    CHECK(headingGeometry.valid);
+    CHECK(headingGeometry.clip.contains(headingGeometry.surface));
+    CHECK(headingCell.glyph == "T");
 
     CHECK(inputCell.style.background != headingCell.style.background);
-    CHECK(listCell.style.background != headingCell.style.background);
+    CHECK(inputCell.style.background == take(frame.at(find.origin())).style.background);
+    CHECK(inputCell.style.background == take(frame.at(name.origin())).style.background);
+    CHECK(listCell.style.background == headingCell.style.background);
+    CHECK(secondary.style.background == headingCell.style.background);
+    CHECK(gap.style.background == headingCell.style.background);
     CHECK(primary.style.background != secondary.style.background);
+    CHECK(selected.style.background == primary.style.background);
     CHECK(primary.glyph == "O");
     CHECK(primary.style.bold);
     CHECK(headingCell.style.bold);
+
+    const auto luminance = [](RgbColor color) {
+      const auto channel = [](std::uint8_t value) {
+        const auto normalized = value / 255.0;
+
+        return normalized <= 0.04045 ? normalized / 12.92 : std::pow((normalized + 0.055) / 1.055, 2.4);
+      };
+
+      return channel(color.red) * 0.2126 + channel(color.green) * 0.7152 + channel(color.blue) * 0.0722;
+    };
+
+    for (const auto style : {inputCell.style, headingCell.style, secondary.style}) {
+      REQUIRE(style.foreground);
+      REQUIRE(style.background);
+
+      const auto fore = luminance(*style.foreground);
+      const auto back = luminance(*style.background);
+
+      CHECK((std::max(fore, back) + 0.05) / (std::min(fore, back) + 0.05) >= 4.5);
+    }
   }
 }
 

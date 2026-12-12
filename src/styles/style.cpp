@@ -838,8 +838,16 @@ StyleSheet themeFromTokens(ThemeTokens tokens) {
 
   // The common chooser uses real painted controls for each surface. Scoped
   // rules keep its hierarchy available to every consumer of the standard themes.
+  constexpr unsigned FIELD_FOREGROUND_PERCENT = 8;
+  const auto fieldChannel = [&](std::uint8_t background, std::uint8_t foreground) {
+    return static_cast<std::uint8_t>(
+      (background * (100 - FIELD_FOREGROUND_PERCENT) + foreground * FIELD_FOREGROUND_PERCENT + 50) / 100);
+  };
+  const RgbColor fieldBackground{fieldChannel(tokens.background.red, tokens.foreground.red),
+                                 fieldChannel(tokens.background.green, tokens.foreground.green),
+                                 fieldChannel(tokens.background.blue, tokens.foreground.blue)};
   const auto chooserRule = [&](std::string_view type, std::string_view role, StyleState state, RgbColor foreground,
-                               RgbColor background, bool bold = false) {
+                               RgbColor background, bool bold = false, bool underline = false) {
     StyleRule rule;
 
     rule.selector.type = type;
@@ -849,27 +857,28 @@ StyleSheet themeFromTokens(ThemeTokens tokens) {
     rule.declarations.background = background;
     rule.declarations.bold = bold;
     rule.declarations.italic = false;
+    rule.declarations.underline = underline;
     sheet.rules.push_back(std::move(rule));
   };
 
   for (const auto role : {"file-dialog-surface", "file-dialog-header", "file-dialog-footer"}) {
-    chooserRule("Label", role, StyleState::ANY, tokens.foreground, tokens.selection,
+    chooserRule("Label", role, StyleState::ANY, tokens.foreground, tokens.background,
                 std::string_view(role) == "file-dialog-header");
   }
 
   chooserRule("Label", "file-dialog-list-surface", StyleState::ANY, tokens.foreground, tokens.background);
   chooserRule("FileDialogList", "file-dialog-list", StyleState::ANY, tokens.foreground, tokens.background);
   chooserRule("FileDialogList", "file-dialog-list", StyleState::SELECTED, tokens.background, tokens.accent, true);
-  chooserRule("LineEdit", "file-dialog-input", StyleState::ANY, tokens.foreground, tokens.background);
-  chooserRule("LineEdit", "file-dialog-input", StyleState::FOCUSED, tokens.foreground, tokens.background, true);
-  chooserRule("LineEdit", "file-dialog-input", StyleState::CARET, tokens.background, tokens.accent);
-  chooserRule("Button", "file-dialog-control", StyleState::ANY, tokens.foreground, tokens.selection);
-  chooserRule("Button", "file-dialog-control", StyleState::FOCUSED, tokens.background, tokens.accent, true);
-  chooserRule("Button", "file-dialog-control", StyleState::DISABLED, tokens.muted, tokens.selection);
+  chooserRule("LineEdit", "file-dialog-input", StyleState::ANY, tokens.foreground, fieldBackground);
+  chooserRule("LineEdit", "file-dialog-input", StyleState::FOCUSED, tokens.foreground, fieldBackground, true);
+  chooserRule("LineEdit", "file-dialog-input", StyleState::SELECTED, tokens.background, tokens.accent, true);
+  chooserRule("LineEdit", "file-dialog-input", StyleState::CARET, tokens.background, tokens.foreground);
+  chooserRule("Button", "file-dialog-control", StyleState::ANY, tokens.foreground, tokens.background);
+  chooserRule("Button", "file-dialog-control", StyleState::FOCUSED, tokens.foreground, tokens.background, true, true);
+  chooserRule("Button", "file-dialog-control", StyleState::DISABLED, tokens.muted, tokens.background);
   chooserRule("Button", "file-dialog-primary", StyleState::ANY, tokens.background, tokens.accent, true);
-  chooserRule("Button", "file-dialog-primary", StyleState::FOCUSED, tokens.background, tokens.accent, true);
-  sheet.rules.back().declarations.underline = true;
-  chooserRule("Button", "file-dialog-primary", StyleState::DISABLED, tokens.muted, tokens.selection);
+  chooserRule("Button", "file-dialog-primary", StyleState::FOCUSED, tokens.background, tokens.accent, true, true);
+  chooserRule("Button", "file-dialog-primary", StyleState::DISABLED, tokens.muted, tokens.background);
 
   return sheet;
 }

@@ -30,23 +30,36 @@ constexpr int PLACES_MIN_COLUMNS = 70;
 constexpr int LIST_COLUMNS = 76;
 constexpr int MAX_LIST_ROWS = 18;
 constexpr int TYPE_COLUMNS = 8;
+// Seven control rows and two dialog frame rows; spacing belongs between sections.
+constexpr int CHROME_ROWS = 9;
+// One quiet row between each adjacent functional section.
+constexpr int SECTION_GAP_ROWS = 2;
+// Keep a useful list viewport before admitting optional section spacing.
+constexpr int MIN_GROUPED_LIST_ROWS = 4;
 // Unthemed consumers retain the SDK Modern palette. Installed theme selectors
 // override these local defaults without a chooser-specific application sheet.
 constexpr RgbColor DEFAULT_INK{220, 225, 232};
 constexpr RgbColor DEFAULT_LIST{24, 28, 36};
-constexpr RgbColor DEFAULT_PANEL{45, 75, 110};
+constexpr RgbColor DEFAULT_FIELD{40, 44, 52};
 constexpr RgbColor DEFAULT_ACCENT{75, 180, 220};
 constexpr RgbColor DEFAULT_MUTED{125, 130, 140};
-constexpr ControlStyle PANEL_STYLE{.normal = {DEFAULT_INK, DEFAULT_PANEL},
-                                   .focused = {DEFAULT_LIST, DEFAULT_ACCENT, true},
-                                   .disabled = {DEFAULT_MUTED, DEFAULT_PANEL}};
+constexpr ControlStyle PANEL_STYLE{.normal = {DEFAULT_INK, DEFAULT_LIST},
+                                   .focused = {DEFAULT_INK, DEFAULT_LIST, true, false, true},
+                                   .disabled = {DEFAULT_MUTED, DEFAULT_LIST}};
 constexpr ControlStyle LIST_STYLE{.normal = {DEFAULT_INK, DEFAULT_LIST},
                                   .focused = {DEFAULT_INK, DEFAULT_LIST, true},
                                   .disabled = {DEFAULT_MUTED, DEFAULT_LIST}};
+constexpr ControlStyle FIELD_STYLE{.normal = {DEFAULT_INK, DEFAULT_FIELD},
+                                   .focused = {DEFAULT_INK, DEFAULT_FIELD, true},
+                                   .disabled = {DEFAULT_MUTED, DEFAULT_FIELD}};
 constexpr ControlStyle PRIMARY_STYLE{.normal = {DEFAULT_LIST, DEFAULT_ACCENT, true},
                                      .focused = {DEFAULT_LIST, DEFAULT_ACCENT, true, false, true},
-                                     .disabled = {DEFAULT_MUTED, DEFAULT_PANEL}};
-constexpr ControlStyle HEADER_STYLE{.normal = {DEFAULT_INK, DEFAULT_PANEL, true}};
+                                     .disabled = {DEFAULT_MUTED, DEFAULT_LIST}};
+// Adaptive visibility changes follow control synchronization. Informational
+// captions keep the same fallback while their cached eligibility catches up.
+constexpr ControlStyle HEADER_STYLE{.normal = {DEFAULT_INK, DEFAULT_LIST, true},
+                                    .focused = {DEFAULT_INK, DEFAULT_LIST, true},
+                                    .disabled = {DEFAULT_INK, DEFAULT_LIST, true}};
 
 TreeError treeCause(const ManagedError &error) {
   const auto *cause = std::get_if<TreeError>(&error.cause);
@@ -79,7 +92,7 @@ std::size_t selectionIndex(const FileDialogListing &listing, std::size_t fallbac
 const char *statusText(FileDialogStatus status) {
   switch (status) {
   case FileDialogStatus::READY:
-    return "Enter opens | Tab focus | Esc cancel";
+    return "";
   case FileDialogStatus::TRUNCATED:
     return "Entry exceeds a path or memory limit; retry or cancel";
   case FileDialogStatus::PERMISSION_DENIED:
@@ -97,6 +110,14 @@ const char *statusText(FileDialogStatus status) {
   }
 
   return "Path unavailable";
+}
+
+/** @brief Describe the active suffix policy on its single control.
+ * @param allFiles Whether the current policy includes every regular file type.
+ * @return Stable button caption; filesystem admission and filtering remain unchanged.
+ */
+const char *fileTypesCaption(bool allFiles) {
+  return allFiles ? "File types: All" : "File types: Supported";
 }
 } // namespace
 
@@ -140,6 +161,12 @@ struct FileDialogState : std::enable_shared_from_this<FileDialogState> {
   Ref<Button> compactHomeButton, compactLocationsButton;
   /// Optional wide type column; hidden beside the collapsed Places panel.
   Ref<Label> typeHeading;
+  /// The Name/Type heading belongs to the wide list; compact rows need no duplicate Name caption.
+  Ref<Overlay> fileHeading;
+  /// Optional empty rows separate functional sections without consuming a cramped list viewport.
+  Ref<Label> navigationGap, footerGap;
+  /// Last arranged section spacing; changes request one normal preparation repeat.
+  bool sectionGapsVisible{};
   /// Last arranged Places presentation; semantic focus maps to its visible control.
   bool widePlaces{};
   /// Avoid repeated layout invalidation when the current query has a single page.
@@ -848,13 +875,15 @@ struct FileDialogState : std::enable_shared_from_this<FileDialogState> {
       }
     }
 
-    const auto ready = options.suffixes.empty() || allFiles ? "All files | Enter opens | Esc cancel"
-                                                            : "Supported | Enter opens | Esc cancel";
+    const auto policyCaption = options.mode == FileDialogMode::OPEN_FILE && !options.suffixes.empty()
+                                 ? typesButton.text().set(fileTypesCaption(allFiles)).result()
+                                 : std::expected<void, ManagedError>{};
 
-    message(snapshot->status == FileDialogStatus::READY ? (snapshot->entries.empty() ? "No matching items | Esc cancel"
-                                                           : snapshot->locations ? "Enter opens location | Esc cancel"
-                                                                                 : ready)
-                                                        : statusText(snapshot->status));
+    message(!policyCaption
+              ? statusText(treeCause(policyCaption.error()) == TreeError::NO_MEMORY ? FileDialogStatus::NO_MEMORY
+                                                                                    : FileDialogStatus::UNAVAILABLE)
+            : snapshot->status == FileDialogStatus::READY ? (snapshot->entries.empty() ? "No matching items" : "")
+                                                          : statusText(snapshot->status));
     if (focusRowsAfterRequest && untouchedDraft &&
         (snapshot->status == FileDialogStatus::READY || snapshot->status == FileDialogStatus::TRUNCATED) &&
         app->router().focused().value_or(Node<Widget>{}) == navigationFocus) {
@@ -1674,7 +1703,42 @@ public:
       const auto count = state->snapshot ? state->snapshot->entries.size() : 0;
       const auto height = static_cast<int>(std::min<std::size_t>(MAX_LIST_ROWS, std::max<std::size_t>(1, count)));
       const bool paging = state->multiplePages();
+      const auto surface = layout.viewport(state->dialog.node());
+
+      if (!surface) {
+        fail(*state, surface.error());
+
+        return;
+      }
+
+      std::expected<CellSize, TreeError> panel = std::unexpected(TreeError::INVALID_GEOMETRY);
+      const auto inspected = app_->tree().read(state->dialog.node(), [&](const Dialog &dialog) {
+        panel = dialog.childAvailable(*surface);
+      });
+
+      if (!inspected || !panel) {
+        fail(*state, !inspected ? inspected.error() : panel.error());
+
+        return;
+      }
+
+      const auto browserHeight = std::max(std::min(height, MIN_GROUPED_LIST_ROWS) + (wide ? 1 : 0), wide ? 3 : 1);
+      const bool sectionGaps = panel->height >= CHROME_ROWS + browserHeight + SECTION_GAP_ROWS;
       bool changed{};
+
+      if (sectionGaps != state->sectionGapsVisible) {
+        const auto navigation = app_->tree().setVisible(state->navigationGap.node(), sectionGaps);
+        const auto footer = app_->tree().setVisible(state->footerGap.node(), sectionGaps);
+
+        if (!navigation || !footer) {
+          fail(*state, !navigation ? navigation.error() : footer.error());
+
+          return;
+        }
+
+        state->sectionGapsVisible = sectionGaps;
+        changed = true;
+      }
 
       if (wide != state->widePlaces) {
         const auto focused = app_->router().focused().value_or(Node<Widget>{});
@@ -1685,9 +1749,10 @@ public:
         auto shown = app_->tree().setVisible(state->places.node(), wide);
         auto compact = app_->tree().setVisible(state->compactPlaces.node(), !wide);
         auto type = app_->tree().setVisible(state->typeHeading.node(), wide);
+        auto heading = app_->tree().setVisible(state->fileHeading.node(), wide);
 
-        if (!shown || !compact || !type) {
-          fail(*state, !shown ? shown.error() : !compact ? compact.error() : type.error());
+        if (!shown || !compact || !type || !heading) {
+          fail(*state, !shown ? shown.error() : !compact ? compact.error() : !type ? type.error() : heading.error());
           return;
         }
 
@@ -2021,8 +2086,8 @@ Description<Dialog> fileDialog(FileDialog reference, FileDialogOptions options,
   const auto weak = std::weak_ptr(state);
   LineEditConfig editor;
 
-  editor.options.style = detail::LIST_STYLE;
-  editor.options.cursor = detail::PRIMARY_STYLE.normal;
+  editor.options.style = detail::FIELD_STYLE;
+  editor.options.cursor = {.foreground = detail::DEFAULT_LIST, .background = detail::DEFAULT_INK};
   editor.options.editMode = EditMode::EXPLICIT;
   editor.options.limits.max_input_bytes = state->options.maxPathUnits * 4;
   editor.options.limits.max_graphemes = state->options.maxPathUnits;
@@ -2092,8 +2157,8 @@ Description<Dialog> fileDialog(FileDialog reference, FileDialogOptions options,
   };
   LineEditConfig filterEditor;
 
-  filterEditor.options.style = detail::LIST_STYLE;
-  filterEditor.options.cursor = detail::PRIMARY_STYLE.normal;
+  filterEditor.options.style = detail::FIELD_STYLE;
+  filterEditor.options.cursor = editor.options.cursor;
   filterEditor.options.editMode = EditMode::EXPLICIT;
   filterEditor.options.limits.max_input_bytes = 1024;
   filterEditor.options.limits.max_graphemes = 256;
@@ -2116,8 +2181,8 @@ Description<Dialog> fileDialog(FileDialog reference, FileDialogOptions options,
 
   LineEditConfig nameEditor;
 
-  nameEditor.options.style = detail::LIST_STYLE;
-  nameEditor.options.cursor = detail::PRIMARY_STYLE.normal;
+  nameEditor.options.style = detail::FIELD_STYLE;
+  nameEditor.options.cursor = editor.options.cursor;
   nameEditor.options.editMode = EditMode::EXPLICIT;
   nameEditor.options.limits = editor.options.limits;
   nameEditor.result = [weak](LineEditResult result) -> std::expected<void, TreeError> {
@@ -2157,7 +2222,7 @@ Description<Dialog> fileDialog(FileDialog reference, FileDialogOptions options,
     overlay(
       label("", detail::PANEL_STYLE).style({.type = "Label", .classes = {"file-dialog-surface"}}).flex(),
       column({.gap = 0},
-             caption(label("Places", detail::PANEL_STYLE)).style({.type = "Label", .classes = {"file-dialog-header"}}),
+             caption(label("Places", detail::HEADER_STYLE)).style({.type = "Label", .classes = {"file-dialog-header"}}),
              control(styledButton(state->homeButton, "Home", goHome))
                .flexX(1)
                .enabled(!state->options.homeDirectory.empty()),
@@ -2176,13 +2241,15 @@ Description<Dialog> fileDialog(FileDialog reference, FileDialogOptions options,
                          .style({.type = "Label", .classes = {"file-dialog-header"}})
                          .width(detail::TYPE_COLUMNS)
                          .visible(false)))
-      .height(1);
+      .reference(state->fileHeading)
+      .height(1)
+      .visible(false);
   auto fileArea = overlay(
     OverlayOptions{}, SizePolicy{.width = {.minimum = 1, .preferred = detail::LIST_COLUMNS, .mode = SizeMode::FLEX}},
     label("", detail::LIST_STYLE).style({.type = "Label", .classes = {"file-dialog-list-surface"}}).flex(),
     column(std::move(fileHeading), std::move(rows)));
   auto body =
-    column({.gap = 0, .padding = {.left = 1, .top = 1, .right = 1, .bottom = 1}},
+    column({.gap = 0, .padding = {.left = 1, .right = 1}},
            controlRow(caption(label("Path", detail::PANEL_STYLE)).width(6),
                       lineEdit(state->pathbar, "", std::move(editor))
                         .style({.type = "LineEdit", .classes = {"file-dialog-input"}})
@@ -2202,12 +2269,15 @@ Description<Dialog> fileDialog(FileDialog reference, FileDialogOptions options,
 
                                              return std::expected<void, TreeError>{};
                                            })),
-                      controlRow(caption(label("Places", detail::PANEL_STYLE)).fitWidth(),
-                                 control(styledButton(state->compactHomeButton, "Home", goHome))
-                                   .enabled(!state->options.homeDirectory.empty()),
-                                 control(styledButton(state->compactLocationsButton, LOCATIONS_CAPTION, goLocations)))
+                      row(LinearOptions{.gap = 1, .padding = {.left = 1}},
+                          caption(label("Places", detail::PANEL_STYLE)).fitWidth(),
+                          control(styledButton(state->compactHomeButton, "Home", goHome))
+                            .enabled(!state->options.homeDirectory.empty()),
+                          control(styledButton(state->compactLocationsButton, LOCATIONS_CAPTION, goLocations)))
                         .reference(state->compactPlaces)
-                        .fitWidth()),
+                        .fitWidth()
+                        .height(1)),
+           caption(label(state->navigationGap, "", detail::PANEL_STYLE)).visible(false),
            controlRow(caption(label("Find", detail::PANEL_STYLE)).width(6),
                       lineEdit(state->filterbar, "", std::move(filterEditor))
                         .style({.type = "LineEdit", .classes = {"file-dialog-input"}})
@@ -2223,7 +2293,7 @@ Description<Dialog> fileDialog(FileDialog reference, FileDialogOptions options,
 
                           return std::expected<void, TreeError>{};
                         }))),
-           row(LinearOptions{.gap = 1}, std::move(places), std::move(fileArea)).minHeight(2),
+           row(LinearOptions{.gap = 1}, std::move(places), std::move(fileArea)).minHeight(1),
            controlRow(caption(label("0 items", detail::PANEL_STYLE)
                                 .setup([state](ManagedScene &, Node<Label> node) -> std::expected<void, ManagedError> {
                                   state->positionLabel = node;
@@ -2258,22 +2328,22 @@ Description<Dialog> fileDialog(FileDialog reference, FileDialogOptions options,
                         .reference(state->pager)
                         .width(19)
                         .visible(false)),
+           caption(label(state->footerGap, "", detail::PANEL_STYLE)).visible(false),
            controlRow(
              caption(label(state->options.mode == FileDialogMode::OPEN_FILE ? "Name" : "Folder", detail::PANEL_STYLE))
                .width(6),
              lineEdit(state->namebar, "", std::move(nameEditor))
                .style({.type = "LineEdit", .classes = {"file-dialog-input"}})
                .flexX(1)),
-           caption(label(state->status, "Find: name in this folder; Enter applies", detail::PANEL_STYLE)),
            controlRow(
-             control(styledButton(state->typesButton, "Types",
+             control(styledButton(state->typesButton, detail::fileTypesCaption(state->allFiles),
                                   [weak] {
                                     if (const auto current = weak.lock())
                                       return current->toggleTypes();
 
                                     return std::expected<void, TreeError>{};
                                   }))
-               .visible(!state->options.suffixes.empty()),
+               .visible(state->options.mode == FileDialogMode::OPEN_FILE && !state->options.suffixes.empty()),
              control(styledButton(state->currentFolder, "Current folder",
                                   [weak] {
                                     if (const auto current = weak.lock())
@@ -2299,7 +2369,8 @@ Description<Dialog> fileDialog(FileDialog reference, FileDialogOptions options,
                        },
                        detail::PRIMARY_STYLE))
                .style({.type = "Button", .classes = {"file-dialog-control", "file-dialog-primary"}})
-               .minWidth(8)))
+               .minWidth(8)),
+           caption(label(state->status, "", detail::PANEL_STYLE)))
       .style({.type = "Column", .classes = {"file-dialog-body"}})
       .setup([state, weak](ManagedScene &scene, Node<Column> node) -> std::expected<void, ManagedError> {
         state->body = node;
