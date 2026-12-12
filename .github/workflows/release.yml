@@ -92,6 +92,13 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  wasm:
+    needs: prepare
+    uses: ./.github/workflows/wasm.yml
+    with:
+      checkout_ref: ${{ needs.prepare.outputs.commit }}
+      full_matrix: true
+
   naming:
     needs: prepare
     runs-on: ubuntu-24.04
@@ -463,7 +470,7 @@ jobs:
           retention-days: 14
 
   publish:
-    needs: [prepare, assemble]
+    needs: [prepare, assemble, wasm]
     if: needs.prepare.outputs.publish == 'true'
     runs-on: ubuntu-24.04
     permissions:

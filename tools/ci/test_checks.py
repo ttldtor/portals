@@ -54,6 +54,7 @@ class SelectionTests(unittest.TestCase):
         script = Path(__file__).with_name("checks.py").resolve()
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
+            environment = dict(os.environ, GITHUB_HEAD_REF="")
 
             def git(*args):
                 return subprocess.check_output(["git", *args], cwd=root, text=True).strip()
@@ -72,7 +73,7 @@ class SelectionTests(unittest.TestCase):
             git("commit", "-qm", "move and delete")
             output = subprocess.check_output(
                 [sys.executable, str(script), "select", "--base", base,
-                 "--head", "HEAD"], cwd=root, text=True)
+                 "--head", "HEAD"], cwd=root, text=True, env=environment)
             result = json.loads(output)
             self.assertEqual(result["mode"], "full")
             self.assertEqual(set(result["paths"]),
@@ -85,7 +86,7 @@ class SelectionTests(unittest.TestCase):
                 (root / "docs" / f"guide {index}.md").write_text("guide\n")
             git("add", ".")
             git("commit", "-qm", "documentation only")
-            environment = dict(os.environ, GITHUB_OUTPUT=str(root / "outputs"),
+            environment = dict(os.environ, GITHUB_HEAD_REF="", GITHUB_OUTPUT=str(root / "outputs"),
                                GITHUB_STEP_SUMMARY=str(root / "summary"))
             output = subprocess.check_output(
                 [sys.executable, str(script), "select", "--base", base,
@@ -98,7 +99,7 @@ class SelectionTests(unittest.TestCase):
             self.assertIn("Selected checks: docs", (root / "summary").read_text())
             result = subprocess.run(
                 [sys.executable, str(script), "select", "--base", "missing-ref",
-                 "--head", "HEAD"], cwd=root, capture_output=True)
+                 "--head", "HEAD"], cwd=root, capture_output=True, env=environment)
             self.assertNotEqual(result.returncode, 0)
 
 
@@ -212,7 +213,7 @@ class NativeProfileTests(unittest.TestCase):
         # Git permits control characters on POSIX; this fixture also runs on Windows.
         diff = "M\0docs/guide\nnative_profile=file-dialog=spoof.md\0".encode()
         output = self.root / "outputs"
-        environment = {"GITHUB_OUTPUT": str(output), "GITHUB_STEP_SUMMARY": ""}
+        environment = {"GITHUB_OUTPUT": str(output), "GITHUB_STEP_SUMMARY": "", "GITHUB_HEAD_REF": ""}
         with patch.object(sys, "argv", ["checks.py", "select", "--base", "base", "--head", "head"]), \
                 patch.object(checks.subprocess, "check_output", return_value=diff) as git, \
                 patch.object(checks.os, "environ", dict(os.environ, **environment)), contextlib.redirect_stdout(io.StringIO()) as stdout:
@@ -243,7 +244,7 @@ class NativeProfileTests(unittest.TestCase):
             (self.root / "docs" / f"guide {index}.md").write_text("guide\n")
         git("add", ".")
         git("commit", "-qm", "modified UI and added docs")
-        environment = dict(os.environ, GITHUB_OUTPUT=str(self.root / "outputs"))
+        environment = dict(os.environ, GITHUB_HEAD_REF="", GITHUB_OUTPUT=str(self.root / "outputs"))
 
         def select():
             return json.loads(subprocess.check_output(
@@ -283,7 +284,7 @@ class NativeProfileTests(unittest.TestCase):
 
 def results(mode="docs", changes="success", docs="success",
             naming="skipped", smoke="skipped"):
-    return {"changes": {"result": changes, "outputs": {"mode": mode, "native_profile": "full"}},
+    return {"changes": {"result": changes, "outputs": {"mode": mode, "native_profile": "none" if mode in {"tooling", "release-metadata"} else "full"}},
             "docs": {"result": docs}, "naming": {"result": naming},
             "smoke": {"result": smoke}}
 
@@ -292,6 +293,8 @@ class GateTests(unittest.TestCase):
     def test_successful_modes(self):
         validate_results(results())
         validate_results(results("full", naming="success", smoke="success"))
+        validate_results(results("tooling"))
+        validate_results(results("release-metadata"))
 
     def test_profile_required_and_qualified_for_full_mode_only(self):
         for profile in ("full", "file-dialog"):
@@ -344,6 +347,110 @@ class GateTests(unittest.TestCase):
         result = subprocess.run([sys.executable, str(script), "gate"],
                                 env=environment, capture_output=True)
         self.assertNotEqual(result.returncode, 0)
+
+    def test_lightweight_gate_runs_release_fixtures_only_after_validation(self):
+        for mode in ("tooling", "release-metadata", "docs", "full"):
+            data = results(mode, naming="success", smoke="success")
+            with self.subTest(mode=mode), patch.dict(os.environ, {"CI_NEEDS": json.dumps(data)}), \
+                    patch.object(sys, "argv", ["checks.py", "gate"]), \
+                    patch.object(checks.subprocess, "run") as invoke, contextlib.redirect_stdout(io.StringIO()):
+                checks.main()
+            expected = ["release_metadata.py", "release_publish.py", "release_start.py"] if mode in {"tooling", "release-metadata"} else []
+            self.assertEqual([Path(call.args[0][1]).name for call in invoke.call_args_list], expected)
+            self.assertTrue(all(call.args[0][0] == sys.executable and call.kwargs["check"] for call in invoke.call_args_list))
+        for mode in ("tooling", "release-metadata"):
+            for job in ("docs", "naming", "smoke"):
+                data = results(mode)
+                data[job]["result"] = "failure"
+                with self.subTest(mode=mode, job=job), self.assertRaises(ValueError):
+                    validate_results(data)
+            data = results(mode)
+            data["changes"]["outputs"]["native_profile"] = "full"
+            with self.assertRaises(ValueError):
+                validate_results(data)
+            with patch.dict(os.environ, {"CI_NEEDS": json.dumps(results(mode))}), \
+                    patch.object(sys, "argv", ["checks.py", "gate"]), \
+                    patch.object(checks.subprocess, "run", side_effect=subprocess.CalledProcessError(1, "fixture")), \
+                    self.assertRaises(subprocess.CalledProcessError):
+                checks.main()
+
+
+class HostedLightweightTests(unittest.TestCase):
+    def test_select_uses_github_head_ref_default(self):
+        branch = "task/PRTLS-416-BUILD-prepare-release-v0.8.0"
+        environment = {"GITHUB_HEAD_REF": branch, "GITHUB_OUTPUT": "", "GITHUB_STEP_SUMMARY": ""}
+        with patch.dict(os.environ, environment), patch.object(sys, "argv", ["checks.py", "select", "--base", "base", "--head", "head"]), \
+                patch.object(checks.subprocess, "check_output", return_value=b"M\0CMakeLists.txt\0"), \
+                patch.object(checks, "select_hosted_mode", return_value="full") as select, \
+                contextlib.redirect_stdout(io.StringIO()):
+            checks.main()
+        self.assertEqual(select.call_args.args[-1], branch)
+
+    def test_tooling_allowlist_and_fail_closed_status(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = "tools/ci/checks.py"
+            (root / "tools/ci").mkdir(parents=True)
+            (root / path).write_text("fixture")
+            (root / "docs").mkdir()
+            (root / "docs/index.md").write_text("fixture")
+            def choose(changes):
+                return checks.select_hosted_mode(changes, root, "base", "head", "")
+            self.assertEqual(choose([{"path": path, "status": "M"}]), "tooling")
+            self.assertEqual(choose([{"path": path, "status": "M"}, {"path": "docs/index.md", "status": "M"}]), "tooling")
+            self.assertEqual(choose([{"path": path, "status": "M"}, {"path": "docs/index.md", "status": "A"}]), "full")
+            self.assertEqual(choose([{"path": "docs/index.md", "status": "M"}]), "docs")
+            with patch.object(Path, "is_symlink", return_value=True):
+                self.assertEqual(choose([{"path": path, "status": "M"}]), "full")
+            for status in ("A", "D", "T", "R100"):
+                self.assertEqual(choose([{"path": path, "status": status}]), "full")
+            self.assertEqual(choose([{"path": path, "status": "M"}, {"path": ".github/workflows/ci.yml", "status": "M"}]), "full")
+            (root / path).unlink()
+            self.assertEqual(choose([{"path": path, "status": "M"}]), "full")
+            self.assertEqual(profile_outputs("none"), {"native_profile": "none", "targets": [], "tests": [], "ctest_regex": ""})
+            self.assertEqual(select_mode([path]), "full")
+
+    def test_release_preparation_requires_exact_official_commit(self):
+        release_dir = Path(__file__).resolve().parents[1] / "release"
+        sys.path.insert(0, str(release_dir))
+        try:
+            import start
+        finally:
+            sys.path.pop(0)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            def git(*args):
+                return subprocess.check_output(["git", *args], cwd=root, text=True).strip()
+            git("init", "-q")
+            git("config", "user.name", "CI tests")
+            git("config", "user.email", "ci@example.invalid")
+            cmake = "project(Portals VERSION 0.2.0 LANGUAGES CXX)\n"
+            notes = "# Release notes\n\n## v0.2.0 (Unreleased)\n\n- Release content.\n\n## v0.1.0 (2026-01-01)\n\nOld body.\n"
+            (root / "CMakeLists.txt").write_text(cmake)
+            (root / "ReleaseNotes.md").write_text(notes)
+            git("add", ".")
+            git("commit", "-qm", "base")
+            base = git("rev-parse", "HEAD")
+            for name, content in start.prepare_files(cmake, notes, "v0.3.0", "2026-10-10").items():
+                (root / name).write_text(content)
+            git("add", ".")
+            git("commit", "-qm", "[PRTLS-419][BUILD] Prepare release v0.3.0")
+            head = git("rev-parse", "HEAD")
+            branch = "task/PRTLS-419-BUILD-prepare-release-v0.3.0"
+            changes = [{"status": "M", "path": name} for name in ("CMakeLists.txt", "ReleaseNotes.md")]
+            self.assertEqual(checks.select_hosted_mode(changes, root, base, head, branch), "release-metadata")
+            self.assertEqual(checks.select_hosted_mode(changes, root, base, head, ""), "full")
+            self.assertEqual(checks.select_hosted_mode(changes, root, base, head, branch + "wrong"), "full")
+            self.assertEqual(checks.select_hosted_mode(changes + [{"status": "M", "path": "docs/index.md"}], root, base, head, branch), "full")
+            self.assertEqual(checks.select_hosted_mode(changes, root, head, head, branch), "full")
+            for status in ("A", "D", "T"):
+                self.assertEqual(checks.select_hosted_mode([{"status": status, "path": "CMakeLists.txt"}], root, base, head, branch), "full")
+            git("commit", "--amend", "-qm", "wrong title")
+            self.assertEqual(checks.select_hosted_mode(changes, root, base, "HEAD", branch), "full")
+            (root / "ReleaseNotes.md").write_text((root / "ReleaseNotes.md").read_text() + "changed body\n")
+            git("add", "ReleaseNotes.md")
+            git("commit", "--amend", "-qm", "[PRTLS-419][BUILD] Prepare release v0.3.0")
+            self.assertEqual(checks.select_hosted_mode(changes, root, base, "HEAD", branch), "full")
 
 
 if __name__ == "__main__":

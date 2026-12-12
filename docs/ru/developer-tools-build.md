@@ -208,11 +208,12 @@ unbuilt/unobserved coverage записывается и не разрешает 
 dependency coverage в этом пилоте не обосновывает runtime exclusions.
 Unknown/new/deleted/renamed paths, missing witnesses и CTest names также дают full.
 
-Локальный planner сохраняет обязанности integration/milestone и прежний hosted
-mode `docs`/`full`. Он не выбирает отдельный hosted native profile, описанный
-[ниже](#tool-ci-ru). Изменения C++ по-прежнему получают полный локальный plan;
-узкий Python task preflight требует full hosted checks для infrastructure
-changes. Integration/milestone plans выбирают все настроенные tests;
+Локальный planner сохраняет обязанности integration/milestone и сообщает прежнюю
+классификацию `docs`/`full`. Он не выбирает hosted light modes или native profile,
+описанные [ниже](#tool-ci-ru). Изменения C++ по-прежнему получают полный локальный
+plan. Узкий Python task preflight сам по себе не разрешает исключения hosted
+проверок: selector независимо проверяет свою точную политику.
+Integration/milestone plans выбирают все настроенные tests;
 применимость более широких platform/native/docs checks определяется матрицей.
 Записанный ниже pilot предшествует hosted-профилю file-dialog и не подтверждает
 ни его runtime coverage, ни улучшение времени.
@@ -381,9 +382,11 @@ release используют это значение. При передаче
 ## Выбор проверок CI и итоговая проверка результатов
 
 [Исходник: checks.py](../../tools/ci/checks.py). Команды использует
-[workflow проверки PR](../../.github/workflows/ci.yml). Они не запускают
-сборки, не загружают Git-ссылки, не обращаются к GitHub и не меняют файлы
-репозитория.
+[workflow проверки PR](../../.github/workflows/ci.yml). `select` читает Git и
+состояние локальных файлов; `gate` в двух лёгких режимах также выполняет offline
+Python fixtures выпуска. Команды не запускают сборки, не загружают Git-ссылки,
+не обращаются к GitHub и ничего не публикуют. Fixtures используют временные
+файлы и репозитории.
 
 ### Выбрать режим
 
@@ -393,9 +396,10 @@ python tools/ci/checks.py select --base origin/main --head HEAD
 
 | Аргумент | Обязательность / значение по умолчанию | Назначение |
 |---|---|---|
-| `select` | Обязательная подкоманда | Выбрать `docs`/`full` и отдельный native profile |
+| `select` | Обязательная подкоманда | Выбрать hosted-режим `docs`, `tooling`, `release-metadata` или `full` и native profile |
 | `--base REF` | Обязательный; значения по умолчанию нет | Базовая ревизия Git, уже доступная локально |
 | `--head REF` | Обязательный; значения по умолчанию нет | Проверяемая ревизия Git, уже доступная локально |
+| `--head-ref NAME` | `GITHUB_HEAD_REF` либо пустая строка | Имя head-ветки PR для точной проверки подготовки выпуска; не ссылка для загрузки Git |
 | `-h`, `--help` | Есть у основного парсера и каждой подкоманды | Показать соответствующую справку |
 
 Нужен Git в `PATH`; текущий каталог должен находиться внутри нужной копии
@@ -417,12 +421,15 @@ Git, без постраничного списка изменённых фай�
 - файл `.svg`, `.png`, `.jpg`, `.jpeg`, `.gif` или `.webp` внутри `docs/images/`;
 - `docs/diagrams.css`, `docs/DoxygenLayout.xml` или `docs/mermaid.json`.
 
-Сопоставление путей и расширений учитывает регистр. Любой другой путь,
-смешанный набор или пустой diff выбирает `full`. Пример C++ внутри `docs/`
-и скрипт обработки документации требуют `full`.
+Сопоставление путей и расширений учитывает регистр. Пути вне этого набора
+документации требуют `full`, если не пройдена точная проверка лёгкого режима
+ниже. Неизвестные пути, смешанные неподходящие изменения и пустой diff сохраняют
+`full`. Пример C++ внутри `docs/` и скрипт обработки документации требуют `full`;
+внутри этого режима может применяться отдельный проверяемый native profile.
 
 | Переменная окружения | По умолчанию | Действие |
 |---|---|---|
+| `GITHUB_HEAD_REF` | Не задана или пуста | Значение по умолчанию для `--head-ref`; пустое имя не подтверждает подготовку выпуска |
 | `GITHUB_OUTPUT` | Не задана или пуста | Дописать `mode`, `native_profile`, JSON-массивы `targets`/`tests` и `ctest_regex` в UTF-8 файл вывода |
 | `GITHUB_STEP_SUMMARY` | Не задана или пуста | При непустом значении дописать в этот UTF-8 файл Markdown-заголовок, причину выбора и число изменённых путей |
 
@@ -434,9 +441,43 @@ Git, без постраничного списка изменённых фай�
 Ошибки аргументов дают `2`; ошибки Git и доступа к файлам завершают скрипт
 неуспешно с диагностикой Python.
 
+### Лёгкие hosted-режимы
+
+Функция `select_mode` локального planner сохраняет `docs`/`full`. Hosted selector
+добавляет:
+
+- `tooling`: хотя бы один изменённый путь должен явно входить в
+  [`hosted_tooling_paths`](../../tools/ci/check_contracts.json); остальные должны
+  входить в этот список либо быть распознанной документацией. Все изменения
+  должны иметь статус точно `M` и существовать как обычные файлы без symlink
+  в путях. В список входят перечисленные CI Python/JSON-файлы и
+  `.github/workflows/wasm.yml`, `.github/workflows/release.yml`; native
+  `.github/workflows/ci.yml` исключён. Это точный список, не wildcard для будущих
+  файлов. Только документация сохраняет `docs`. Добавления, удаления,
+  переименования и любой неподходящий путь отменяют `tooling`.
+- `release-metadata`: head-ветка должна точно соответствовать
+  `task/PRTLS-<number>-BUILD-prepare-release-v<version>` с поддерживаемым RC-суффиксом
+  при необходимости. Нужен один коммит подготовки с единственным родителем точно
+  `--base` и точным заголовком для задачи/тега. Разрешены только изменённые
+  существующие `CMakeLists.txt`/`ReleaseNotes.md`. Selector вызывает официальную
+  проверку `tools/release/start.py`: версия, дата заметок и точное каноническое
+  преобразование с сохранением текста заметок. Дополнительный файл, иная правка
+  содержимого или ошибка проверки имени возвращают `full`. Ветки, похожие на
+  подготовку выпуска, но не прошедшие проверку, также сохраняют `full`.
+
+Оба режима возвращают `native_profile=none`, пустые `targets`/`tests` и пустой
+CTest regex. Документация проверяется; naming и native jobs можно пропустить.
+Итоговый gate дополнительно выполняет offline `tests/release_metadata.py`,
+`tests/release_publish.py`, `tests/release_start.py` и отклоняет отказ fixture.
+Прежнее поведение `docs` сохранено, включая историческое значение
+`native_profile=full`: в режиме docs оно не запускает native jobs. Исходники,
+заголовки, CMake и неизвестные изменения сохраняют полный набор, кроме точного
+преобразования выпуска выше. Режимы не меняют проверку перед публикацией
+и не доказывают измеренное улучшение времени.
+
 ### Проверяемые hosted native profiles
 
-Прежние режимы `docs`/`full` сохраняются. Внутри `full` поле `native_profile`
+Native-ветвь hosted selector сохранена. Внутри `full` поле `native_profile`
 выбирает `full` либо `file-dialog`. Точный список путей и соответствие
 проверок/целей находятся в
 [`hosted_profiles.file-dialog`](../../tools/ci/check_contracts.json), отдельно
@@ -449,9 +490,10 @@ Git, без постраничного списка изменённых фай�
 - `tests/ui_file_dialog.cpp`;
 - `docs/examples/guide_file_dialog.cpp`.
 
-Вместе с ними допустимы известные изменения документации. Заголовки, общие
-стили, файлы CMake, workflows, vendor, неизвестные пути, добавления, удаления,
-переименования, отсутствующие файлы и пустой diff сохраняют `native_profile=full`.
+Вместе с ними допустимы известные изменения документации. Вне точной проверки
+лёгких режимов выше заголовки, общие стили, файлы CMake, workflows, vendor,
+неизвестные пути, добавления, удаления, переименования, отсутствующие файлы
+и пустой diff сохраняют `native_profile=full`.
 
 Оба native profiles сохраняют naming, строгую EN/RU документацию и задания
 Windows MSVC/Linux GCC Debug. Узкий профиль собирает `portals_core`, in-tree
@@ -491,15 +533,16 @@ try {
 | Поле | Допустимое значение |
 |---|---|
 | `changes.result` | `success` |
-| `changes.outputs.mode` | `docs` или `full` |
+| `changes.outputs.mode` | `docs`, `tooling`, `release-metadata` или `full` |
 | `changes.outputs.native_profile` в режиме `full` | `full` или допустимый профиль из hosted registry |
-| `docs.result` | `success` в обоих режимах |
+| `docs.result` | `success` во всех режимах |
 | `naming.result`, `smoke.result` в режиме `full` | Оба `success` |
-| `naming.result`, `smoke.result` в режиме `docs` | Каждое — `success` или `skipped` |
+| `naming.result`, `smoke.result` в `docs`, `tooling`, `release-metadata` | Каждое — `success` или `skipped` |
 
 Отсутствующий результат, ошибка, отмена или пропуск обязательной проверки
-не дают пройти итоговую проверку. При успехе команда печатает
-`All selected checks succeeded` и возвращает `0`. Отсутствие `CI_NEEDS`,
+не дают пройти итоговую проверку. `tooling` и `release-metadata` также должны
+пройти три offline release fixtures выше; `docs`/`full` здесь их не повторяют.
+При успехе команда печатает `All selected checks succeeded` и возвращает `0`. Отсутствие `CI_NEEDS`,
 некорректный JSON, неверная структура результатов или отклонённые результаты
 завершают команду неуспешно с диагностикой Python. Ошибки argparse дают `2`.
 Команда не пишет отчёты и не использует `GITHUB_OUTPUT` и

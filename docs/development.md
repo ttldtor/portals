@@ -154,10 +154,17 @@ These verify that supported public headers compile as consumer includes.
 
 CI selects `docs` when every changed file is a recognized documentation input:
 Markdown below `docs/`, images below `docs/images/`, `README.md`, `ReleaseNotes.md`,
-or the documentation layout, stylesheet and Mermaid configuration. It builds
-strict Doxygen HTML and checks local links and anchors in both modes.
+or the documentation layout, stylesheet and Mermaid configuration. Strict
+Doxygen HTML and local links/anchors are checked in every hosted mode.
 
-All other changes select `full`, retaining naming and Windows MSVC/Linux GCC
+Two additional hosted modes, `tooling` and `release-metadata`, retain docs and
+run offline release-contract fixtures at the final gate while skipping naming
+and native builds. They require exact path/status or release-preparation
+validation; a branch prefix or a version-looking CMake edit is insufficient.
+The [selector reference](developer-tools-build.md#tool-ci) defines their limits.
+The local planner's legacy `select_mode` still reports only `docs`/`full`.
+
+Other changes select `full`, retaining naming and Windows MSVC/Linux GCC
 Debug jobs. A separate `native_profile` chooses the complete native suite or
 an audited `file-dialog` subset: only exactly modified, present paths listed in
 `hosted_profiles.file-dialog` in `tools/ci/check_contracts.json` qualify, with
@@ -170,6 +177,20 @@ and separate standalone consumer build/run. Release qualification retains all
 four configurations. See the [selector and build measurement reference](developer-tools-build.md#tool-ci)
 for exact paths, tests and fail-closed selection. This is an implementation
 candidate; measured hosted runs must establish any timing improvement.
+
+The separate [WASM workflow](../.github/workflows/wasm.yml) runs Release on PRs
+that touch `CMake*`, `cmake/`, `include/`, `src/`, `vendor/`,
+`examples/wasm_gallery/`, `LICENSE.txt`, the WASM/release workflows, or the exact
+selector dependencies `tools/ci/checks.py`, `tools/ci/check_contracts.json`,
+`tools/release/start.py` and `tools/release/metadata.py`. Changes
+limited to `tests/` or `tools/package/` do not trigger it. It has no `main` push
+trigger. An exactly validated release-preparation PR skips this WASM build;
+ordinary source changes retain it. Path selection uses the accumulated PR diff,
+not just its newest commit: an earlier source change keeps a later tooling-only
+commit within WASM scope. See [GitHub's diff comparison rules](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#git-diff-comparisons).
+Manual runs and reusable calls default to full Debug+Release through
+`full_matrix=true`. Release publication calls the reusable workflow for the
+exact prepared commit and requires its success; see [release qualification](releasing.md).
 
 `CI result` runs after all jobs, including when a dependency fails. It rejects
 failed selection and any selected job that fails, is cancelled or is skipped.
