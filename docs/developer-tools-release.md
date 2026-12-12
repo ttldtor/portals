@@ -16,9 +16,11 @@ Runnable SDK bundles include the optional `portals::sixel` library. Release vali
 and the offline source consumer also enable `PORTALS_ENABLE_SIXEL=ON`; the default
 for an ordinary source build stays `OFF`.
 
-Release publication also requires the reusable WASM workflow's full Debug+Release
-matrix at `prepare.outputs.commit`. The caller passes that exact SHA as
-`checkout_ref` and sets `full_matrix=true`; `publish` depends on the WASM job.
+Release publication requires successful WASM Debug+Release qualification at
+`prepare.outputs.commit`. By default the caller passes that exact SHA to the
+reusable workflow as `checkout_ref` with `full_matrix=true`. Validated
+qualification reuse may provide existing proof for the same immutable commit;
+publication still depends on that proof.
 A PR may qualify for the strictly validated `release-metadata` mode and skip its
 PR native/WASM builds, but publication still requires this full WASM matrix and
 the existing native release validation. See [reusable workflow semantics](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows)
@@ -32,6 +34,7 @@ and the [hosted selector](developer-tools-build.md#tool-ci).
 | Run an example from an extracted archive | Archive's `run.ps1` or `run.sh` | Starts the selected terminal application |
 | Prepare a release PR | `tools/release/start.ps1` or `start.py` | Updates version/notes in a temporary worktree; commits, pushes, opens PR |
 | Prepare release metadata | `tools/release/metadata.py prepare` | Local JSON and release notes; no network |
+| Verify reusable release qualification | `tools/release/qualification.py verify-run` / `verify-receipts` | Read-only API/local verification; optional new JSON evidence file |
 | Assemble release artifacts | `tools/release/package.cmake` | CI helper using verified builders' outputs and receipts |
 | Publish verified artifacts | `tools/release/publish.py` | CI publisher; creates/resumes a GitHub draft, uploads, verifies and publishes |
 | Shared CMake functions | `tools/package/common.cmake` | Internal include; no standalone CLI |
@@ -86,7 +89,8 @@ that the parameter is available only through the CMake entry point.
 | CMake parameter | PowerShell parameter | Default | Meaning / validation |
 | --- | --- | --- | --- |
 | `SOURCE_DIR` | `-SourceDir` | Required directly; wrapper uses repository containing the script | Existing absolute Git checkout |
-| `SOURCE_REVISION` | `-Revision` | `HEAD` | Revision which resolves to a commit; only its committed files are archived |
+| `SOURCE_REVISION` | `-Revision` | `HEAD` | Source revision archived for the SDK; only committed files are included |
+| `TOOLING_REVISION` | — | Unset: use this script checkout HEAD | Optional full 40-hex commit that must equal the tool checkout HEAD; bundle/common scripts must match committed contents |
 | `WORK_DIR` | `-WorkDir` | Required | New absolute path outside source; no existing file, directory or symlink; no `;` |
 | `OUTPUT_ARCHIVE` | `-OutputArchive` | Required | New absolute path outside work directory; no existing file, directory or symlink; no `;`; Windows `.zip`, Linux `.tar.gz` |
 | `GENERATOR` | `-Generator` | `Ninja` | CMake generator for the build and consumer checks |
@@ -106,9 +110,19 @@ release bundles. This option does not remove Python's documentation-build requir
 
 The script exports the chosen commit with `git archive`; uncommitted and ignored
 files are excluded. It configures Release with tests, examples and docs enabled,
-tools/fuzzers disabled, then builds the five example executables and documentation
-and installs the SDK. It checks dependency imports and rejects dynamic CRT imports
+tools/fuzzers disabled, then explicitly builds `portals_core` and `portals_sixel`
+alongside the five example executables and documentation before installing the
+SDK. Installable libraries are built independently of which libraries the
+examples happen to reference. It checks dependency imports and rejects dynamic CRT imports
 when `/MT` was requested.
+
+The bundle source and packaging-tool checkout may identify different commits.
+`SOURCE_DIR`/`SOURCE_REVISION` select the committed source archived and compiled;
+executing repaired tools from a newer checkout does not change those source
+bytes or retarget the tag. `bundleToolingCommit` records the tool revision
+separately in `manifest.json`. For release repairs, the workflow pins tools to
+its workflow commit and still requires `SOURCE_DIR` HEAD and tag to match the
+release source. Keep both identities when auditing a rebuilt archive.
 
 The work directory retains `source.tar`, `source/`, `build/`, the
 `portals-mvp-<platform>-x64-release/` payload, a candidate archive, fresh-unpack
@@ -240,6 +254,66 @@ Relative notes links become tag-specific GitHub links; links escaping the source
 root are rejected. RC notes receive a testing notice. Exit: 0 success, 1 handled
 metadata/file/encoding failure, 2 argparse usage error. This script does not read
 `GITHUB_OUTPUT` automatically: pass its path explicitly if needed.
+
+<a id="tool-release-qualification"></a>
+## Verify reusable release qualification
+
+[`tools/release/qualification.py`](../tools/release/qualification.py) separates
+read-only GitHub run verification from offline receipt verification. It requires
+Python 3.10+; `verify-run` also requires authenticated `gh` with Actions read
+access and network. `verify-receipts` uses only local files. Neither command
+builds, downloads artifacts, changes tags or publishes assets.
+
+```powershell
+python tools/release/qualification.py --help
+python tools/release/qualification.py verify-run --help
+python tools/release/qualification.py verify-receipts --help
+python -m unittest discover -s tools/ci -p test_release_qualification.py -v
+```
+
+| Option | Scope | Default / contract |
+| --- | --- | --- |
+| `--repository OWNER/REPO` | `verify-run` | Required; repository containing the official release workflow |
+| `--run-id ID` | `verify-run` | Required positive Actions run ID |
+| `--directory DIR` | `verify-receipts` | Required existing nonsymlink directory containing exactly the four receipt files below |
+| `--commit SHA` | Both | Required exact lowercase 40-hex release source commit |
+| `--tag TAG` | Both | Required `vMAJOR.MINOR.PATCH` or supported `-rcN` tag |
+| `--output FILE` | Both | Unset: JSON stdout only; when set, also create a new UTF-8 JSON file; parent must exist and existing files are rejected |
+
+Manual release dispatch uses optional `qualification_run_id` (empty by default).
+An empty value retains full native/naming/WASM execution. A verified run reuses
+qualification only for the exact tagged source; package and assembly still run
+fresh with pinned tools, and publication retains all package/proof checks.
+See [existing-tag recovery](releasing.md).
+
+`verify-run` reads the official `.github/workflows/release.yml` workflow and
+selected run through `gh api`. The run must be completed, from this repository
+and head repository, on `push` or `workflow_dispatch`, at exactly `--commit`.
+Prepare, naming, four native and two WASM jobs must succeed in the selected
+latest `run_attempt`. An overall failed run is accepted only for permitted
+packaging-job failures; cancellation and unrelated failures are rejected.
+The verifier requires four uniquely named, nonexpired native receipt artifacts
+with distinct positive IDs and the same run/source identity. It rechecks run
+metadata after reading attempt-specific jobs and artifacts, rejecting a changed
+attempt or identity. JSON output records run/attempt identity and the selected
+artifact IDs. The workflow downloads those immutable IDs, not matching names.
+
+`verify-receipts` accepts exactly `msvc-Debug.json`, `msvc-Release.json`,
+`gcc14-Debug.json` and `gcc14-Release.json`. Each must be a regular nonsymlink
+UTF-8 JSON file (an optional BOM is accepted), with no duplicate JSON keys,
+matching schema, source commit, tag, platform, configuration, compiler/toolchain
+and `headless=passed`. MSVC receipts must retain `/bigobj` and `/EHsc`.
+The output names the four verified receipts. The caller must resolve and verify
+the tag first; a run proof alone neither authenticates arbitrary local receipts
+nor replaces their verification. The CLI does not fetch tag refs or download
+receipt files. The release workflow combines both checks before reuse.
+
+Exit `0` means verification succeeded, `1` means identity/data/API/I/O failure,
+and `2` means invalid CLI syntax, including a nonpositive run ID. Failure prints
+a diagnostic to stderr. All help forms work without operational inputs, `gh`,
+network or writes. These commands produce evidence, not release authorization
+or signed artifacts. The regression driver uses offline fixtures; the PR changes
+job discovers it with the other `tools/ci/test_*.py` checks.
 
 ## Assemble release assets in CI
 

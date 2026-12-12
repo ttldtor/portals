@@ -141,7 +141,16 @@ cmake "-DSOURCE_DIR=/absolute/portals" "-DWORK_DIR=/tmp/portals-bundle-run-001" 
 
 The pipeline supports native x64 Windows/MSVC and Linux, with single-config Ninja
 by default. It builds examples, HTML and SDK from the same Release revision and
-checks a freshly unpacked archive before publication. No cross compilation is done.
+checks a freshly unpacked archive before publication. `portals_core` and the
+optional `portals_sixel` archive are explicitly built before SDK installation,
+independently of the example link graph. No cross compilation is done.
+
+A packaging repair can use newer packaging tools while `SOURCE_DIR` and
+`SOURCE_REVISION` still select the immutable tagged source. The SDK is compiled
+fresh from that source archive. `bundleToolingCommit` records the separate tool
+revision in the manifest; the source commit/checksum continue to identify the
+release source. Qualification reuse never substitutes old binary SDK contents
+for this fresh package. See [release repair qualification](releasing.md).
 
 The manifest records the source revision/checksum, compiler/runtime tuple,
 executable imports and SHA256 payload inventory. It excludes itself from its own

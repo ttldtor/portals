@@ -159,8 +159,12 @@ Doxygen HTML and local links/anchors are checked in every hosted mode.
 
 Two additional hosted modes, `tooling` and `release-metadata`, retain docs and
 run offline release-contract fixtures at the final gate while skipping naming
-and native builds. They require exact path/status or release-preparation
-validation; a branch prefix or a version-looking CMake edit is insufficient.
+and native builds. `tooling` additionally runs the compiler-free bundle-script
+fixture in an isolated temporary directory. New files qualify only at the two
+explicit bootstrap paths `tools/release/qualification.py` and
+`tools/ci/test_release_qualification.py`; other added, deleted, renamed or
+symlink paths retain full checks. Exact path/status or release-preparation
+validation is required; a branch prefix or version-looking CMake edit is insufficient.
 The [selector reference](developer-tools-build.md#tool-ci) defines their limits.
 The local planner's legacy `select_mode` still reports only `docs`/`full`.
 

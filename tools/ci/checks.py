@@ -7,6 +7,7 @@ from pathlib import Path, PurePosixPath
 import re
 import subprocess
 import sys
+import tempfile
 
 
 def select_mode(paths):
@@ -58,10 +59,22 @@ def tooling_paths():
     paths = matrix.get("hosted_tooling_paths")
     if matrix.get("schema") != 1 or not isinstance(paths, list) or not paths or any(
             not isinstance(path, str) or not (re.fullmatch(r"tools/ci/[A-Za-z0-9_]+\.(?:py|json)", path)
-            or path in {".github/workflows/wasm.yml", ".github/workflows/release.yml"}) for path in paths
+            or path in {".github/workflows/wasm.yml", ".github/workflows/release.yml",
+                        "tools/package/bundle.cmake", "tools/package/common.cmake",
+                        "tests/bundle_script_test.cmake", "tools/release/qualification.py"}) for path in paths
     ) or len(paths) != len(set(paths)):
         raise ValueError("Invalid hosted tooling paths")
     return set(paths)
+
+
+def tooling_additions():
+    """Only the two explicitly qualified verifier bootstrap files may be added."""
+    matrix = json.loads(Path(__file__).with_name("check_contracts.json").read_text(encoding="utf-8"))
+    paths = matrix.get("hosted_tooling_additions")
+    expected = {"tools/release/qualification.py", "tools/ci/test_release_qualification.py"}
+    if not isinstance(paths, list) or len(paths) != len(expected) or set(paths) != expected:
+        raise ValueError("Invalid hosted tooling additions")
+    return expected
 
 
 def present_regular(root, path):
@@ -115,8 +128,10 @@ def select_hosted_mode(changes, root, base, head, head_ref):
     if head_ref and re.fullmatch(r"task/.*-BUILD-prepare-release-.*", head_ref):
         return "full"
     qualified = tooling_paths()
+    additions = tooling_additions()
     if any(change["path"] in qualified for change in changes) and all(
-            change["status"] == "M" and (change["path"] in qualified or select_mode([change["path"]]) == "docs")
+            (change["status"] == "M" or (change["status"] == "A" and change["path"] in additions))
+            and (change["path"] in qualified or select_mode([change["path"]]) == "docs")
             and present_regular(root, change["path"]) for change in changes):
         return "tooling"
     return select_mode([change["path"] for change in changes])
@@ -192,7 +207,7 @@ def main():
     select.add_argument("--base", required=True, help="Existing base Git revision; compare using its merge base with head")
     select.add_argument("--head", required=True, help="Existing candidate Git revision")
     select.add_argument("--head-ref", default=os.environ.get("GITHUB_HEAD_REF", ""), help="PR head branch (default: GITHUB_HEAD_REF, otherwise empty)")
-    commands.add_parser("gate", help="Validate CI_NEEDS JSON from completed jobs", description="Requires CI_NEEDS containing jobs/results JSON; full mode also requires a qualified native_profile output. Tooling and release-metadata additionally run offline release metadata, publish, and start fixtures. Exit 0 only when all selected checks succeeded; failures return nonzero.")
+    commands.add_parser("gate", help="Validate CI_NEEDS JSON from completed jobs", description="Requires CI_NEEDS containing jobs/results JSON; full mode also requires a qualified native_profile output. Tooling and release-metadata additionally run offline release metadata, publish, and start fixtures. Tooling also requires CMake and Ninja for compiler-free bundle contracts in temporary storage. Exit 0 only when all selected checks succeeded; failures return nonzero.")
     args = parser.parse_args()
     if args.command == "gate":
         needs = json.loads(os.environ["CI_NEEDS"])
@@ -202,6 +217,11 @@ def main():
             root = Path(__file__).resolve().parents[2]
             for name in ("release_metadata.py", "release_publish.py", "release_start.py"):
                 subprocess.run([sys.executable, str(root / "tests" / name)], check=True)
+        if mode == "tooling":
+            with tempfile.TemporaryDirectory(prefix="portals-bundle-check-") as temporary:
+                subprocess.run(["cmake", f"-DSOURCE_DIR={root.as_posix()}", f"-DBINARY_DIR={Path(temporary).as_posix()}",
+                                "-P", str(root / "tests/bundle_script_test.cmake")], check=True,
+                               env={**os.environ, "TMPDIR": temporary, "CMAKE_GENERATOR": "Ninja"})
         print("All selected checks succeeded")
         return
 

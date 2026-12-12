@@ -30,6 +30,7 @@ this source revision; the installed SDK and the release HTML may contain an olde
 | Build a runnable bundle | `tools/package/bundle.ps1` or `bundle.cmake` | [Packaging](developer-tools-release.md) |
 | Run an example from a bundle | Packaged `run.ps1` / `run.sh` | [Bundle launchers](developer-tools-release.md) |
 | Prepare a release PR | `tools/release/start.ps1` or `start.py` | [Release preparation](developer-tools-release.md) |
+| Verify reusable release qualification | `python tools/release/qualification.py --help` | [Release qualification](developer-tools-release.md#tool-release-qualification) |
 | Assemble and publish release assets | Release workflow | [CI release helpers](developer-tools-release.md) |
 
 ## Reading command examples
@@ -54,6 +55,7 @@ operational inputs. These commands print help without starting the main operatio
 ```powershell
 python tools/docs/finalize_html.py --help
 python tools/ci/checks.py select --help
+python tools/release/qualification.py --help
 python tools/ci/build_phases.py --help
 Get-Help ./tools/native_windows.ps1 -Full
 cmake -DHELP=ON -P tools/quality/performance.cmake
@@ -80,6 +82,7 @@ are in the linked reference.
 | [tools/ci/checks.py](../tools/ci/checks.py) | [Build and checks](developer-tools-build.md) |
 | [tools/ci/check_plan.py](../tools/ci/check_plan.py) | [Local contract check plans](developer-tools-build.md#tool-check-plan) |
 | [tools/ci/test_check_plan.py](../tools/ci/test_check_plan.py) | [Regression test](developer-tools-build.md#tool-check-plan) |
+| [tools/ci/test_release_qualification.py](../tools/ci/test_release_qualification.py) | [Qualification verifier regression tests](developer-tools-release.md#tool-release-qualification) |
 | [tools/ci/test_checks.py](../tools/ci/test_checks.py) | [Regression test](developer-tools-build.md) |
 | [tools/docs/check_links.py](../tools/docs/check_links.py) | [Build and checks](developer-tools-build.md) |
 | [tools/docs/architecture.py](../tools/docs/architecture.py) | [Architecture exports](developer-tools-build.md#tool-architecture) |
@@ -99,6 +102,7 @@ are in the linked reference.
 | [tools/quality/test_change_impact.py](../tools/quality/test_change_impact.py) | [Regression test](developer-tools-measure.md#tool-change-impact) |
 | [tools/quality/readability.cmake](../tools/quality/readability.cmake) | [Measurements](developer-tools-measure.md) |
 | [tools/release/metadata.py](../tools/release/metadata.py) | [Packaging and releases](developer-tools-release.md) |
+| [tools/release/qualification.py](../tools/release/qualification.py) | [Release qualification verifier](developer-tools-release.md#tool-release-qualification) |
 | [tools/release/package.cmake](../tools/release/package.cmake) | [Packaging and releases](developer-tools-release.md) |
 | [tools/release/publish.py](../tools/release/publish.py) | [Packaging and releases](developer-tools-release.md) |
 | [tools/release/start.ps1](../tools/release/start.ps1) | [Packaging and releases](developer-tools-release.md) |

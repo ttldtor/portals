@@ -438,12 +438,15 @@ The local planner's `select_mode` remains `docs`/`full`. Hosted selection adds:
 - `tooling`: at least one changed path must be explicitly listed in
   [`hosted_tooling_paths`](../tools/ci/check_contracts.json); every other path
   must be on that list or be recognized documentation. All changes must have
-  status exactly `M` and be present regular files with no symlink in their paths.
-  The list includes the named CI Python/JSON files and
-  `.github/workflows/wasm.yml` and `.github/workflows/release.yml`; it excludes
-  the native `.github/workflows/ci.yml`. It is exact, not a wildcard for future
-  files. Documentation alone retains `docs`. Additions, deletions, renames or
-  any unqualified path reject `tooling`.
+  status `M`, except `A` is accepted only for the two exact bootstrap entries in
+  `hosted_tooling_additions`: `tools/release/qualification.py` and
+  `tools/ci/test_release_qualification.py`. Every file must be present and regular
+  with no symlink in its path. The exact modified-file list also includes
+  `tools/package/bundle.cmake`, `tools/package/common.cmake`,
+  `tests/bundle_script_test.cmake`, the named CI Python/JSON files and the
+  WASM/release workflows; it excludes native `.github/workflows/ci.yml`.
+  Documentation alone retains `docs`. Other additions, deletions, renames or
+  unqualified paths reject `tooling`; this is not a wildcard for future files.
 - `release-metadata`: the head branch must exactly match
   `task/PRTLS-<number>-BUILD-prepare-release-v<version>` (including a supported RC
   suffix). There must be one preparation commit whose sole parent is exactly
@@ -457,7 +460,10 @@ The local planner's `select_mode` remains `docs`/`full`. Hosted selection adds:
 Both modes return `native_profile=none`, empty `targets`/`tests` and an empty
 CTest regex. Docs still run; naming and native jobs may be skipped. The final
 gate additionally executes `tests/release_metadata.py`, `tests/release_publish.py`
-and `tests/release_start.py` offline and rejects a failing fixture. Existing
+and `tests/release_start.py` offline and rejects a failing fixture. `tooling`
+also requires CMake on `PATH` to run `tests/bundle_script_test.cmake` in a
+temporary directory, without a native compiler or native compilation. `release-metadata` retains only the three Python
+fixtures here. Existing
 `docs` behavior is unchanged, including its legacy `native_profile=full` output;
 that value does not schedule native jobs in docs mode. Source, headers, CMake
 and unknown changes retain full checks except the exact release transformation

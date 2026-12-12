@@ -449,12 +449,16 @@ Git, без постраничного списка изменённых фай�
 - `tooling`: хотя бы один изменённый путь должен явно входить в
   [`hosted_tooling_paths`](../../tools/ci/check_contracts.json); остальные должны
   входить в этот список либо быть распознанной документацией. Все изменения
-  должны иметь статус точно `M` и существовать как обычные файлы без symlink
-  в путях. В список входят перечисленные CI Python/JSON-файлы и
-  `.github/workflows/wasm.yml`, `.github/workflows/release.yml`; native
-  `.github/workflows/ci.yml` исключён. Это точный список, не wildcard для будущих
-  файлов. Только документация сохраняет `docs`. Добавления, удаления,
-  переименования и любой неподходящий путь отменяют `tooling`.
+  должны иметь статус `M`; исключение для `A` разрешено только двум точным
+  bootstrap-записям `hosted_tooling_additions`: `tools/release/qualification.py`
+  и `tools/ci/test_release_qualification.py`. Все файлы должны существовать как
+  обычные файлы без symlink в путях. Точный список изменённых файлов также включает
+  `tools/package/bundle.cmake`, `tools/package/common.cmake`,
+  `tests/bundle_script_test.cmake`, перечисленные CI Python/JSON-файлы и
+  WASM/release workflows; native `.github/workflows/ci.yml` исключён.
+  Только документация сохраняет `docs`. Прочие добавления, удаления,
+  переименования и неподходящие пути отменяют `tooling`; wildcard для будущих
+  файлов нет.
 - `release-metadata`: head-ветка должна точно соответствовать
   `task/PRTLS-<number>-BUILD-prepare-release-v<version>` с поддерживаемым RC-суффиксом
   при необходимости. Нужен один коммит подготовки с единственным родителем точно
@@ -469,7 +473,9 @@ Git, без постраничного списка изменённых фай�
 CTest regex. Документация проверяется; naming и native jobs можно пропустить.
 Итоговый gate дополнительно выполняет offline `tests/release_metadata.py`,
 `tests/release_publish.py`, `tests/release_start.py` и отклоняет отказ fixture.
-Прежнее поведение `docs` сохранено, включая историческое значение
+`tooling` также требует CMake в `PATH` и запускает `tests/bundle_script_test.cmake`
+во временном каталоге без native-компилятора и native-компиляции. `release-metadata` сохраняет здесь только три
+Python fixtures. Прежнее поведение `docs` сохранено, включая историческое значение
 `native_profile=full`: в режиме docs оно не запускает native jobs. Исходники,
 заголовки, CMake и неизвестные изменения сохраняют полный набор, кроме точного
 преобразования выпуска выше. Режимы не меняют проверку перед публикацией

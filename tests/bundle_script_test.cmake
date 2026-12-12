@@ -37,6 +37,36 @@ function(expectResult expected pattern)
   endif()
 endfunction()
 
+# The installed SDK needs both archives even when none of the examples uses SIXEL.
+set(producer "${testRoot}/producer")
+file(MAKE_DIRECTORY "${producer}")
+file(WRITE "${producer}/CMakeLists.txt" [=[
+cmake_minimum_required(VERSION 3.24)
+project(bundle_target_fixture LANGUAGES NONE)
+foreach(library IN ITEMS portals_core portals_sixel)
+  add_custom_target(${library} COMMAND "${CMAKE_COMMAND}" -E touch "${CMAKE_BINARY_DIR}/${library}.a")
+  install(FILES "${CMAKE_BINARY_DIR}/${library}.a" DESTINATION lib)
+endforeach()
+foreach(example IN ITEMS portals_dashboard portals_gallery portals_custom_widget
+    portals_editor_history portals_click_handlers portals_docs)
+  add_custom_target(${example} DEPENDS portals_core)
+endforeach()
+]=])
+expectResult(pass "" "${CMAKE_COMMAND}" -S "${producer}" -B "${producer}/build")
+expectResult(pass "" "${CMAKE_COMMAND}" --build "${producer}/build" --config Release --target
+  portals_dashboard portals_gallery portals_custom_widget portals_editor_history portals_click_handlers portals_docs)
+expectResult(fail "portals_sixel" "${CMAKE_COMMAND}" --install "${producer}/build" --config Release
+  --prefix "${producer}/old-install")
+bundleBuildTargets(buildTargets)
+expectResult(pass "" "${CMAKE_COMMAND}" --build "${producer}/build" --config Release --target ${buildTargets})
+expectResult(pass "" "${CMAKE_COMMAND}" --install "${producer}/build" --config Release
+  --prefix "${producer}/new-install")
+foreach(library IN ITEMS portals_core portals_sixel)
+  if(NOT EXISTS "${producer}/new-install/lib/${library}.a")
+    message(FATAL_ERROR "Installed SDK archive missing: ${library}")
+  endif()
+endforeach()
+
 expectResult(pass "" "${CMAKE_COMMAND}" "-DBUNDLE_DIR=${payload}" -DVERIFY_ONLY=ON -P "${smoke}")
 file(APPEND "${payload}/sample.txt" "tampered\n")
 expectResult(fail "SHA256 mismatch" "${CMAKE_COMMAND}" "-DBUNDLE_DIR=${payload}" -DVERIFY_ONLY=ON -P "${smoke}")

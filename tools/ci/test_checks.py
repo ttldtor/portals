@@ -356,8 +356,17 @@ class GateTests(unittest.TestCase):
                     patch.object(checks.subprocess, "run") as invoke, contextlib.redirect_stdout(io.StringIO()):
                 checks.main()
             expected = ["release_metadata.py", "release_publish.py", "release_start.py"] if mode in {"tooling", "release-metadata"} else []
-            self.assertEqual([Path(call.args[0][1]).name for call in invoke.call_args_list], expected)
-            self.assertTrue(all(call.args[0][0] == sys.executable and call.kwargs["check"] for call in invoke.call_args_list))
+            python_calls = [call for call in invoke.call_args_list if call.args[0][0] == sys.executable]
+            self.assertEqual([Path(call.args[0][1]).name for call in python_calls], expected)
+            self.assertTrue(all(call.kwargs["check"] for call in invoke.call_args_list))
+            bundle_calls = [call for call in invoke.call_args_list if call.args[0][0] == "cmake"]
+            self.assertEqual(len(bundle_calls), int(mode == "tooling"))
+            if bundle_calls:
+                self.assertTrue(bundle_calls[0].args[0][-1].endswith("bundle_script_test.cmake"))
+                self.assertEqual(bundle_calls[0].kwargs["env"]["CMAKE_GENERATOR"], "Ninja")
+                self.assertNotIn("\\", bundle_calls[0].args[0][1])
+                self.assertNotIn("\\", bundle_calls[0].args[0][2])
+                self.assertFalse(Path(bundle_calls[0].kwargs["env"]["TMPDIR"]).exists())
         for mode in ("tooling", "release-metadata"):
             for job in ("docs", "naming", "smoke"):
                 data = results(mode)
@@ -376,6 +385,30 @@ class GateTests(unittest.TestCase):
 
 
 class HostedLightweightTests(unittest.TestCase):
+    def test_only_named_bootstrap_additions_are_lightweight(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for path in ("tools/release/qualification.py", "tools/ci/test_release_qualification.py",
+                         "tools/ci/new_policy.py", "tools/package/bundle.cmake", "docs/guide.md"):
+                file = root / path
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_text("fixture")
+            def choose(path, status):
+                return checks.select_hosted_mode([{"path": path, "status": status}], root, "base", "head", "")
+            for path in checks.tooling_additions():
+                self.assertEqual(choose(path, "A"), "tooling")
+                self.assertEqual(choose(path, "M"), "tooling")
+                for status in ("D", "T", "R100"):
+                    self.assertEqual(choose(path, status), "full")
+            self.assertEqual(choose("tools/ci/new_policy.py", "A"), "full")
+            self.assertEqual(choose("tools/package/bundle.cmake", "A"), "full")
+            self.assertEqual(choose("tools/package/bundle.cmake", "M"), "tooling")
+            changes = [{"path": "tools/release/qualification.py", "status": "A"},
+                       {"path": "docs/guide.md", "status": "A"}]
+            self.assertEqual(checks.select_hosted_mode(changes, root, "base", "head", ""), "full")
+            with patch.object(Path, "is_symlink", return_value=True):
+                self.assertEqual(choose("tools/release/qualification.py", "A"), "full")
+
     def test_select_uses_github_head_ref_default(self):
         branch = "task/PRTLS-416-BUILD-prepare-release-v0.8.0"
         environment = {"GITHUB_HEAD_REF": branch, "GITHUB_OUTPUT": "", "GITHUB_STEP_SUMMARY": ""}
