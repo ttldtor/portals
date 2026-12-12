@@ -2,12 +2,18 @@
 // SPDX-License-Identifier: BSL-1.0
 #include "../src/runtime/scene_paint.hpp"
 #include "support/examples/replay/terminal.hpp"
+#include "support/vt_oracle.hpp"
 #include <portals/application.hpp>
 #include <portals/canvas.hpp>
+#include <portals/style.hpp>
 
+#include <array>
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
+#include <memory>
+#include <source_location>
+#include <string_view>
 #include <type_traits>
 
 namespace {
@@ -20,8 +26,49 @@ void check(bool condition, const char *message) {
   }
 }
 
-template <class T, class E> T take(std::expected<T, E> result) {
-  check(bool(result), "unexpected component error");
+template <class E> void printError(const E &error) {
+  if constexpr (std::same_as<E, TreeError>) {
+    std::cerr << " TreeError=" << static_cast<int>(error);
+  } else if constexpr (std::is_enum_v<E>) {
+    std::cerr << " enum=" << static_cast<int>(error);
+  } else if constexpr (std::same_as<E, ApplicationError>) {
+    std::cerr << " ApplicationPhase=" << static_cast<int>(error.phase) << " cause=" << error.cause.index();
+    std::visit(
+      [](const auto &cause) {
+        printError(cause);
+      },
+      error.cause);
+  } else {
+    if constexpr (requires { error.kind; }) {
+      std::cerr << " kind=" << static_cast<int>(error.kind);
+    }
+
+    if constexpr (requires { error.cause; }) {
+      printError(error.cause);
+    }
+
+    if constexpr (requires { error.render_error.kind; }) {
+      std::cerr << " RenderError=" << static_cast<int>(error.render_error.kind);
+    }
+
+    if constexpr (requires { error.raster_error.kind; }) {
+      std::cerr << " RasterError=" << static_cast<int>(error.raster_error.kind);
+    }
+
+    if constexpr (requires { error.native_code; }) {
+      std::cerr << " native=" << error.native_code;
+    }
+  }
+}
+
+template <class T, class E>
+T take(std::expected<T, E> result, std::source_location where = std::source_location::current()) {
+  if (!result) {
+    std::cerr << "unexpected component error at " << where.file_name() << ':' << where.line();
+    printError(result.error());
+    std::cerr << '\n';
+    std::abort();
+  }
 
   if constexpr (!std::is_void_v<T>) {
     return std::move(*result);
@@ -37,7 +84,7 @@ void captureSurfaceCoordinates() {
   const auto surface = take(CellRect::from({2, 1}, {4, 4}));
   const auto ancestor = take(CellRect::from({3, 2}, {2, 2}));
   std::optional<SceneError> error;
-  detail::SurfaceScenePaint sink({local, surface, ancestor, true}, frame, error);
+  detail::SurfaceScenePaint sink({local, surface, ancestor, true}, ancestor, frame, error);
 
   {
     auto temporaryText = take(GraphemeText::from("AB"));
@@ -68,7 +115,7 @@ void captureTextSurvivesPaint() {
   const auto local = take(CellRect::from({}, {4, 1}));
   const auto surface = take(CellRect::from({2, 1}, {4, 1}));
   std::optional<SceneError> error;
-  detail::SurfaceScenePaint sink({local, surface, surface, true}, frame, error);
+  detail::SurfaceScenePaint sink({local, surface, surface, true}, surface, frame, error);
 
   {
     auto text = take(GraphemeText::from("owned"));
@@ -122,7 +169,19 @@ public:
 
 class ImageProbe final : public Widget {
 public:
-  explicit ImageProbe(RasterImage image) : image_(std::move(image)), text_(take(GraphemeText::from("caption"))) {
+  explicit ImageProbe(RasterImage image, bool textured = false)
+      : image_(std::move(image)), text_(take(GraphemeText::from("caption"))), textured_(textured) {
+  }
+
+  ComputedStyle styleDefaults() const override {
+    ComputedStyle style;
+
+    if (textured_) {
+      style.shadow = ShadowStyle{.mode = ShadowMode::SOLID};
+      style.shadowTexture = ShadowTexture::checkerboard();
+    }
+
+    return style;
   }
 
   std::expected<CellSize, TreeError> measure(CellSize available) override {
@@ -136,6 +195,7 @@ public:
   }
 
   std::expected<void, TreeError> paint(PaintContext &context) override {
+    check(context.rasterPaint() != nullptr, "widget paint decoration must forward raster capability");
     Canvas canvas(context, bounds_);
     auto image = canvas.image(image_, {0, 0, 16, 16});
 
@@ -151,6 +211,7 @@ public:
 private:
   RasterImage image_;
   GraphemeText text_;
+  bool textured_{};
   CellRect bounds_ = take(CellRect::from({}, {}));
 };
 
@@ -169,21 +230,27 @@ ApplicationOptions rasterOptions(const RasterContext &resources, const std::shar
 }
 
 void runMixedApplication() {
-  auto resources = take(RasterContext::create());
-  auto image = take(std::move(take(resources.makeBuffer({4, 4}))).seal());
-  auto renderer = std::make_shared<CaptureRenderer>();
-  example::ReplayTerminal terminal({}, 100);
-  auto app = take(Application::create(rasterOptions(resources, renderer), terminal.clock()));
+  for (const bool textured : {false, true}) {
+    auto resources = take(RasterContext::create());
+    auto image = take(std::move(take(resources.makeBuffer({4, 4}))).seal());
+    auto renderer = std::make_shared<CaptureRenderer>();
+    example::ReplayTerminal terminal({}, 100);
+    auto app = take(Application::create(rasterOptions(resources, renderer), terminal.clock()));
+    const auto probe = take(app->tree().emplace<ImageProbe>(app->root(), image, textured));
+    StyleEngine styles(app->tree());
 
-  take(app->tree().emplace<ImageProbe>(app->root(), image));
+    if (textured) {
+      take(styles.bind(probe, {.type = "ImageProbe"}));
+    }
 
-  ApplicationScene scene;
-  auto stats = take(app->run(scene, terminal));
+    ApplicationScene scene;
+    auto stats = take(app->run(scene, terminal));
 
-  check(stats.frames == 1 && terminal.closed, "mixed runner did not finish its owning session");
-  check(renderer->calls == 1, "mixed runner did not invoke the configured provider");
-  check(terminal.output.find("caption") != std::string::npos, "mixed runner lost cell text");
-  check(terminal.output.find("\x1bPq?\x1b\\") != std::string::npos, "mixed runner lost raster output");
+    check(stats.frames == 1 && terminal.closed, "mixed runner did not finish its owning session");
+    check(renderer->calls == 1, "mixed runner did not invoke the configured provider");
+    check(terminal.output.find("caption") != std::string::npos, "mixed runner lost cell text");
+    check(terminal.output.find("\x1bPq?\x1b\\") != std::string::npos, "mixed runner lost raster output");
+  }
 }
 
 class ReadyCapture final : public ApplicationReadyTerminal {
@@ -237,6 +304,112 @@ void runReadyMixedApplication() {
   check(take(app->step()).finished && terminal.capture.closed, "ready mixed session did not close");
 }
 
+void captureShadowDecorationCoordinates() {
+  auto resources = take(RasterContext::create());
+  const RasterPaintGeometry geometry{{2, 3}, 1, RasterGeometryProvenance::EXPLICIT_OVERRIDE, resources.domainId()};
+  const auto local = take(CellRect::from({}, {4, 2}));
+  const auto surface = take(CellRect::from({2, 1}, {4, 2}));
+  const auto hiddenBody = take(CellRect::from({}, {}));
+  const auto decoration = take(CellRect::from({4, 2}, {3, 2}));
+  const auto area = take(CellRect::from({1, 1}, {4, 2}));
+  const auto localClip = take(CellRect::from({}, {9, 5}));
+  const RgbColor color{20, 40, 60};
+
+  for (const bool textured : {false, true}) {
+    auto frame = take(SceneFrame::from({8, 5}, {}, geometry, {1, 1, 1, 1, 1}));
+    std::optional<SceneError> error;
+    detail::SurfaceScenePaint sink({local, surface, hiddenBody, true}, decoration, frame, error);
+
+    if (textured) {
+      const std::array<std::string_view, 1> rows{"# "};
+      const auto source = take(ShadowTexture::fromRows(rows));
+      const auto paint = std::make_shared<const PreparedTexturedShadow>(
+        ShadowStyle{.mode = ShadowMode::SOLID, .color = color}, source, take(source.prepare()));
+      const RenderCommand command = TexturedShadowCommand{area, localClip, local, paint};
+
+      take(sink.submit(std::span<const RenderCommand>(&command, 1)));
+    } else {
+      const RenderCommand command = ShadowCommand{area, localClip, local, color, 50, ShadowMode::SOLID};
+
+      take(sink.submit(std::span<const RenderCommand>(&command, 1)));
+    }
+
+    const auto prepared = take(prepareSceneFrame(frame));
+
+    check(!error, "shadow capture unexpectedly failed");
+    check(prepared.cells().at({4, 2})->glyph == " " && !prepared.cells().at({4, 2})->style.background,
+          "shadow must exclude the translated caster even when its body is fully clipped");
+    check(!prepared.cells().at({7, 3})->style.foreground && !prepared.cells().at({7, 3})->style.background,
+          "decoration must remain inside its ancestor clip");
+
+    if (textured) {
+      check(prepared.cells().at({4, 3})->glyph == " " && prepared.cells().at({5, 3})->glyph == "#",
+            "ancestor clipping must not rebase the translated texture phase");
+      check(prepared.cells().at({5, 3})->style.foreground == color,
+            "textured shadow outside the caster must reach the owning scene");
+    } else {
+      check(prepared.cells().at({6, 2})->style.background == color,
+            "plain shadow must use decoration clip rather than the empty body clip");
+    }
+  }
+}
+
+class StyledShadowProbe final : public SizedWidget {
+public:
+  explicit StyledShadowProbe(bool textured)
+      : SizedWidget({.width = {.minimum = 4, .preferred = 4, .maximum = 4, .mode = SizeMode::FIXED},
+                     .height = {.minimum = 2, .preferred = 2, .maximum = 2, .mode = SizeMode::FIXED}}) {
+    if (textured) {
+      const std::array<std::string_view, 1> rows{"# "};
+
+      texture_ = take(ShadowTexture::fromRows(rows));
+    }
+  }
+
+  ComputedStyle styleDefaults() const override {
+    ComputedStyle style;
+
+    style.shadow = ShadowStyle{.mode = ShadowMode::SOLID, .offset = {2, 1}, .color = {20, 40, 60}};
+    style.shadowTexture = texture_;
+    return style;
+  }
+
+private:
+  ShadowTexture texture_;
+};
+
+void runStyledShadowsThroughMixedApplication() {
+  for (const bool textured : {false, true}) {
+    auto resources = take(RasterContext::create());
+    auto renderer = std::make_shared<CaptureRenderer>();
+    example::ReplayTerminal terminal({}, 100);
+    auto app = take(Application::create(rasterOptions(resources, renderer), terminal.clock()));
+    const auto column = take(app->tree().emplace<Column>(
+      app->root(), LinearOptions{.padding = {.left = 2, .top = 1, .right = 2, .bottom = 1}}));
+    const auto caster = take(app->tree().emplace<StyledShadowProbe>(column, textured));
+    StyleEngine styles(app->tree());
+
+    take(styles.bind(caster, {.type = "ShadowCaster"}));
+    ApplicationScene scene;
+    const auto stats = take(app->run(scene, terminal));
+
+    check(stats.frames == 1 && terminal.closed, "styled mixed application must submit its first shadow frame");
+    test_support::VtOracle oracle(80, 24);
+
+    oracle.feed(terminal.output);
+    const auto cells = oracle.snapshot();
+    const auto &outside = cells.cells[2 * 80 + 6]; // Caster begins at (2,1) and ends before column 6.
+
+    if (textured) {
+      check(outside.glyph == "#" && outside.style.foreground == RgbColor{20, 40, 60},
+            "WidgetTree textured style shadow must survive mixed runtime capture outside its caster");
+    } else {
+      check(outside.style.background == RgbColor{20, 40, 60},
+            "WidgetTree plain style shadow must survive mixed runtime capture outside its caster");
+    }
+  }
+}
+
 void rejectUnqualifiedStartup() {
   auto resources = take(RasterContext::create());
   auto renderer = std::make_shared<CaptureRenderer>();
@@ -272,6 +445,8 @@ void stopDuringPreparation() {
 int main() {
   captureSurfaceCoordinates();
   captureTextSurvivesPaint();
+  captureShadowDecorationCoordinates();
+  runStyledShadowsThroughMixedApplication();
   runMixedApplication();
   runReadyMixedApplication();
   rejectUnqualifiedStartup();

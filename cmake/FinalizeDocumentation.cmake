@@ -20,6 +20,9 @@ endforeach()
 # Ship the exact referenced sources inside the HTML tree so an offline copy
 # works without the repository or a hard-coded GitHub branch URL.
 set(example_sources
+  docs/examples/guide_masked_input.cpp
+  examples/masked_input/main.cpp
+  examples/masked_input/CMakeLists.txt
   examples/document_view/files.cpp
   examples/document_view/gzip.cpp
   examples/document_view/archive.sql

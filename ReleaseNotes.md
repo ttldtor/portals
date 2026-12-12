@@ -7,6 +7,47 @@ planned work is not included. An **Unreleased** heading has no publication date.
 
 ### Added
 
+- `TextArea` adds finite UTF-8 multiline editing over the existing text history,
+  with independent views, shared Undo, raw newline preservation, clipboard
+  qualification and checked source snapshots. Loaded settings and a complete
+  two-theme example are included. Built-in themes keep its text surface readable
+  while focus accents the frame and caret. New document/history/managed-error
+  fields require a coherent library and consumer rebuild. Syntax backend
+  integration remains separate from the shared annotation design contract.
+
+- `MaskedInput` adds required digit, Unicode-letter and visible-grapheme slots,
+  escaped literals and checked owning mask errors. Automatic separators use
+  the existing LineEdit draft and history; incomplete input remains editable.
+  Supplied editor recipes can share FormField validation. The complete shipment
+  example includes shared accepted text and live dark/light theme selection.
+  Editor result/settings and managed-error layouts changed; rebuild the SDK
+  and its consumers together.
+
+- Add `ThemeSelectorRef::requestOpen()` for callback-driven opening after layout changes, with cancellable admission and exact deferred diagnostics. The synchronous `open()` contract is preserved.
+
+- `EditableDocument` adds local UTF-8 edits over read-only byte providers, including
+  sources with an unknown total size. Bounded Unicode preparation and exact-version
+  publication support multi-range replacements, shared Undo/Redo and reading anchors
+  without copying the complete baseline. A shared `SourceBudget` accounts for retained
+  implementation storage. Save tickets track logical acknowledgements; the application
+  owns physical export. The complete two-view workbench demonstrates file/custom
+  sources, retained histories, detected conflicts and explicit baseline recovery.
+
+- Chart adds bars, OHLC ticks, adjustable column width and Unicode/ASCII/custom
+  glyph profiles. Optional subcell rendering uses half-row candles/bars and
+  Braille lines. Model projections support moving-average overlays and per-row
+  colors; preparation owns the visible output and obeys a configurable cell budget.
+  Complete price/volume/RSI and style examples are documented in both themes.
+  Default whole-cell behavior remains available. Public Chart type layouts changed:
+  rebuild the SDK and its consumers together; this is not a binary-compatible update.
+
+- Controls can opt into shadows independently of frames through scoped `ui::shadow`
+  stages, typed declarations or runtime PSS. Overlay shadows preserve underlying
+  text while tinting known colors; solid shadows use a configurable background.
+  Offsets, opacity and colors are configurable. Ancestor content clips, pointer
+  geometry and popup cascade paint order remain explicit. Native frame owners
+  must support the owning `ShadowCommand` alternative and decoration clip; native
+  consumers need rebuilding after the new paint hook.
 - Mixed scenes capture owning text, fills and RGB image placements, resolve opaque
   clipping and overlap, and prepare bounded visible tiles. The opt-in scene writer
   combines cell and graphics damage in one retryable transaction, with shared
@@ -304,6 +345,17 @@ planned work is not included. An **Unreleased** heading has no publication date.
 
 ### Fixed
 
+- Text-property mutations and resource concatenation retain their inputs when a
+  synchronous callback destroys the original observing proxy or operands. Exact
+  errors, shared mutable resolvers and outer-operation result ordering are retained.
+  The text-proxy layout changed; rebuild the SDK and its consumers together.
+
+- Popup menus keep their root anchored when taller submenus open, align child
+  content with the selected parent row while viewport space permits, and continue
+  a cascade away from its ancestors after flipping at the right edge. The complete
+  popup plane still respects its configured size cap. The document-desk guide
+  includes three-level menus, lower-edge placement, resizing and both color themes.
+
 - Keep the final DocumentView page full on repeated End and EOF drags with
   long unwrapped lines or a late bookmark seed. Tail checkpoint reuse now
   requires a proven full row window; preparation retains bounded memory.
@@ -401,6 +453,10 @@ planned work is not included. An **Unreleased** heading has no publication date.
   gesture completion, keyboard/mouse input and checked numeric references.
   Scene resources share range, increment, read-only and sizing settings; external
   numeric sources reject competing initial values and retain newer writes during drag.
+- Add passive plain-text tooltips to ordinary recipes and loaded scene properties.
+  Focus and hover share a configurable delay; automatic host ownership, Unicode
+  wrapping, clipping and cancellation reuse the existing scene and overlay lifecycle.
+
 
 - Add boolean `Switch` and `ui::toggle` with model-backed input, read-only policy,
   configurable equal-width ASCII decorations and observing `checked()` properties.

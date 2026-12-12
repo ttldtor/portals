@@ -1,16 +1,19 @@
 // Copyright (c) 2026 ttldtor.
 // SPDX-License-Identifier: BSL-1.0
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
+#include "../src/render/shadow_paint.hpp"
 #include <doctest.h>
 #include <portals/scene_frame.hpp>
 
 #include <algorithm>
 #include <array>
 #include <limits>
+#include <memory>
 #include <stop_token>
 #include <string>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 using namespace portals;
 
@@ -501,4 +504,284 @@ TEST_CASE("Invalid graphics geometry and checked viewport products reject at cre
   geometry = fixture.geometry;
   geometry.units_per_cell.width = std::numeric_limits<std::int32_t>::max();
   CHECK(SceneFrame::from({2, 4}, {}, geometry, fixture.stamp).error().kind == SceneErrorKind::INVALID_ARGUMENT);
+}
+
+namespace {
+std::shared_ptr<const PreparedTexturedShadow> texturePaint(ShadowMode mode, int z = 0, WidthPolicy policy = {}) {
+  const std::array<std::string_view, 1> rows{"# "};
+  const auto source = take(ShadowTexture::fromRows(rows));
+  auto tile = take(source.prepare(policy));
+
+  return std::make_shared<const PreparedTexturedShadow>(ShadowStyle{.mode = mode, .color = {20, 40, 60}, .opacity = 75},
+                                                        source, std::move(tile), z);
+}
+
+void sameCells(const CellBuffer &actual, const CellBuffer &expected) {
+  REQUIRE(actual.size() == expected.size());
+
+  for (int y = 0; y < actual.size().height; ++y) {
+    for (int x = 0; x < actual.size().width; ++x) {
+      const auto a = take(actual.at({x, y}));
+      const auto e = take(expected.at({x, y}));
+
+      CHECK(a.glyph == e.glyph);
+      CHECK(a.style == e.style);
+      CHECK(a.cell.kind == e.cell.kind);
+      CHECK(a.cell.columns == e.cell.columns);
+    }
+  }
+}
+} // namespace
+
+TEST_CASE("Owning scenes share whole-grapheme plain and textured shadow semantics with cell frames") {
+  Fixture fixture;
+  const auto bounds = box(0, 0, 6, 4);
+  const auto source = take(GraphemeText::from("A界BCD"));
+  const CellStyle original{.foreground = RgbColor{90, 120, 150}, .background = RgbColor{180, 160, 140}, .bold = true};
+
+  for (const auto mode : {ShadowMode::OVERLAY, ShadowMode::SOLID}) {
+    for (const bool textured : {false, true}) {
+      auto frame = fixture.scene();
+      std::vector<RenderCommand> commands;
+
+      commands.emplace_back(FillCommand{bounds, bounds, original, -1});
+      commands.emplace_back(TextCommand{{}, source, bounds, original});
+
+      if (textured) {
+        commands.emplace_back(
+          TexturedShadowCommand{box(-1, 0, 7, 3), box(1, 0, 4, 3), box(3, 1, 1, 1), texturePaint(mode, 1)});
+      } else {
+        commands.emplace_back(
+          ShadowCommand{box(0, 0, 6, 3), box(1, 0, 4, 3), box(3, 1, 1, 1), {20, 40, 60}, 75, mode, 1});
+      }
+
+      REQUIRE(frame.submit(commands));
+      const auto expected = take(renderFullFrame(frame.size(), commands, frame.policy(), smallLimits().render));
+      const auto actual = take(prepareSceneFrame(frame));
+
+      sameCells(actual.cells(), expected);
+    }
+  }
+}
+
+TEST_CASE("Scene shadow payload ownership outlives sources and textured z retains stable emission order") {
+  Fixture fixture;
+  std::weak_ptr<const PreparedTexturedShadow> observed;
+  const auto prepared = [&] {
+    auto frame = fixture.scene();
+
+    {
+      const auto paint = texturePaint(ShadowMode::SOLID, 2);
+      const std::array<RenderCommand, 1> command{TexturedShadowCommand{box(0, 0, 6, 1), box(0, 0, 6, 1), {}, paint}};
+
+      observed = paint;
+      REQUIRE(frame.submit(command));
+    }
+
+    REQUIRE_FALSE(observed.expired());
+    text(frame, "A", {0, 0}, 1); // Earlier z is below the already emitted texture.
+    text(frame, "B", {2, 0}, 2); // Equal z is after it in emission order.
+
+    return take(prepareSceneFrame(frame));
+  }();
+
+  CHECK(observed.expired()); // Prepared cells own glyph bytes; they do not pin the source paint.
+  CHECK(prepared.cells().at({0, 0})->glyph == "#");
+  CHECK(prepared.cells().at({1, 0})->glyph == " ");
+  CHECK(prepared.cells().at({2, 0})->glyph == "B");
+}
+
+TEST_CASE("Offscreen shadow validation and exact tile byte limits keep rejected batches atomic") {
+  Fixture fixture;
+  auto limits = smallLimits();
+  const auto paint = texturePaint(ShadowMode::SOLID);
+
+  limits.render.max_text_bytes = 1 + paint->tile->byteSize();
+  auto frame = fixture.scene({6, 4}, limits);
+
+  text(frame, "A");
+  const auto offscreen = box(100, 100, 2, 1);
+  const std::array<RenderCommand, 2> invalidBatch{
+    ShadowCommand{box(0, 0, 1, 1), box(0, 0, 6, 4), {}, {}, 50, ShadowMode::SOLID},
+    TexturedShadowCommand{offscreen, offscreen, {}, nullptr}};
+  const auto rejected = frame.submit(invalidBatch);
+
+  REQUIRE_FALSE(rejected);
+  CHECK(rejected.error().kind == SceneErrorKind::RENDER_ERROR);
+  CHECK(rejected.error().render_error.kind == RenderErrorKind::INVALID_SHADOW);
+  CHECK(take(prepareSceneFrame(frame)).cells().at({0, 0})->glyph == "A");
+
+  const auto invalid = [&](RenderCommand command, RenderErrorKind kind) {
+    const auto result = frame.submit(std::span<const RenderCommand>(&command, 1));
+
+    REQUIRE_FALSE(result);
+    CHECK(result.error().kind == SceneErrorKind::RENDER_ERROR);
+    CHECK(result.error().render_error.kind == kind);
+  };
+
+  invalid(ShadowCommand{offscreen, offscreen, {}, {}, 101, ShadowMode::NONE}, RenderErrorKind::INVALID_SHADOW);
+  invalid(ShadowCommand{offscreen, offscreen, {}, {}, 50, static_cast<ShadowMode>(99)},
+          RenderErrorKind::INVALID_SHADOW);
+  invalid(TexturedShadowCommand{offscreen,
+                                offscreen,
+                                {},
+                                std::make_shared<const PreparedTexturedShadow>(
+                                  ShadowStyle{.mode = ShadowMode::NONE, .opacity = 101}, paint->source, paint->tile)},
+          RenderErrorKind::INVALID_SHADOW);
+  invalid(
+    TexturedShadowCommand{
+      offscreen, offscreen, {}, std::make_shared<const PreparedTexturedShadow>(ShadowStyle{}, paint->source, nullptr)},
+    RenderErrorKind::INVALID_SHADOW);
+  invalid(
+    TexturedShadowCommand{offscreen,
+                          offscreen,
+                          {},
+                          std::make_shared<const PreparedTexturedShadow>(ShadowStyle{}, ShadowTexture{}, paint->tile)},
+    RenderErrorKind::INVALID_SHADOW);
+  const RenderCommand mismatch = TexturedShadowCommand{
+    offscreen, offscreen, {}, texturePaint(ShadowMode::SOLID, 0, {AmbiguousWidth::WIDE, EmojiWidth::TWO, 77})};
+  const auto wrongPolicy = frame.submit(std::span<const RenderCommand>(&mismatch, 1));
+
+  REQUIRE_FALSE(wrongPolicy);
+  CHECK(wrongPolicy.error().kind == SceneErrorKind::POLICY_MISMATCH);
+  const RenderCommand valid = TexturedShadowCommand{box(0, 0, 1, 1), box(0, 0, 6, 4), {}, paint};
+
+  REQUIRE(frame.submit(std::span<const RenderCommand>(&valid, 1))); // The rejected batch spent no tile-byte credit.
+  CHECK(frame.submit(std::span<const RenderCommand>(&valid, 1)).error().kind == SceneErrorKind::TEXT_BYTE_LIMIT);
+  CHECK(take(prepareSceneFrame(frame)).cells().at({0, 0})->glyph == "#");
+}
+
+TEST_CASE("Mixed shadows preserve image pixels under overlay holes occluders and clipped texture cells") {
+  Fixture fixture;
+  const auto bounds = box(0, 0, 6, 4);
+
+  for (const auto mode : {ShadowMode::OVERLAY, ShadowMode::SOLID}) {
+    auto frame = fixture.scene();
+
+    REQUIRE(frame.submit(fixture.raster()));
+    const auto paint = texturePaint(mode);
+    const std::array<RenderCommand, 1> commands{
+      TexturedShadowCommand{box(-1, 0, 7, 4), box(1, 1, 4, 2), box(2, 1, 1, 1), paint}};
+
+    REQUIRE(frame.submit(commands));
+    auto prepared = take(prepareSceneFrame(frame));
+
+    for (int y = 0; y < 4; ++y) {
+      for (int x = 0; x < 6; ++x) {
+        const bool selected =
+          mode == ShadowMode::SOLID && x >= 1 && x < 5 && y >= 1 && y < 3 && !(x == 2 && y == 1) && (x + 1) % 2 == 0;
+
+        CHECK(covered(prepared, x * 2, y * 3) == !selected);
+        CHECK(prepared.cells().at({x, y})->glyph == (selected ? "#" : " "));
+      }
+    }
+
+    REQUIRE(frame.submit(fixture.raster({0, 0, 12, 12}, 1)));
+    const auto laterImage = take(prepareSceneFrame(frame));
+
+    CHECK(visibleArea(laterImage) == 144);
+    CHECK(laterImage.cells().at({1, 1})->glyph == " ");
+  }
+
+  auto plain = fixture.scene();
+
+  REQUIRE(plain.submit(fixture.raster()));
+  const std::array<RenderCommand, 1> solid{
+    ShadowCommand{box(1, 1, 2, 1), bounds, box(1, 1, 1, 1), {20, 40, 60}, 75, ShadowMode::SOLID}};
+
+  REQUIRE(plain.submit(solid));
+  const auto prepared = take(prepareSceneFrame(plain));
+
+  CHECK(visibleArea(prepared) == 144 - 6);
+  CHECK(covered(prepared, 2, 3));
+  CHECK_FALSE(covered(prepared, 4, 3));
+  CHECK(prepared.cells().at({2, 1})->style.background == RgbColor{20, 40, 60});
+  auto plainOverlay = fixture.scene();
+
+  REQUIRE(plainOverlay.submit(fixture.raster()));
+  const std::array<RenderCommand, 1> overlay{ShadowCommand{bounds, bounds, {}, {20, 40, 60}, 100, ShadowMode::OVERLAY}};
+
+  REQUIRE(plainOverlay.submit(overlay));
+  const auto retained = take(prepareSceneFrame(plainOverlay));
+
+  REQUIRE(retained.rasters().size() == 1);
+  CHECK(retained.rasters().front().image.id() == fixture.image.id());
+  CHECK(visibleArea(retained) == 144);
+}
+
+TEST_CASE("Shadow footprint work limits cancellation and retained payload metadata are bounded") {
+  Fixture fixture;
+  auto limits = smallLimits();
+
+  limits.render.max_work = 47; // A 6x4 shadow pays twice its 24 non-occluded cells.
+  auto bounded = fixture.scene({6, 4}, limits);
+  const RenderCommand full = ShadowCommand{box(0, 0, 6, 4), box(0, 0, 6, 4), {}, {}, 50, ShadowMode::SOLID};
+
+  CHECK(bounded.submit(std::span<const RenderCommand>(&full, 1)).error().kind == SceneErrorKind::WORK_LIMIT);
+  limits.render.max_work = 48;
+  auto exact = fixture.scene({6, 4}, limits);
+
+  REQUIRE(exact.submit(std::span<const RenderCommand>(&full, 1)));
+  std::stop_source stop;
+
+  stop.request_stop();
+  CHECK(prepareSceneFrame(exact, stop.get_token()).error().kind == SceneErrorKind::CANCELLED);
+  REQUIRE(prepareSceneFrame(exact));
+  limits = smallLimits();
+  limits.max_geometry_work = 64 * 1024;
+  auto limitedPaint = fixture.scene({40, 20}, limits);
+  const RenderCommand large = ShadowCommand{box(0, 0, 40, 20), box(0, 0, 40, 20), {}, {}, 50, ShadowMode::SOLID};
+
+  for (int index = 0; index < 80; ++index) {
+    REQUIRE(limitedPaint.submit(std::span<const RenderCommand>(&large, 1)));
+  }
+
+  CHECK(prepareSceneFrame(limitedPaint).error().kind == SceneErrorKind::WORK_LIMIT);
+  auto sameBookkeeping = fixture.scene({40, 20}, limits);
+  const RenderCommand outside =
+    ShadowCommand{box(100, 100, 40, 20), box(100, 100, 40, 20), {}, {}, 50, ShadowMode::SOLID};
+
+  for (int index = 0; index < 80; ++index) {
+    REQUIRE(sameBookkeeping.submit(std::span<const RenderCommand>(&outside, 1)));
+  }
+
+  REQUIRE(prepareSceneFrame(sameBookkeeping)); // Sorting and buffer initialization fit; footprint traversal did not.
+  const std::array<std::string_view, 1> row{"################################################################"};
+  const auto source = take(ShadowTexture::fromRows(row));
+  const auto tile = take(source.prepare());
+  const auto paint = std::make_shared<const PreparedTexturedShadow>(ShadowStyle{}, source, tile);
+  const RenderCommand textured = TexturedShadowCommand{{}, {}, {}, paint};
+
+  limits = smallLimits();
+  limits.max_metadata_bytes = 1024;
+  auto metadata = fixture.scene({6, 4}, limits);
+  const auto admission = metadata.submit(std::span<const RenderCommand>(&textured, 1));
+
+  REQUIRE_FALSE(admission);
+  CHECK(admission.error().kind == SceneErrorKind::METADATA_LIMIT);
+}
+
+TEST_CASE("Shared shadow traversal visits footprints cooperatively before continuing paint") {
+  struct Interrupted {};
+
+  struct Access : detail::cell_shadow::CellAccess {
+    int visits{};
+
+    explicit Access(const GraphemeText &space) : CellAccess{space} {
+    }
+
+    void step() {
+      if (++visits == 3) {
+        throw Interrupted{};
+      }
+    }
+  };
+
+  const auto space = take(GraphemeText::from(" "));
+  Access access(space);
+  auto buffer = take(CellBuffer::from({6, 4}));
+  const ShadowCommand shadow{box(0, 0, 6, 4), box(0, 0, 6, 4), {}, {}, 50, ShadowMode::SOLID};
+
+  CHECK_THROWS_AS(detail::cell_shadow::paintShadow(buffer, shadow, box(0, 0, 6, 4), access), Interrupted);
+  CHECK(access.visits == 3);
 }

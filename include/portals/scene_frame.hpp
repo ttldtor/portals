@@ -30,8 +30,9 @@ struct SceneStamp {
 
 /** @brief Snapshot/composition limits, excluding RGB storage already charged by RasterContext. */
 struct SceneLimits {
-  RenderLimits render{};                           ///< Existing cell, command, selected text and paint-work caps.
-  std::size_t max_metadata_bytes{4 * 1024 * 1024}; ///< Owning snapshot and preparation bookkeeping cap each.
+  RenderLimits render{}; ///< Existing cell, command, selected text/texture bytes and paint-work caps.
+  std::size_t max_metadata_bytes{
+    4 * 1024 * 1024}; ///< Snapshot/preparation bookkeeping and per-command logical retained texture payload cap.
   std::size_t max_visible_tiles{64};               ///< Maximum fragments retained across the complete scene.
   std::size_t max_geometry_work{64 * 1024 * 1024}; ///< Composition visits/intersections/copied bytes per call.
 };
@@ -40,11 +41,11 @@ struct SceneLimits {
 enum class SceneErrorKind {
   INVALID_ARGUMENT,   ///< Invalid or moved-from scene input.
   COMMAND_LIMIT,      ///< Submitted operation count exceeds its cap.
-  TEXT_BYTE_LIMIT,    ///< Selected copied text bytes exceed their cap.
+  TEXT_BYTE_LIMIT,    ///< Selected text and retained texture tile bytes exceed their cap.
   METADATA_LIMIT,     ///< Owning bookkeeping would exceed its cap.
   WORK_LIMIT,         ///< Snapshot or composition work exceeds its cap.
   TILE_LIMIT,         ///< Opaque subtraction would exceed the whole-scene fragment cap.
-  POLICY_MISMATCH,    ///< A text operation has a different complete width policy.
+  POLICY_MISMATCH,    ///< A text operation or retained texture has a different complete width policy.
   GEOMETRY_MISMATCH,  ///< Graphics metrics/domain/revision differ from the captured geometry.
   CANCELLED,          ///< Cooperative preparation cancellation; no partial result is returned.
   ALLOCATION_FAILURE, ///< Owning storage could not be allocated.
@@ -97,9 +98,12 @@ public:
    */
   [[nodiscard]] static std::expected<SceneFrame, SceneError>
   from(CellSize size, WidthPolicy policy, RasterPaintGeometry geometry, SceneStamp stamp, SceneLimits limits = {});
-  /** @brief Copy selected text and cell values before returning; preserve input emission order.
-   * @param commands Synchronously borrowed text/fill commands; no borrowed pointer is retained.
-   * @return Success or a rejection that leaves the previous collector unchanged.
+  /** @brief Freeze selected text and retain owning cell/shadow commands in emission order.
+   * @param commands Synchronously borrowed text, fill and shadow operations. Selected text is copied; textured
+   * shadows retain shared immutable paint/tile handles. No tree, widget or text borrow survives this call.
+   * @return Success or a validation/resource/allocation rejection leaving the previous collector unchanged.
+   * Texture tile bytes count toward render.max_text_bytes. Metadata admission conservatively charges the logical
+   * retained texture payload per command, even for repeated shared handles; it does not measure allocator capacity.
    */
   [[nodiscard]] std::expected<void, SceneError> submit(std::span<const RenderCommand> commands);
   /** @brief Retain an immutable image lease and its owning placement values.

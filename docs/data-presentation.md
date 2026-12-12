@@ -11,17 +11,23 @@ For content that is always available and has no changing data status, use the
 ordinary content directly. This is the common loading/empty/error presentation
 pattern, without requiring a particular data source.
 
-![Loading presentation with content kept available.](images/data-state-guide.png)
+![Package search: loading, results, empty outcomes and retry in Nord.](images/data-state-dark.gif)
 
-Loading presentation with content kept available.
+![The same package-search states in Latte.](images/data-state-light.gif)
 
 ## Run an explicit presentation
 
-This controlled demonstration changes presentation with buttons; it does not load
-data or provide a retry operation. It starts ready,
-keeps its label visible in every state and exits with **Exit** or F10. A button's
-checked `display` result reaches the standard `runApp` diagnostics. The scene owns
-the controls; `presentation` is an observing reference.
+The example presents a package search. Its buttons simulate outcomes without
+network access: Search starts loading, Results shows two fixture records, and
+No matches, Network error and Offline show their respective messages. The retry
+button starts loading again; select Results to simulate its completion. Refresh
+keeps the previous records visible while showing activity.
+
+`DataContentPolicy::REPLACE` hides the results outside `READY` and `REFRESHING`.
+Themes switches between Nord and Latte. F10 or Ctrl+C closes the example. Checked
+`display` results from both outcome buttons and retry reach the standard `runApp`
+diagnostics. The scene owns the controls; `presentation` is an observing reference.
+The no-argument factory keeps setup exceptions in the runner's checked construction path.
 
 \include guide_data_state.cpp
 

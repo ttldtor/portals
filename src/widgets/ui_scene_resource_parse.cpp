@@ -439,28 +439,18 @@ private:
   const ControlPropertyDescriptor *descriptor(std::string_view path) const {
     // Mode belongs to both Chart and DocumentView. Parsing preserves the chosen value;
     // the existing resolved type mask validates which owning settings bag is allowed.
-    static constexpr std::array<std::string_view, 4> MODE_NAMES{"LINE", "CANDLES", "text", "hex"};
+    static constexpr std::array<std::string_view, 6> MODE_NAMES{"LINE", "CANDLES", "BARS", "OHLC", "text", "hex"};
     static constexpr ControlPropertyDescriptor MODE{"mode", ControlPropertyKind::ENUMERATION, 1, MODE_NAMES};
     if (path == "mode") {
       return &MODE;
     }
-    for (const auto type : {"FindBar",       "FormField",
-                            "Password",      "LineEdit",
-                            "ComboBox",      "DropDown",
-                            "CheckBox",      "Switch",
-                            "RadioGroup",    "Slider",
-                            "SpinBox",       "VBox",
-                            "Button",        "Border",
-                            "Gauge",         "Spinner",
-                            "ScrollArea",    "ScrollBar",
-                            "DocumentView",  "LogView",
-                            "Overlay",       "HelpView",
-                            "KeyHints",      "VirtualList",
-                            "VirtualTable",  "StatusBar",
-                            "Chart",         "DataStateView",
-                            "OverlayHost",   "Dialog",
-                            "MessageBox",    "Notifications",
-                            "ThemeSelector", "ThemeSelectorCatalog"}) {
+    for (const auto type : {"FindBar",      "FormField",  "Password",      "LineEdit",      "MaskedInput", "TextArea",
+                            "ComboBox",     "DropDown",   "CheckBox",      "Switch",        "RadioGroup",
+                            "Slider",       "SpinBox",    "VBox",          "Button",        "Border",
+                            "Gauge",        "Spinner",    "ScrollArea",    "ScrollBar",     "DocumentView",
+                            "LogView",      "Overlay",    "HelpView",      "KeyHints",      "VirtualList",
+                            "VirtualTable", "StatusBar",  "Chart",         "DataStateView", "OverlayHost",
+                            "Dialog",       "MessageBox", "Notifications", "ThemeSelector", "ThemeSelectorCatalog"}) {
       const auto schema = controlPropertySchema(type);
       const auto found = std::ranges::find(schema, path, &ControlPropertyDescriptor::path);
 
@@ -718,6 +708,8 @@ private:
         settings.emptyText = std::move(value);
       } else if (path == "unavailableText") {
         settings.unavailableText = std::move(value);
+      } else if (path == "mask") {
+        settings.mask = std::move(value);
       } else if (path == "entrySeparator") {
         settings.entrySeparator = std::move(value);
       } else if (path == "overflowMarker") {
@@ -881,14 +873,16 @@ private:
           chartMode =
             registered && detail::ResourceAccess::entry(options_.registry, *registered).virtualView == "Chart";
         }
-        if (resolved && ((chartMode && index >= 2) || (resolved->base == "DocumentView" && index < 2))) {
+        const bool documentMode = value == "text" || value == "hex";
+
+        if (resolved && ((chartMode && documentMode) || (resolved->base == "DocumentView" && !documentMode))) {
           return std::unexpected(document_.propertyFailure(Code::INVALID_VALUE, offset, type, path));
         }
-        if (index < 2) {
+        if (!documentMode) {
           settings.mode = static_cast<ChartMode>(index);
         } else {
           auto document = std::make_shared<ControlDocumentSettings>(settings.documentSettings());
-          document->mode = static_cast<DocumentViewMode>(index - 2);
+          document->mode = value == "text" ? DocumentViewMode::TEXT : DocumentViewMode::HEX;
           settings.document = std::move(document);
         }
       } else if (path == "syntax") {
@@ -1782,7 +1776,8 @@ private:
     }
 
     if (protectedEditor && options_.format != SceneResourceFormat::CONFIGURATION && key != "text" && key != "width" &&
-        key != "height" && key != "flex" && key != "classes" && key != "visible" && key != "enabled") {
+        key != "height" && key != "flex" && key != "classes" && key != "visible" && key != "enabled" &&
+        key != "tooltip") {
       const auto schema = controlPropertySchema("Password");
 
       if (std::ranges::find(schema, key, &ControlPropertyDescriptor::path) == schema.end()) {
@@ -1822,7 +1817,12 @@ private:
       }
     }
 
-    if (key == "classes") {
+    if (key == "classes" || key == "tooltip") {
+      if (key == "tooltip") {
+        target.hasTooltip = true;
+        target.tooltipOffset = begin;
+      }
+
       std::string value(0, '\0');
       auto parsed = string(value);
 
@@ -1830,7 +1830,7 @@ private:
         return std::unexpected(withProperty(parsed.error(), type, key));
       }
 
-      target.arguments.classes = std::move(value);
+      (key == "classes" ? target.arguments.classes : target.arguments.tooltip) = std::move(value);
 
       return {};
     }

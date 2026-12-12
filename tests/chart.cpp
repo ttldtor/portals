@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: BSL-1.0
 #include <cmath>
 #include <cstdlib>
+#include <exception>
 #include <iostream>
 #include <limits>
 #include <portals/canvas.hpp>
@@ -9,13 +10,82 @@
 #include <portals/style.hpp>
 #include <portals/virtual_table.hpp>
 #include <set>
+#include <stdexcept>
+
+#ifdef _WIN32
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  include <windows.h>
+#else
+#  include <unistd.h>
+#endif
 
 namespace allocation_test {
 thread_local std::ptrdiff_t remaining{-1};
+const char *scenario = "startup";
+std::size_t budget{};
+#ifdef _WIN32
+void *failureFrames[32]{};
+USHORT failureFrameCount{};
+#endif
+
+void writeDiagnostic(const char *text, std::size_t length) noexcept {
+#ifdef _WIN32
+  DWORD written{};
+  WriteFile(GetStdHandle(STD_ERROR_HANDLE), text, static_cast<DWORD>(length), &written, nullptr);
+#else
+  (void)::write(STDERR_FILENO, text, length);
+#endif
 }
+
+void writeNumber(std::size_t value, unsigned base = 10) noexcept {
+  constexpr char DIGITS[] = "0123456789abcdef";
+  char text[3 * sizeof(std::size_t)]{};
+  auto position = sizeof(text);
+
+  do {
+    text[--position] = DIGITS[value % base];
+    value /= base;
+  } while (value != 0);
+
+  writeDiagnostic(text + position, sizeof(text) - position);
+}
+
+[[noreturn]] void terminateDiagnostic() noexcept {
+  constexpr char PREFIX[] = "Chart: terminate; fault budget=";
+  writeDiagnostic(PREFIX, sizeof(PREFIX) - 1);
+  writeNumber(budget);
+  writeDiagnostic("; scenario=", 11);
+  std::size_t length{};
+
+  while (scenario[length]) {
+    ++length;
+  }
+
+  writeDiagnostic(scenario, length);
+  writeDiagnostic("\n", 1);
+#ifdef _WIN32
+  const auto module = reinterpret_cast<std::size_t>(GetModuleHandleW(nullptr));
+
+  for (USHORT index = 0; index < failureFrameCount; ++index) {
+    writeDiagnostic("last allocation RVA=0x", 22);
+    writeNumber(reinterpret_cast<std::size_t>(failureFrames[index]) - module, 16);
+    writeDiagnostic("\n", 1);
+  }
+#endif
+  std::_Exit(EXIT_FAILURE);
+}
+} // namespace allocation_test
 
 void *operator new(std::size_t size) {
   if (allocation_test::remaining == 0) {
+#ifdef _WIN32
+    allocation_test::failureFrameCount = CaptureStackBackTrace(0, 32, allocation_test::failureFrames, nullptr);
+#endif
     throw std::bad_alloc();
   }
 
@@ -250,13 +320,301 @@ void charts() {
   check(page->reads == 2, "chart reads only visible domain rows");
 }
 
-void themedChartBackground() {
+void barAndOhlcGeometry() {
+  Fixture f;
+
+  auto page =
+    std::make_shared<Page>(1, std::vector<ModelRow<Ohlc>>{{{1, 1}, {2, 2, 2, 2}}, {{2, 1}, {-2, -2, -2, -2}}});
+  auto model = take(Model<Ohlc>::create(*f.tree, f.root, page));
+  ChartOptions bars;
+
+  bars.mode = ChartMode::BARS;
+  bars.y_range = ChartRange{-2, 2};
+  bars.rising = ink();
+  bars.falling = ink();
+
+  auto chart = take(f.tree->emplace<Chart<Ohlc>>(
+    f.root, take(model->openRange()),
+    [](const Ohlc &value) {
+      return std::optional{value};
+    },
+    bars));
+  auto prepared = prepareChart(*f.tree, chart, take(model->pin()), {2, 5});
+
+  check(bool(prepared), "bar mode accepts bounded model preparation");
+
+  if (prepared) {
+    check(pixels(draw(f, chart, {2, 5})) ==
+            std::set<std::pair<int, int>>{{0, 0}, {0, 1}, {0, 2}, {1, 2}, {1, 3}, {1, 4}},
+          "positive and negative bars meet at zero without a high-low wick");
+  }
+
+  auto prices = std::make_shared<Page>(1, std::vector<ModelRow<Ohlc>>{{{1, 1}, {1, 4, 0, 3}}, {{2, 1}, {3, 4, 0, 1}}});
+  auto priceModel = take(Model<Ohlc>::create(*f.tree, f.root, prices));
+  ChartOptions ohlc;
+
+  ohlc.mode = ChartMode::OHLC;
+  ohlc.y_range = ChartRange{0, 4};
+  ohlc.rising = ink();
+  ohlc.falling = ink();
+
+  auto ticks = take(f.tree->emplace<Chart<Ohlc>>(
+    f.root, take(priceModel->openRange()),
+    [](const Ohlc &value) {
+      return std::optional{value};
+    },
+    ohlc));
+  prepared = prepareChart(*f.tree, ticks, take(priceModel->pin()), {6, 5});
+  check(bool(prepared), "OHLC mode accepts bounded model preparation");
+
+  if (prepared) {
+    const auto rendered = draw(f, ticks, {6, 5});
+
+    check(take(rendered.at({1, 0})).glyph == "|" && take(rendered.at({0, 3})).glyph == "-" &&
+            take(rendered.at({2, 1})).glyph == "-" && take(rendered.at({3, 1})).glyph == "-" &&
+            take(rendered.at({5, 3})).glyph == "-",
+          "OHLC distinguishes high-low stem, left open and right close ticks");
+    check(take(rendered.at({0, 0})).glyph == " " && prices->reads == 2,
+          "OHLC reserves three cells per bucket and reads only the visible consecutive records");
+  }
+}
+
+void columnBoundsAndScale() {
+  Fixture f;
+
+  auto page =
+    std::make_shared<Page>(1, std::vector<ModelRow<Ohlc>>{{{1, 1}, {0, 100, -100, 3}}, {{2, 1}, {1, 2, 0, 1}}});
+  auto model = take(Model<Ohlc>::create(*f.tree, f.root, page));
+  ChartOptions options;
+
+  options.mode = ChartMode::BARS;
+  options.column_width = 2;
+  options.candle_gap = 1;
+  options.rising = ink();
+
+  auto bars = take(f.tree->emplace<Chart<Ohlc>>(
+    f.root, take(model->openRange()),
+    [](const Ohlc &value) {
+      return std::optional{value};
+    },
+    options));
+  take(prepareChart(*f.tree, bars, take(model->pin()), {2, 4}));
+  const auto rendered = draw(f, bars, {2, 4});
+
+  check(pixels(rendered).size() == 8 && page->reads == 1,
+        "bar auto scale uses close and zero, excludes high-low, and fills configured visible width");
+
+  options.mode = ChartMode::OHLC;
+  options.column_width = std::numeric_limits<std::int32_t>::max();
+  options.candle_gap = std::numeric_limits<std::int32_t>::max();
+  options.y_range = ChartRange{-2, 2};
+
+  auto huge = take(f.tree->emplace<Chart<Ohlc>>(
+    f.root, take(model->openRange()),
+    [](const Ohlc &value) {
+      return std::optional{value};
+    },
+    options));
+  take(prepareChart(*f.tree, huge, take(model->pin()), {3, 5}));
+  const auto partial = draw(f, huge, {3, 5});
+
+  check(pixels(partial) == std::set<std::pair<int, int>>{{0, 2}, {1, 2}, {2, 2}},
+        "huge OHLC width clips left open tick before narrowing and never relocates offscreen stem");
+  check(page->reads == 2, "huge width plus gap still requests only one bounded bucket");
+
+  options.column_width = 0;
+  auto invalid = take(f.tree->emplace<Chart<Ohlc>>(
+    f.root, take(model->openRange()),
+    [](const Ohlc &value) {
+      return std::optional{value};
+    },
+    options));
+  const auto rejected = prepareChart(*f.tree, invalid, take(model->pin()), {3, 5});
+
+  check(!rejected && rejected.error() == TreeError::INVALID_ARGUMENT && page->reads == 2,
+        "nonpositive column width is rejected before provider reads");
+
+  options.mode = ChartMode::LINE;
+  options.column_width = 3;
+  options.y_range = ChartRange{0, 3};
+  auto line = take(f.tree->emplace<Chart<Ohlc>>(
+    f.root, take(model->openRange()),
+    [](const Ohlc &value) {
+      return std::optional{value};
+    },
+    options));
+  take(prepareChart(*f.tree, line, take(model->pin()), {4, 4}));
+  const auto connected = draw(f, line, {4, 4});
+
+  check(take(connected.at({0, 0})).glyph == "*" && take(connected.at({3, 2})).glyph == "*",
+        "line point spacing connects consecutive records and continues to ignore candle gap");
+}
+
+void ohlcTicksClipIndependently() {
+  Fixture f;
+
+  auto page =
+    std::make_shared<Page>(1, std::vector<ModelRow<Ohlc>>{{{1, 1}, {10, 15, -15, -10}}, {{2, 1}, {0, 2, -2, 1}}});
+  auto model = take(Model<Ohlc>::create(*f.tree, f.root, page));
+  ChartOptions options;
+
+  options.mode = ChartMode::OHLC;
+  options.y_range = ChartRange{-2, 2};
+  options.rising = ink();
+  options.falling = ink();
+
+  auto chart = take(f.tree->emplace<Chart<Ohlc>>(
+    f.root, take(model->openRange()),
+    [](const Ohlc &value) {
+      return std::optional{value};
+    },
+    options));
+  take(prepareChart(*f.tree, chart, take(model->pin()), {4, 5}));
+  const auto rendered = draw(f, chart, {4, 5});
+
+  check(take(rendered.at({0, 0})).glyph == " " && take(rendered.at({2, 4})).glyph == " " &&
+          take(rendered.at({1, 0})).glyph == "|" && take(rendered.at({1, 4})).glyph == "|",
+        "offscale open-close do not turn into false boundary ticks while crossing stem remains");
+  check(take(rendered.at({3, 2})).glyph == "-" && page->reads == 2,
+        "last partially visible OHLC bucket retains its true left open tick");
+}
+
+void preparedBrushOwnership() {
+  Fixture f;
+
+  auto page = std::make_shared<Page>(1, std::vector<ModelRow<Ohlc>>{{{1, 1}, {1, 4, 0, 3}}});
+  auto model = take(Model<Ohlc>::create(*f.tree, f.root, page));
+  auto profile = std::make_shared<ChartBrushes>();
+  ChartOptions options;
+
+  profile->body = ":";
+  options.mode = ChartMode::CANDLES;
+  options.y_range = ChartRange{0, 4};
+  options.brushes = profile;
+
+  auto chart = take(f.tree->emplace<Chart<Ohlc>>(
+    f.root, take(model->openRange()),
+    [](const Ohlc &value) {
+      return std::optional{value};
+    },
+    options));
+  take(prepareChart(*f.tree, chart, take(model->pin()), {1, 5}));
+  profile->body = "two";
+  const auto before = draw(f, chart, {1, 5});
+
+  check(take(before.at({0, 2})).glyph == ":", "paint uses owning prepared glyphs after caller profile mutation");
+  const auto rejected = prepareChart(*f.tree, chart, take(model->pin()), {1, 5});
+
+  check(!rejected && rejected.error() == TreeError::INVALID_ARGUMENT,
+        "multi-grapheme custom brush is rejected during preparation");
+  check(take(draw(f, chart, {1, 5}).at({0, 2})).glyph == ":",
+        "invalid replacement brush preserves the last valid prepared presentation");
+
+  for (const auto invalid : {"", "界"}) {
+    profile->body = invalid;
+    check(!detail::chartGlyphs({}, ChartGlyphSet::ASCII, profile.get()),
+          "empty and two-cell custom brushes fail before paint");
+  }
+
+  const auto heavy = take(detail::chartGlyphs({}, ChartGlyphSet::BLOCKS));
+  const auto portable = take(detail::chartGlyphs({.ambiguous = AmbiguousWidth::WIDE}, ChartGlyphSet::BLOCKS));
+
+  check(heavy.wick.bytes() == "┃" && heavy.body.bytes() == "▓" && heavy.tick.bytes() == "━",
+        "heavy built-in profile changes stem, body and ticks");
+  check(portable.wick.bytes() == "|" && portable.body.bytes() == "#" && portable.tick.bytes() == "-",
+        "heavy ambiguous-wide profile falls back consistently to ASCII");
+}
+
+void projectedLayersStageTogether() {
+  Fixture f;
+
+  auto page = std::make_shared<Page>(
+    1, std::vector<ModelRow<Ohlc>>{{{1, 1}, {1, 2, 0, 1}}, {{2, 1}, {2, 3, 1, 2}}, {{3, 1}, {3, 4, 2, 3}}});
+  auto model = take(Model<Ohlc>::create(*f.tree, f.root, page));
+  ChartOptions options;
+
+  options.resolution = ChartResolution::SUBCELL;
+  options.glyph_set = ChartGlyphSet::BOX_DRAWING;
+  options.y_range = ChartRange{0, 4};
+  std::size_t traces{}, colors{};
+  bool reject{};
+  bool rejectTrace{};
+  std::vector<ChartTrace<Ohlc>> layers{{[&](const Ohlc &v) {
+                                          ++traces;
+
+                                          if (rejectTrace) {
+                                            throw std::runtime_error("rejected trace projection");
+                                          }
+
+                                          return std::optional{v.close + 0.5};
+                                        },
+                                        {RgbColor{90, 80, 170}, {}, false, false, false}}};
+
+  auto chart = take(f.tree->emplace<Chart<Ohlc>>(
+    f.root, take(model->openRange()),
+    [](const Ohlc &v) {
+      return std::optional{v};
+    },
+    options, DEFAULT_VIEWPORT_POLICY, std::move(layers),
+    [&](const Ohlc &) {
+      ++colors;
+
+      if (reject) {
+        throw std::runtime_error("rejected color projection");
+      }
+
+      return ink();
+    }));
+  take(prepareChart(*f.tree, chart, take(model->pin()), {3, 5}));
+  const auto before = draw(f, chart, {3, 5});
+
+  check(traces == 3 && colors == 3, "each extra projection visits only the prepared model range");
+  (void)draw(f, chart, {3, 5});
+  check(traces == 3 && colors == 3, "repaint never invokes trace or color projectors");
+  for (const bool failTrace : {false, true}) {
+    reject = !failTrace;
+    rejectTrace = failTrace;
+    const auto failed = prepareChart(*f.tree, chart, take(model->pin()), {3, 5});
+
+    check(!failed && failed.error() == TreeError::CALLBACK_FAILED, "projection failure is typed before publication");
+    const auto retained = draw(f, chart, {3, 5});
+
+    for (int y = 0; y < 5; ++y) {
+      for (int x = 0; x < 3; ++x) {
+        const auto a = take(before.at({x, y}));
+        const auto b = take(retained.at({x, y}));
+
+        check(a.glyph == b.glyph && a.style == b.style, "failed plot staging retains all old glyphs and styles");
+      }
+    }
+  }
+
+  options.max_prepared_cells = 1;
+  const auto reads = page->reads;
+  auto bounded = take(f.tree->emplace<Chart<Ohlc>>(
+    f.root, take(model->openRange()),
+    [](const Ohlc &v) {
+      return std::optional{v};
+    },
+    options));
+  const auto refused = prepareChart(*f.tree, bounded, take(model->pin()), {3, 5});
+
+  check(!refused && refused.error() == TreeError::INVALID_ARGUMENT && page->reads == reads,
+        "oversized fine viewport is refused before provider reads");
+}
+
+void themedChartBackground(bool fine = false) {
   Fixture f;
   auto page = std::make_shared<Page>(1, std::vector<ModelRow<Ohlc>>{{{1, 1}, {1, 4, 0, 3}}});
   auto model = take(Model<Ohlc>::create(*f.tree, f.root, page));
   ChartOptions options;
 
   options.mode = ChartMode::CANDLES;
+
+  if (fine) {
+    options.resolution = ChartResolution::SUBCELL;
+    options.glyph_set = ChartGlyphSet::BOX_DRAWING;
+  }
   options.background.background = RgbColor{12, 13, 14};
 
   auto chart = take(f.tree->emplace<Chart<Ohlc>>(
@@ -827,7 +1185,7 @@ void pendingAndReentry() {
 } // namespace
 
 namespace {
-void allocationFailuresPreservePresentation() {
+void allocationFailuresPreservePresentation(bool fine = false, bool projections = false) {
   constexpr std::ptrdiff_t MAX_ALLOCATION_BUDGET = 256;
   bool completed{};
   std::ptrdiff_t rejected{};
@@ -839,15 +1197,42 @@ void allocationFailuresPreservePresentation() {
     auto model = take(Model<Ohlc>::create(*f.tree, f.root, initial));
     ChartOptions options;
 
+    if (fine) {
+      options.resolution = ChartResolution::SUBCELL;
+      options.glyph_set = ChartGlyphSet::BOX_DRAWING;
+    }
+
     options.line = ink();
     options.y_range = ChartRange{0, 10};
+
+    std::vector<ChartTrace<Ohlc>> traces(0);
+    std::function<CellStyle(const Ohlc &)> color;
+
+    if (projections) {
+      traces.push_back({[](const Ohlc &v) {
+                          return std::optional{v.close + 0.5};
+                        },
+                        ink()});
+      color = [](const Ohlc &) {
+        return ink();
+      };
+      ChartBrushes brushes;
+
+      brushes.line = "e";
+
+      for (int accent = 0; accent < 16; ++accent) {
+        brushes.line += "\xcc\x81";
+      }
+
+      options.brushes = std::make_shared<const ChartBrushes>(std::move(brushes));
+    }
 
     auto chart = take(f.tree->emplace<Chart<Ohlc>>(
       f.root, take(model->openRange()),
       [](const Ohlc &bar) {
         return std::optional{bar};
       },
-      options));
+      options, DEFAULT_VIEWPORT_POLICY, std::move(traces), std::move(color)));
 
     take(prepareChart(*f.tree, chart, take(model->pin()), {2, 5}));
 
@@ -861,7 +1246,8 @@ void allocationFailuresPreservePresentation() {
     const auto pin = take(model->pin());
 
     take(f.tree->consumeFrameRequest());
-    std::cerr << "chart allocation budget=" << budget << '\n';
+    allocation_test::budget = static_cast<std::size_t>(budget);
+    allocation_test::scenario = projections ? "fine-projections" : fine ? "fine" : "cell";
 
     // Only preparation is fault-injected. Verification and teardown run with allocation restored.
     allocation_test::remaining = budget;
@@ -896,13 +1282,23 @@ void allocationFailuresPreservePresentation() {
 } // namespace
 
 int main() {
+  std::set_terminate(allocation_test::terminateDiagnostic);
+
+  barAndOhlcGeometry();
+  columnBoundsAndScale();
+  ohlcTicksClipIndependently();
+  preparedBrushOwnership();
+  projectedLayersStageTogether();
   prefetchedCompletionNavigation();
   allocationFailuresPreservePresentation();
+  allocationFailuresPreservePresentation(true);
+  allocationFailuresPreservePresentation(true, true);
   retainedLatestSurvivesSaturation();
   canvasOracle();
   bucket();
   charts();
   themedChartBackground();
+  themedChartBackground(true);
   readableCandleGlyphs();
   candleSpacingBounds();
   edgeCasesAndOwnership();

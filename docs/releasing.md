@@ -86,7 +86,8 @@ changed bytes. A pushed `v*` tag also remains a supported manual release trigger
 
 The first release set contains:
 
-- Windows x64 MSVC Release ZIP with five examples, installed static SDK and HTML.
+- Windows x64 MSVC Release ZIP with five examples, installed static SDK including
+  `portals::sixel`, and HTML.
   The SDK uses `MultiThreaded` (`/MT`); applications must use a compatible
   compiler, architecture, configuration and CRT. It is not interchangeable with
   an `/MD` SDK. The compiler version and DLL imports are recorded.
@@ -110,6 +111,10 @@ not a second published SDK. There are no macOS/ARM packages, symbol archives or
 external dxFeed SDK assets in this release set.
 
 ## Verification and documentation tools
+
+Release naming, validation, binary bundles and the offline source consumer enable
+`PORTALS_ENABLE_SIXEL=ON`. The published SDK therefore supports clients that require
+that component; ordinary source builds keep their opt-in default.
 
 Windows Server 2022/MSVC and Ubuntu 24.04/GCC 14 builders each run the full
 headless CTest suite in Debug and Release, including installed-package consumers.

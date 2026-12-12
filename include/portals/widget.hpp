@@ -25,6 +25,14 @@ struct RowTreeAccess;
 class WidgetTree;
 class StyleEngine;
 
+/** @brief Emit an owning shadow in widget-local coordinates; the frame owner clips it to ancestors.
+ * @param context Synchronous command sink. @param bounds Actual caster, excluding empty layout space.
+ * @param style Owning effect; invalid enums/opacity and coordinate overflow return typed errors.
+ * @return Sink success, INVALID_ARGUMENT or INVALID_GEOMETRY. No retained borrow. Command construction is
+ * allocation-free; sink failures follow PaintContext.
+ */
+std::expected<void, TreeError> paintShadow(PaintContext &context, CellRect bounds, const ShadowStyle &style);
+
 /** @brief UI-owned extension object. Hooks borrow their arguments for one call.
  * Models are separate explicit owners chosen by the application. Hooks must not block,
  * perform terminal I/O, or retain contexts. Measure/arrange/paint cannot mutate the tree.
@@ -52,6 +60,13 @@ public:
    * @return Success after emitting commands (none by default), or a painting/sink failure.
    */
   virtual std::expected<void, TreeError> paint(PaintContext &context);
+  /** @brief Paint the common shadow before the body; default uses the complete allocation.
+   * @param context Borrowed sink. @param bounds Widget-local body allocation.
+   * @param style Immutable shadow selected by the style engine.
+   * @return Painting/sink success or typed failure. Multi-panel widgets may suppress this hook
+   * and emit each panel's shadow directly before that panel, preserving paint order.
+   */
+  virtual std::expected<void, TreeError> paintShadow(PaintContext &context, CellRect bounds, const ShadowStyle &style);
   /** @brief Read manual presentation defaults during style staging on UI.
    * @return Owning defaults beneath
    * stylesheet declarations; empty by default.
@@ -167,6 +182,7 @@ struct NodeSnapshot {
   std::optional<ParentLayoutEdge> parentLayoutEdge; ///< Optional specialized parent policy, copied by value.
   std::optional<std::uint64_t> geometryEpoch;       ///< Successful arrangement stamp, absent after invalidation.
   bool regionalInputOpen{true};                     ///< Committed direct-edge admission, independent of user flags.
+  std::optional<CellRect> decorationClip{}; ///< Surface ancestor content clip, retained only for active shadows.
 };
 
 /** @brief Exclusive parent/child ownership on Scheduler's UI thread.

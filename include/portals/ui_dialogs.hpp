@@ -38,8 +38,9 @@ Description<Overlay> notifications(NotificationCenter center, Body &&body, Notif
       if (!content) {
         return std::unexpected(content.error());
       }
+      const auto bodyRoot = context.mountedOuter != Node<Widget>{} ? context.mountedOuter : Node<Widget>(*content);
       auto effectiveOptions = detail::controlNotificationOptions(*context.controlSettings, options);
-      auto bound = detail::Access::notifications(scene, *wrapper, *content, center, effectiveOptions, context);
+      auto bound = detail::Access::notifications(scene, *wrapper, bodyRoot, center, effectiveOptions, context);
       return bound ? wrapper : std::unexpected(bound.error());
     });
 

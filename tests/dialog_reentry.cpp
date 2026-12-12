@@ -314,6 +314,187 @@ void captureAdmissionReentry() {
   }
   check(false, "capture modal-admission sweep reached finite fixture bound");
 }
+
+void modalNormalizationDuringTraversal() {
+  enum class Mutation {
+    HIDE,
+    DISABLE,
+    OPEN_VISIBLE
+  };
+
+  struct Change {
+    ManagedScene *scene;
+    WidgetTree *tree;
+    Node<Dialog> dialog;
+    Mutation mutation;
+    bool fired{};
+    bool applied{};
+    bool blocked{};
+
+    static void invoke(void *context) {
+      auto &self = *static_cast<Change *>(context);
+      self.fired = true;
+
+      if (self.mutation == Mutation::OPEN_VISIBLE) {
+        auto opened = self.scene->openDialog(self.dialog);
+        self.applied = bool(opened);
+        const auto *cause = opened ? nullptr : std::get_if<TreeError>(&opened.error().cause);
+        self.blocked = cause && *cause == TreeError::WOULD_BLOCK;
+      } else {
+        self.applied = self.mutation == Mutation::HIDE ? bool(self.tree->setVisible(self.dialog, false))
+                                                       : bool(self.tree->setEnabled(self.dialog, false));
+      }
+    }
+  };
+
+  for (const auto mutation : {Mutation::HIDE, Mutation::DISABLE, Mutation::OPEN_VISIBLE}) {
+    bool completed{};
+    bool applied{};
+
+    for (std::size_t point = 0; point != MAX_FAILURE_POINTS; ++point) {
+      auto app = take(Application::create());
+      auto scene = take(ManagedScene::create(*app));
+      ui::Ref<OverlayHost> host;
+      ui::Ref<Button> opener, other;
+      ui::Ref<Dialog> dialog;
+      take(ui::mount(*scene, ui::overlayHost(host,
+                                             ui::column(ui::button("Opener").reference(opener).onClick([] {
+                                             }),
+                                                        ui::button("Other").reference(other).onClick([] {
+                                                        })),
+                                             ui::dialog(dialog, "Modal", ui::label("No focusable modal content")))));
+      constexpr CellSize VIEWPORT{40, 12};
+      take(scene->prepare(*app, VIEWPORT));
+      take(app->tree().frame([&] {
+        const auto bounds = take(CellRect::from({}, VIEWPORT));
+        take(layoutTree(app->tree(), app->root(), bounds, bounds));
+      }));
+      check(!take(dialog.opened()), "registered ordinary modal starts closed");
+
+      if (mutation == Mutation::OPEN_VISIBLE) {
+        take(app->tree().setVisible(dialog.node(), true));
+        check(take(app->tree().inspect(dialog.node())).visible, "closed modal root is already visible");
+        check(take(app->tree().inspect(host.node())).children.back() == Node<Widget>(dialog.node()),
+              "single modal already has its final layer order");
+        check(!take(dialog.opened()), "raw visibility does not activate the ordinary modal");
+      } else {
+        take(opener.focus());
+        take(dialog.open().result());
+        check(take(dialog.opened()), "ordinary modal is active before raw revocation");
+        check(take(app->router().focused()) == Node<Widget>{}, "empty modal excludes background focus");
+      }
+
+      Change change{scene.get(), &app->tree(), dialog.node(), mutation};
+      allocationTest::remaining = static_cast<std::ptrdiff_t>(point);
+      allocationTest::context = &change;
+      allocationTest::callback = &Change::invoke;
+      auto traversed = app->router().traverse();
+      allocationTest::callback = nullptr;
+      take(std::move(traversed));
+
+      if (!change.fired) {
+        std::cout << "modal traversal mutation=" << static_cast<int>(mutation) << "; points=" << point << '\n';
+        completed = true;
+        break;
+      }
+
+      if (mutation == Mutation::OPEN_VISIBLE) {
+        check(change.applied || change.blocked, "nested modal opening either succeeds or reports guarded reentry");
+
+        if (change.applied) {
+          applied = true;
+          check(take(app->router().focused()) == Node<Widget>{}, "newly opened empty modal blocks background focus");
+          check(take(dialog.opened()), "visible-root opening remains an active modal");
+          auto background = app->router().setFocus(opener.node());
+          check(!background && background.error() == TreeError::INVALID_ARGUMENT,
+                "background focus is rejected after the allocation-hook modal opening");
+          check(take(app->router().traverse()) == Node<Widget>{}, "traversal remains confined to the empty modal");
+          take(dialog.dismiss().result());
+        } else {
+          check(!take(dialog.opened()), "rejected nested opening leaves the modal closed");
+        }
+
+        take(opener.focus());
+      } else {
+        check(change.applied, "allocation hook applies raw modal revocation");
+        applied = true;
+        check(take(app->router().focused()) == Node<Widget>(opener.node()), "revoked modal restores its opener");
+        check(!take(dialog.opened()), "raw hide or disable ends the active modal");
+        take(other.focus());
+        check(take(app->router().traverse()) == Node<Widget>(opener.node()),
+              "background traversal resumes after modal revocation");
+      }
+    }
+
+    check(completed && applied, "bounded traversal sweep reaches an actual mutation and its natural end");
+  }
+}
+
+void focusedDescendantRequiresEligibleCloseAncestor() {
+  auto app = take(Application::create());
+  auto scene = take(ManagedScene::create(*app));
+  ui::Ref<Dialog> dialog;
+  ui::Ref<Button> body;
+  take(ui::mount(
+    *scene, ui::overlayHost(ui::label("Backdrop"), ui::dialog(dialog, "Modal", ui::button(body, "Inside").onClick([] {
+                                                   }))
+                                                     .closeButton({.enabled = true, .focusable = false}))));
+  const auto children = take(app->tree().inspect(dialog.node())).children;
+  check(children.size() == 2, "ordinary dialog exposes content and close chrome as siblings");
+  const auto close = children.back();
+  bool isClose{};
+
+  take(app->tree().read(close, [&](const Widget &widget) {
+    const auto *button = dynamic_cast<const Button *>(&widget);
+    isClose = button && button->text().bytes() == "[x]";
+  }));
+  check(isClose, "fixture uses the registered ordinary close button");
+
+  auto descendant = take(app->tree().emplace<Widget>(close));
+  auto binding = take(app->router().bind(
+    descendant,
+    [](Widget &, const RoutedEvent &) {
+      return EventReply::IGNORED;
+    },
+    true));
+  take(dialog.open().result());
+  constexpr CellSize VIEWPORT{40, 12};
+  const auto viewport = take(CellRect::from({}, VIEWPORT));
+  const auto childBounds = take(CellRect::from({}, {1, 1}));
+
+  take(scene->prepare(*app, VIEWPORT));
+  take(app->tree().frame([&] {
+    take(layoutTree(app->tree(), app->root(), viewport, viewport));
+    take(app->tree().arrange(descendant, childBounds, viewport));
+  }));
+  const auto closeGeometry = take(app->tree().inspect(close)).geometry;
+  check(closeGeometry.valid && closeGeometry.surface.size() == CellSize{3, 1}, "close chrome has its full geometry");
+  take(app->router().setFocus(descendant));
+  check(take(app->router().focused()) == descendant, "valid close ancestor admits its low-level focusable child");
+
+  const auto partialClip = take(CellRect::from(closeGeometry.surface.origin(), {2, 1}));
+  take(app->tree().frame([&] {
+    take(app->tree().arrange(close, closeGeometry.local, viewport, partialClip));
+    take(app->tree().arrange(descendant, childBounds, viewport));
+  }));
+  const auto clippedClose = take(app->tree().inspect(close));
+  const auto current = take(app->tree().inspect(descendant));
+  check(clippedClose.visible && clippedClose.enabled && clippedClose.geometry.valid &&
+          clippedClose.geometry.surface.size() == CellSize{3, 1} && clippedClose.geometry.clip.size() == CellSize{2, 1},
+        "only the close ancestor's full-chrome geometry admission is revoked");
+  check(current.visible && current.enabled && current.geometry.valid && !current.geometry.clip.empty() &&
+          take(app->tree().inputEligible(descendant)),
+        "current descendant remains independently visible, enabled and geometrically usable");
+  check(take(app->router().focused()) == Node<Widget>(body.node()),
+        "focused excludes the descendant of partially clipped close chrome");
+
+  take(app->tree().frame([&] {
+    take(app->tree().arrange(close, closeGeometry.local, viewport));
+    take(app->tree().arrange(descendant, childBounds, viewport));
+  }));
+  take(app->router().setFocus(descendant));
+  check(take(app->router().focused()) == descendant, "restoring close geometry readmits the retained descendant");
+}
 } // namespace
 
 int main() {
@@ -325,6 +506,8 @@ int main() {
     reopenedActivationStorage();
     focusReentryDuringStaging();
     captureAdmissionReentry();
+    modalNormalizationDuringTraversal();
+    focusedDescendantRequiresEligibleCloseAncestor();
     return 0;
   } catch (const std::exception &error) {
     allocationTest::callback = nullptr;

@@ -44,6 +44,21 @@ removes the complete grapheme, including its continuation. Remaining cells retai
 their background; a half glyph is never exposed. This is opaque cell-box
 composition, with no font-pixel alpha blending or arbitrary rotation.
 
+Shadow commands preserve the cell renderer's whole-grapheme rules. `OVERLAY`
+restyles known foreground/background colors in the cell plane and leaves RGB image
+pixels and their visible fragments unchanged. `SOLID` occludes images only where
+it actually paints opaque cell footprints; texture holes, clipped footprints and
+the excluded caster preserve lower image fragments. All operations retain the
+same stable z order. Shadow clips use the ancestor decoration clip rather than
+the caster's content clip.
+
+Plain shadow values are copied. Textured shadows retain shared immutable paint
+and tile handles, so their original widget/style owners may retire before
+preparation. The scene's metadata ledger conservatively charges each command's
+logical retained texture payload, including repeated handles; this is not a deep
+copy or an allocator-capacity measurement. Texture tile bytes also count toward
+`render.max_text_bytes`.
+
 `SceneLimits` bounds command count, copied text, cell storage, retained metadata,
 composition work and visible fragments. The default fragment limit is 64 for the
 complete scene. Over-limit preparation rejects the whole result. Cancellation

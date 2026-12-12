@@ -3,6 +3,7 @@
 #pragma once
 
 #include <portals/text_document.hpp>
+#include <portals/ui_controls.hpp>
 #include <portals/ui_model.hpp>
 
 namespace portals::ui {

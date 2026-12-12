@@ -8,6 +8,7 @@ a fragment; they are not complete applications.
 
 | Topic | Complete C++ program | Resource program or reference |
 |---|---|---|
+| Required text shape | [MaskedInput](masked-input.md), [guide_masked_input.cpp](examples/guide_masked_input.cpp), [shipment form](../examples/masked_input/main.cpp) | [Mask resource properties](masked-input.md#masked-input-resources) |
 | Boolean Switch | [Settings](switch.md), [main.cpp](../examples/switch/main.cpp) | [guide_switch_resource.cpp](examples/guide_switch_resource.cpp) |
 | One selected value | [RadioGroup](radio-group.md), [main.cpp](../examples/radio_group/main.cpp) | [guide_radio_group_resource.cpp](examples/guide_radio_group_resource.cpp) |
 | Search journal composition | [main.cpp](../examples/search_journal/main.cpp): operator field, two troubleshooting notes, selected-match summary and bounded journal | [FormField](form-fields.md), [FindBar](find-bar.md), [LogView](log-view.md) contracts |

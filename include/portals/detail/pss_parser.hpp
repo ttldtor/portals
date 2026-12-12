@@ -4,6 +4,7 @@
 
 #include <bit>
 #include <portals/detail/pss_data.hpp>
+#include <portals/detail/pss_shadow_texture.hpp>
 
 namespace portals::detail {
 /** @brief Admission policy; both modes share the complete PSS v0 grammar. */
@@ -40,6 +41,13 @@ constexpr bool pssGlyphProperty(PssProperty property) noexcept {
  */
 constexpr std::size_t pssGlyphIndex(PssProperty property) noexcept {
   return static_cast<std::size_t>(property) - static_cast<std::size_t>(PssProperty::SCROLLBAR_HORIZONTAL_TRACK_GLYPH);
+}
+
+/** @param property Parsed property identity.
+ * @return Whether it selects one of the state-independent shadow leaves.
+ */
+constexpr bool pssShadowProperty(PssProperty property) noexcept {
+  return property >= PssProperty::SHADOW && property <= PssProperty::SHADOW_TEXTURE;
 }
 
 inline constexpr std::string_view PSS_ROLE_PROPERTY_PREFIX = "role-";
@@ -211,7 +219,13 @@ inline constexpr std::array<std::string_view, PSS_PROPERTY_COUNT> PSS_PROPERTY_N
   "",
   "",
   "",
-  ""};
+  "",
+  "shadow",
+  "shadow-offset-x",
+  "shadow-offset-y",
+  "shadow-color",
+  "shadow-opacity",
+  "shadow-texture"};
 /** @brief Pseudo-state names in the existing StyleState order after ANY. */
 inline constexpr std::array<std::string_view, 6> PSS_STATE_NAMES{"normal",   "focused", "disabled",
                                                                  "selected", "header",  "caret"};
@@ -709,6 +723,31 @@ private:
     return result;
   }
 
+  static constexpr std::optional<std::int32_t> parseOffset(std::string_view text) {
+    const bool negative = text.starts_with('-');
+
+    if (negative) {
+      text.remove_prefix(1);
+    }
+
+    if (text.empty()) {
+      return {};
+    }
+
+    const auto limit = static_cast<std::uint64_t>(std::numeric_limits<std::int32_t>::max()) + (negative ? 1 : 0);
+    std::uint64_t value{};
+
+    for (const auto digit : text) {
+      if (!pssDigit(digit) || value > (limit - static_cast<unsigned>(digit - '0')) / 10) {
+        return {};
+      }
+
+      value = value * 10 + static_cast<unsigned>(digit - '0');
+    }
+
+    return static_cast<std::int32_t>(negative ? -static_cast<std::int64_t>(value) : static_cast<std::int64_t>(value));
+  }
+
   static constexpr std::optional<StyleAxisSize> parseAxis(std::string_view text) {
     if (text == "auto") {
       return StyleAxisSize{};
@@ -755,7 +794,28 @@ private:
     const auto valueLocation = location_;
     std::string_view text;
 
-    if (peek() == '\'' || peek() == '"') {
+    if (view(*name) == "shadow-texture" && (peek() == '\'' || peek() == '"')) {
+      const auto begin = location_.offset;
+      char quote{};
+      bool escaped{};
+      while (peek() != '\0' && (quote || (peek() != ';' && peek() != '}'))) {
+        const auto character = peek();
+        if (escaped) {
+          escaped = false;
+        } else if (quote && character == '\\') {
+          escaped = true;
+        } else if (quote && character == quote) {
+          quote = 0;
+        } else if (!quote && (character == '\'' || character == '"')) {
+          quote = character;
+        }
+        advance();
+      }
+      if (quote || escaped) {
+        return failAt(PssErrorCode::INVALID_VALUE, valueLocation, "Unterminated shadow texture row");
+      }
+      text = source_.substr(begin, location_.offset - begin);
+    } else if (peek() == '\'' || peek() == '"') {
       const auto quote = peek();
       advance();
       const auto begin = location_.offset;
@@ -800,16 +860,34 @@ private:
     }
 
     const auto property = static_cast<PssProperty>(index);
+
+    if (pssShadowProperty(property) && (state_ != StyleState::ANY || readOnly_)) {
+      return failAt(PssErrorCode::INVALID_VALUE, valueLocation, "Shadow declarations must be state-independent",
+                    propertyName);
+    }
     PssValue declaration;
     declaration.roleName = roleName;
 
     const auto opening = valueLocation.offset < source_.size() ? source_[valueLocation.offset] : '\0';
-    if (!pssGlyphProperty(property) && (opening == '\'' || opening == '"')) {
+    if (!pssGlyphProperty(property) && property != PssProperty::SHADOW_TEXTURE && (opening == '\'' || opening == '"')) {
       return failAt(PssErrorCode::INVALID_VALUE, valueLocation, "Quoted values require a literal glyph property",
                     propertyName);
     }
 
-    if (pssGlyphProperty(property)) {
+    if (property == PssProperty::SHADOW_TEXTURE) {
+      if (opening == '\'' || opening == '"') {
+        declaration.pattern = static_cast<std::int32_t>(ShadowTexturePattern::CUSTOM);
+        declaration.glyph = text;
+      } else {
+        constexpr std::array<std::string_view, 8> NAMES{"none", "light",        "medium", "dense",
+                                                        "dots", "checkerboard", "slash",  "backslash"};
+        const auto selected = std::ranges::find(NAMES, text);
+        if (selected == NAMES.end()) {
+          return failAt(PssErrorCode::INVALID_VALUE, valueLocation, "Invalid shadow texture", propertyName);
+        }
+        declaration.pattern = static_cast<std::int32_t>(selected - NAMES.begin());
+      }
+    } else if (pssGlyphProperty(property)) {
       if ((opening != '\'' && opening != '"') || text.size() > DEFAULT_SCROLLBAR_GLYPH_BYTES) {
         return failAt(PssErrorCode::INVALID_VALUE, valueLocation, "Expected quoted scrollbar glyph (at most 64 bytes)",
                       propertyName);
@@ -821,10 +899,10 @@ private:
       declaration.glyph = text;
     } else if (property == PssProperty::ROLE_FOREGROUND || property == PssProperty::ROLE_BACKGROUND ||
                property == PssProperty::FOREGROUND || property == PssProperty::BACKGROUND ||
-               property == PssProperty::FRAME_LINE_FOREGROUND || property == PssProperty::FRAME_LINE_BACKGROUND ||
-               property == PssProperty::FRAME_TITLE_FOREGROUND || property == PssProperty::FRAME_TITLE_BACKGROUND ||
-               property == PssProperty::FRAME_ENDS_FOREGROUND || property == PssProperty::FRAME_ENDS_BACKGROUND ||
-               property == PssProperty::SCROLLBAR_TRACK_FOREGROUND ||
+               property == PssProperty::SHADOW_COLOR || property == PssProperty::FRAME_LINE_FOREGROUND ||
+               property == PssProperty::FRAME_LINE_BACKGROUND || property == PssProperty::FRAME_TITLE_FOREGROUND ||
+               property == PssProperty::FRAME_TITLE_BACKGROUND || property == PssProperty::FRAME_ENDS_FOREGROUND ||
+               property == PssProperty::FRAME_ENDS_BACKGROUND || property == PssProperty::SCROLLBAR_TRACK_FOREGROUND ||
                property == PssProperty::SCROLLBAR_TRACK_BACKGROUND ||
                property == PssProperty::SCROLLBAR_THUMB_START_FOREGROUND ||
                property == PssProperty::SCROLLBAR_THUMB_START_BACKGROUND ||
@@ -880,6 +958,32 @@ private:
       }
 
       declaration.pattern = static_cast<std::int32_t>(selected - names.begin());
+    } else if (property == PssProperty::SHADOW) {
+      if (text == "none" || text == "false") {
+        declaration.pattern = static_cast<std::int32_t>(ShadowMode::NONE);
+      } else if (text == "overlay" || text == "true") {
+        declaration.pattern = static_cast<std::int32_t>(ShadowMode::OVERLAY);
+      } else if (text == "solid") {
+        declaration.pattern = static_cast<std::int32_t>(ShadowMode::SOLID);
+      } else {
+        return failAt(PssErrorCode::INVALID_VALUE, valueLocation, "Expected none, overlay or solid", propertyName);
+      }
+    } else if (property == PssProperty::SHADOW_OFFSET_X || property == PssProperty::SHADOW_OFFSET_Y) {
+      const auto offset = parseOffset(text);
+
+      if (!offset) {
+        return failAt(PssErrorCode::INVALID_VALUE, valueLocation, "Expected signed cell offset", propertyName);
+      }
+
+      declaration.width = *offset;
+    } else if (property == PssProperty::SHADOW_OPACITY) {
+      const auto percent = parseWidth(text);
+
+      if (!percent || *percent > 100) {
+        return failAt(PssErrorCode::INVALID_VALUE, valueLocation, "Expected opacity from 0 to 100", propertyName);
+      }
+
+      declaration.width = *percent;
     } else if (property == PssProperty::WIDTH || property == PssProperty::HEIGHT) {
       const auto axis = parseAxis(text);
 
@@ -934,7 +1038,7 @@ private:
  * @param destination Existing declarations updated with last-occurrence semantics.
  */
 constexpr void assignPssDeclaration(PssProperty property, PssValue value, StyleDeclarations &destination) {
-  if (pssGlyphProperty(property) || pssRoleProperty(property)) {
+  if (pssGlyphProperty(property) || pssRoleProperty(property) || property == PssProperty::SHADOW_TEXTURE) {
     return;
   }
 
@@ -1281,6 +1385,23 @@ constexpr void assignPssDeclaration(PssProperty property, PssValue value, StyleD
   case PssProperty::GLYPH_FALLBACK:
     destination.glyphFallback = static_cast<GlyphFallback>(value.pattern);
 
+    break;
+  case PssProperty::SHADOW:
+    destination.shadow.mode = static_cast<ShadowMode>(value.pattern);
+    break;
+  case PssProperty::SHADOW_OFFSET_X:
+    destination.shadow.offsetX = value.width;
+    break;
+  case PssProperty::SHADOW_OFFSET_Y:
+    destination.shadow.offsetY = value.width;
+    break;
+  case PssProperty::SHADOW_COLOR:
+    destination.shadow.color = value.color;
+    break;
+  case PssProperty::SHADOW_OPACITY:
+    destination.shadow.opacity = static_cast<std::uint8_t>(value.width);
+    break;
+  case PssProperty::SHADOW_TEXTURE:
     break;
   case PssProperty::MIN_WIDTH:
     destination.minWidth = value.width;

@@ -828,6 +828,30 @@ std::expected<Node<Widget>, TreeError> EventRouter::focused() {
   }
 
   try {
+    auto current = checkedFocus();
+    if (!current) {
+      return std::unexpected(current.error());
+    }
+    if (*current != Node<Widget>{}) {
+      bool ancestorsEligible = true;
+      // Match preorder pruning, including geometry admission on ancestor close controls.
+      // This chain does not allocate or call user code; recovery below still may do both.
+      for (auto ancestor = *current; ancestor != Node<Widget>{};) {
+        if (!dialogEligible(ancestor)) {
+          ancestorsEligible = false;
+          break;
+        }
+        auto parent = tree().inputParent(ancestor);
+        if (!parent) {
+          return std::unexpected(parent.error());
+        }
+        ancestor = *parent;
+      }
+      const auto modal = modalRoot();
+      if (ancestorsEligible && (modal == Node<Widget>{} || within(modal, *current))) {
+        return *current;
+      }
+    }
     auto order = focusOrder();
 
     if (!order) {
@@ -1082,6 +1106,10 @@ std::expected<Node<Widget>, TreeError> EventRouter::hitTest(CellPoint point) {
       // and later sibling subtrees precedence over earlier ones, matching painting order.
       const auto host = state_->dialogs.lock();
       auto layer = dialogLayer(node);
+      if (layer && layer->passive) {
+        continue;
+      }
+
       const auto notifications = state_->notifications.lock();
       if ((!notifications || notifications->retired || !notifications->ready || notifications->root != node) &&
           (!host || host->root != node) &&

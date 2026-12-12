@@ -1,0 +1,3 @@
+add_executable(portals_masked_input_example main.cpp)
+target_link_libraries(portals_masked_input_example PRIVATE portals::core)
+portals_enable_warnings(portals_masked_input_example)

@@ -1440,7 +1440,8 @@ template <class T>
 std::expected<Node<Chart<T>>, ManagedError>
 ManagedScene::chart(Node<Widget> parent, ManagedModel<T> model, std::type_identity_t<ManagedChartAccessor<T>> accessor,
                     ChartOptions options, ManagedChartOrigin first,
-                    std::type_identity_t<ManagedViewHandler<T>> prepared, SizePolicy policy) {
+                    std::type_identity_t<ManagedViewHandler<T>> prepared, SizePolicy policy,
+                    std::vector<ChartTrace<T>> traces, std::function<CellStyle(const T &)> color) {
   auto source = modelSource(model, parent);
 
   if (!source) {
@@ -1453,7 +1454,8 @@ ManagedScene::chart(Node<Widget> parent, ManagedModel<T> model, std::type_identi
     return std::unexpected(error(ManagedPhase::MOUNT, parent, range.error()));
   }
 
-  auto node = emplace<Chart<T>>(parent, std::move(*range), std::move(accessor), options, policy);
+  auto node = emplace<Chart<T>>(parent, std::move(*range), std::move(accessor), options, policy, std::move(traces),
+                                std::move(color));
 
   if (!node) {
     return node;

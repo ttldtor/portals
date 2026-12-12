@@ -54,8 +54,24 @@ std::shared_ptr<detail::DialogRecord> EventRouter::dialogLayer(Node<Widget> node
   if (!host || host->retired) {
     return {};
   }
+  // Registered layers are direct host children and the tree cannot reparent them.
+  // Resolve ancestry once before comparing registered roots.
+  auto child = node;
+  while (child.id().session != 0 && child != host->root) {
+    auto parent = state_->tree.inputParent(child);
+    if (!parent) {
+      // Preserve exact-root lookup until collection retires a removed layer.
+      child = node;
+      break;
+    }
+    if (*parent == host->root) {
+
+      break;
+    }
+    child = *parent;
+  }
   for (const auto &layer : host->layers) {
-    if (!layer->retired && within(layer->root, node)) {
+    if (!layer->retired && layer->root == child) {
       return layer;
     }
   }
@@ -67,8 +83,14 @@ Node<Widget> EventRouter::modalRoot(Node<Widget> exclude) const {
   if (!host || host->retired) {
     return {};
   }
+  const auto generation = state_->tree.inputGeneration();
   for (auto &record : host->layers) {
     auto &layer = *record;
+    // Closed layers cannot change admission again without a new input generation.
+    // Open layers always revalidate, including no-op visibility/order publications.
+    if (!layer.open && generation != 0 && layer.normalizedInputGeneration == generation) {
+      continue;
+    }
     auto eligible = state_->tree.inputEligible(layer.root);
     if (eligible && *eligible && layer.popupMenu != Node<Menu>{}) {
       eligible = state_->tree.inputEligible(layer.popupMenu);
@@ -84,6 +106,7 @@ Node<Widget> EventRouter::modalRoot(Node<Widget> exclude) const {
       }
       layer.open = false;
     }
+    layer.normalizedInputGeneration = generation;
   }
   for (auto it = host->layers.rbegin(); it != host->layers.rend(); ++it) {
     if ((*it)->open && (*it)->root != exclude && (*it)->options.mode == DialogMode::MODAL) {
@@ -477,7 +500,7 @@ std::expected<void, ManagedError> ManagedScene::dialogAnchor(Node<Widget> node, 
   if (!record || record->open || (record->activationRevision && record->popupMenu == Node<Menu>{}) ||
       (placement != DialogPlacement::CENTER && placement != DialogPlacement::BELOW_START &&
        placement != DialogPlacement::ABOVE_START) ||
-      !app_.router().within(dialogs_->body, anchor)) {
+      !app_.router().within(record->passive ? Node<Widget>(dialogs_->root) : dialogs_->body, anchor)) {
     return std::unexpected(error(ManagedPhase::BIND, node, TreeError::INVALID_ARGUMENT));
   }
   std::expected<void, TreeError> committed;
@@ -487,7 +510,8 @@ std::expected<void, ManagedError> ManagedScene::dialogAnchor(Node<Widget> node, 
       committed = std::unexpected(last.error());
       return;
     }
-    if (!dialogs_ || !app_.router().within(dialogs_->body, anchor) || findDialog(node) != record) {
+    if (!dialogs_ || !app_.router().within(record->passive ? Node<Widget>(dialogs_->root) : dialogs_->body, anchor) ||
+        findDialog(node) != record) {
       committed = std::unexpected(TreeError::INVALID_ARGUMENT);
       return;
     }
@@ -585,7 +609,8 @@ void ManagedScene::retireDialogs() noexcept {
   }
 }
 
-std::expected<void, TreeError> ManagedScene::changeDialog(Node<Widget> node, bool opening, DialogDismissReason reason) {
+std::expected<void, TreeError> ManagedScene::changeDialog(Node<Widget> node, bool opening, DialogDismissReason reason,
+                                                          detail::PassiveDialogGeometry *geometry) {
   auto &router = app_.router();
   auto host = dialogs_;
   if (!host || host->retired) {
@@ -616,6 +641,11 @@ std::expected<void, TreeError> ManagedScene::changeDialog(Node<Widget> node, boo
     auto record = findDialog(node);
     if (!record || !record->ready || !host->ready) {
       return std::unexpected(record ? TreeError::WOULD_BLOCK : TreeError::STALE_NODE);
+    }
+    if (geometry && (!opening || !record->passive || record->options.mode != DialogMode::NON_MODAL ||
+                     geometry->host != host->root || geometry->layer != node || geometry->anchor != record->anchor ||
+                     geometry->placement != record->options.placement)) {
+      return std::unexpected(TreeError::INVALID_ARGUMENT);
     }
     (void)router.modalRoot();
     if (record->open == opening) {
@@ -648,6 +678,14 @@ std::expected<void, TreeError> ManagedScene::changeDialog(Node<Widget> node, boo
                                  : !anchorGeometry ? anchorGeometry.error()
                                                    : revision.error());
         }
+        if (geometry && (*revision != geometry->geometryRevision || !tooltipGeometryCurrent(*geometry))) {
+          return std::unexpected(TreeError::WOULD_BLOCK);
+        }
+        if (geometry) {
+          hostGeometry->geometry = geometry->hostGeometry;
+          anchorGeometry->geometry = geometry->anchorGeometry;
+          anchorGeometry->visible = geometry->anchorVisible;
+        }
         if (!anchorGeometry->visible || !hostGeometry->geometry.valid || !anchorGeometry->geometry.valid ||
             anchorGeometry->geometry.clip.intersection(anchorGeometry->geometry.surface).empty()) {
           return std::unexpected(TreeError::WOULD_BLOCK);
@@ -676,7 +714,7 @@ std::expected<void, TreeError> ManagedScene::changeDialog(Node<Widget> node, boo
           layers.push_back(layer);
         }
       }
-      auto position = record->options.mode == DialogMode::MODAL
+      auto position = record->passive || record->options.mode == DialogMode::MODAL
                         ? layers.end()
                         : std::find_if(layers.begin(), layers.end(), [](const auto &layer) {
                             return layer->options.mode == DialogMode::MODAL;
@@ -777,10 +815,30 @@ std::expected<void, TreeError> ManagedScene::changeDialog(Node<Widget> node, boo
             return;
           }
         }
+        if (geometry) {
+          auto anchorEligible = app_.tree().inputEligible(record->anchor);
+          auto anchorRevision = app_.tree().inputRevision(record->anchor);
+
+          if (!anchorEligible || !anchorRevision) {
+            committed = std::unexpected(anchorEligible ? anchorRevision.error() : anchorEligible.error());
+            return;
+          }
+
+          if (*revision != geometry->geometryRevision || !opening || !record->passive ||
+              record->options.mode != DialogMode::NON_MODAL || geometry->host != host->root ||
+              geometry->layer != node || geometry->anchor != record->anchor ||
+              geometry->placement != record->options.placement || !*anchorEligible ||
+              *anchorRevision != geometry->anchorInputRevision || !router.dialogEligible(record->anchor) ||
+              !tooltipGeometryCurrent(*geometry)) {
+            committed = std::unexpected(TreeError::WOULD_BLOCK);
+            return;
+          }
+        }
         if (!*hostEligible || (opening && !*rootEligible) || *rootParent != host->root ||
             *panelParent != record->root || !router.within(record->panel, record->body) || !find(record->body) ||
             dialogs_ != host ||
-            (anchor && (*revision != geometryRevision || !router.within(host->body, record->anchor))) ||
+            (anchor && (*revision != geometryRevision ||
+                        !router.within(record->passive ? Node<Widget>(host->root) : host->body, record->anchor))) ||
             router.state_->focusGeneration != focusGeneration) {
           committed = std::unexpected(anchor && *revision != geometryRevision ? TreeError::WOULD_BLOCK
                                                                               : TreeError::INVALID_ARGUMENT);
@@ -836,6 +894,17 @@ std::expected<void, TreeError> ManagedScene::changeDialog(Node<Widget> node, boo
                                             static_cast<std::ptrdiff_t>(returnIndex));
         }
         router.publishFocus(change);
+        if (geometry) {
+          auto nextRevision = app_.tree().geometryRevision();
+
+          if (!nextRevision) {
+            committed = std::unexpected(nextRevision.error());
+            return;
+          }
+
+          geometry->geometryRevision = *nextRevision;
+          geometry->inputGeneration = app_.tree().inputGeneration();
+        }
         // Capture retirement follows this protected publication, before user callbacks.
       });
       if (!pin || !committed) {

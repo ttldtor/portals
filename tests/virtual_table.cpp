@@ -202,6 +202,11 @@ struct SurfaceSink : PaintContext {
             result.origin = take(translated(command.origin, geometry.surface.origin()));
           } else {
             result.area = take(command.area.translated(geometry.surface.origin()));
+
+            if constexpr (std::same_as<std::remove_cvref_t<decltype(command)>, ShadowCommand> ||
+                          std::same_as<std::remove_cvref_t<decltype(command)>, TexturedShadowCommand>) {
+              result.occluder = take(command.occluder.translated(geometry.surface.origin()));
+            }
           }
 
           commands.emplace_back(result);

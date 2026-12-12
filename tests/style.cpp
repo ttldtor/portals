@@ -9,6 +9,7 @@
 #include <portals/line_edit.hpp>
 #include <portals/scroll_controls.hpp>
 #include <portals/style.hpp>
+#include <portals/text_area.hpp>
 #include <portals/virtual_table.hpp>
 
 #include <array>
@@ -701,6 +702,63 @@ void focusedLogRetainsTextSurface() {
     customized.rules.push_back(std::move(override));
     check(resolveStyle(customized, {.type = "LogView"}).focused.background == RgbColor{0x12, 0x34, 0x56},
           "an explicit focused LogView override remains customizable");
+  }
+}
+
+void focusedTextAreaRetainsTextSurfaceAndCaret() {
+  constexpr auto FOCUSED_INDEX = static_cast<std::size_t>(StyleState::FOCUSED) - 1;
+
+  for (const auto &theme :
+       {modernTheme(), turboTheme(), nordTheme(), gruvboxTheme(), tokyoNightTheme(), catppuccinLatteTheme()}) {
+    const auto area = resolveStyle(theme, {.type = "TextArea", .control = true});
+    const auto ordinary = resolveStyle(theme, {.type = "Control", .control = true});
+
+    check(area.focused.foreground == area.normal.foreground && area.focused.background == area.normal.background &&
+            !area.focused.bold,
+          "focused TextArea keeps the readable text surface in every built-in palette");
+    check(area.disabled == ordinary.disabled && area.selected == ordinary.selected &&
+            area.frame[FOCUSED_INDEX] == ordinary.frame[FOCUSED_INDEX],
+          "TextArea keeps disabled/selection behavior and focused frame chrome");
+
+    auto customized = theme;
+    StyleRule override;
+
+    override.selector.type = "TextArea";
+    override.selector.state = StyleState::FOCUSED;
+    override.declarations.background = RgbColor{0x12, 0x34, 0x56};
+    customized.rules.push_back(std::move(override));
+    check(resolveStyle(customized, {.type = "TextArea", .control = true}).focused.background == RgbColor{0x12, 0x34, 0x56},
+          "application TextArea focus styling can override the default reading surface");
+
+    Fixture fixture;
+    auto document = std::shared_ptr<FiniteTextDocument>(take(FiniteTextDocument::create("Portals\n")));
+    auto editor = take(fixture.tree->emplace<TextArea>(fixture.root, document));
+
+    take(fixture.styles.bind(editor, {.type = "TextArea", .control = true}));
+    take(fixture.styles.replace(theme));
+
+    for (const std::size_t position : {5u, 8u}) {
+      take(fixture.tree->edit(editor, [&](TextArea &widget) {
+        check(widget.sync(true, true).hasValue(), "finite text preparation succeeds before themed paint");
+        check(widget.command(TextAreaCommand::SELECT, {}, false, TextSelection{position, position}).hasValue(),
+              "caret selection remains on source grapheme boundaries");
+      }));
+      const auto buffer = paint(fixture, editor, {16, 3});
+      const auto cell = position == 5 ? 5u : 16u;
+
+      for (const auto mode : {ColorMode::TRUE_COLOR, ColorMode::ANSI16}) {
+        test_support::VtOracle terminal(16, 3);
+
+        terminal.feed(take(encodeDiff(nullptr, buffer, 8192, mode)));
+
+        const auto snapshot = terminal.snapshot();
+        const auto &caret = snapshot.cells[cell].style;
+        const auto &body = snapshot.cells[0].style;
+
+        check(caret.background != body.background && caret.foreground != caret.background,
+              "TextArea caret contrasts on a glyph and an empty final line in both color modes");
+      }
+    }
   }
 }
 
@@ -1407,6 +1465,194 @@ void independentBlockSharingAndExplicitMetadata() {
         "live snapshots and independently shared extensions survive equal refresh without replacement");
 }
 
+void shadowStyleValues() {
+  const auto sheet = take(parsePss("Label { shadow: overlay; shadow-offset-x: -2; shadow-offset-y: 1; "
+                                   "shadow-color: #102030; shadow-opacity: 65; }"));
+  const auto value = resolveStyle(sheet, {.type = "Label"});
+  const ShadowStyle expected{ShadowMode::OVERLAY, {-2, 1}, {16, 32, 48}, 65};
+
+  check(value.shadow && *value.shadow == expected, "PSS resolves every shadow leaf into one owning value");
+  const StyleSnapshot snapshot(value);
+
+  check(snapshot.shadow() && *snapshot.shadow() == expected && snapshot.flatten() == value,
+        "sparse shadow survives snapshot publication and flattening");
+  check(snapshot == value && snapshot.contentHash() == StyleSnapshot::contentHash(value),
+        "shadow snapshot equality and hashing describe the same value");
+
+  auto changed = value;
+  changed.shadow->opacity = 66;
+
+  check(!(snapshot == changed) && snapshot.contentHash() != StyleSnapshot::contentHash(changed),
+        "shadow changes participate in semantic snapshot identity");
+  check(!parsePss("Label:focused { shadow: overlay; }"), "shadow geometry cannot depend on paint state");
+  check(!parsePss("Label { shadow-opacity: 101; }"), "PSS rejects an opacity outside its percentage range");
+  check(!parsePss("Label { shadow-offset-x: 2147483648; }"), "PSS rejects an unrepresentable offset");
+
+  const StyleSnapshot ordinary(ComputedStyle{});
+
+  check(!ordinary.shadow() && !ordinary.hasGlyphs(), "ordinary snapshot owns no shadow extension");
+}
+
+void texturedShadowStyleValues() {
+  const auto builtin = take(parsePss("Label { shadow: solid; shadow-texture: checkerboard; }"));
+  const auto value = resolveStyle(builtin, {.type = "Label"});
+  check(value.shadowTexture == ShadowTexture::checkerboard(), "PSS retains the named texture source");
+  const StyleSnapshot snapshot(value);
+  const auto paint = snapshot.texturedShadow();
+  check(paint && paint->source == value.shadowTexture && paint->tile,
+        "snapshot owns a prepared source and its policy-specific tile");
+  check(snapshot.flatten() == value && snapshot == value && snapshot.contentHash() == StyleSnapshot::contentHash(value),
+        "texture source survives flattening and semantic identity");
+  const StyleSnapshot independent(value);
+  check(independent == snapshot && independent.texturedShadow() != paint,
+        "independently allocated textures compare by content");
+
+  auto changed = snapshot.flatten();
+  changed.shadow->offset.x = 5;
+  const StyleSnapshot changedSnapshot(changed);
+  check(changedSnapshot.shadow()->offset.x == 5 && changedSnapshot.texturedShadow()->appearance.offset.x == 5,
+        "reconstructing a flattened style does not retain a stale prepared appearance");
+
+  const auto custom = take(parsePss(R"(Label { shadow: solid; shadow-texture: "░ ", " ░" / ". ", " ."; })"));
+  const auto customValue = resolveStyle(custom, {.type = "Label"});
+  const StyleSnapshot customSnapshot(customValue);
+  const auto customPaint = customSnapshot.texturedShadow();
+  check(customPaint && customPaint->tile->size() == CellSize{2, 2}, "custom PSS rows prepare a rectangular tile");
+  check(customPaint && !customPaint->tile->graphemeIndex(1, 0), "spaces retain transparent mask cells");
+  check(!parsePss(R"(Label { shadow-texture: "..", "."; })"), "ragged resource rows are rejected");
+  check(!parsePss(R"(Label { shadow-texture: "░ " / ".."; })"), "ASCII masks cannot alter Unicode holes");
+  check(!parsePss("Label:focused { shadow-texture: dots; }"), "textures remain state-independent");
+  check(!parsePss("Label { shadow-texture: unknown; }"), "unknown presets are rejected");
+  const auto cleared = take(parsePss("Label { shadow: solid; shadow-texture: dots; } "
+                                     "Label { shadow-texture: none; }"));
+  const auto plain = resolveStyle(cleared, {.type = "Label"});
+  check(plain.shadow && plain.shadow->mode == ShadowMode::SOLID && plain.shadowTexture.empty(),
+        "clearing a texture preserves the independently selected shadow mode");
+}
+
+struct PolicyShadowCaster : Widget {
+  ComputedStyle styleDefaults() const override {
+    ComputedStyle value;
+    value.shadow = ShadowStyle{.mode = ShadowMode::SOLID};
+    value.shadowTexture = ShadowTexture::checkerboard();
+    return value;
+  }
+};
+
+void texturedShadowSequentialEnginePolicy() {
+  auto scheduler = take(Scheduler::create());
+  auto tree = take(WidgetTree::create(*scheduler));
+  const auto root = take(tree->root());
+  const auto first = take(tree->emplace<PolicyShadowCaster>(root));
+  const auto second = take(tree->emplace<PolicyShadowCaster>(root));
+  const auto snapshotOf = [&](auto node) {
+    std::shared_ptr<const StyleSnapshot> result;
+    take(tree->read(node, [&](const Widget &widget) {
+      result = widget.computedStyle();
+    }));
+    return result;
+  };
+  {
+    StyleEngine engine(*tree);
+    take(engine.bind(first, {"Caster", "first", {}}));
+    take(engine.bind(second, {"Caster", "second", {}}));
+    take(engine.replacePss("Caster { shadow: solid; shadow-texture: checkerboard; }"));
+  }
+  const auto before = snapshotOf(first);
+  const auto original = before->texturedShadow();
+  const WidthPolicy requested{AmbiguousWidth::WIDE, EmojiWidth::TWO, 41};
+  StyleEngine replacement(*tree, 4096, {}, requested);
+  check(take(replacement.bind(first, {"Caster", "first", {}})) == Invalidation::PAINT,
+        "changing the prepared width policy invalidates paint when logical appearance stays equal");
+  take(replacement.bind(second, {"Caster", "second", {}}));
+  check(take(replacement.replacePss("Caster { shadow: solid; shadow-texture: checkerboard; }")) == Invalidation::NONE,
+        "same-engine replacement with the same policy retains its no-change result");
+  const auto after = snapshotOf(first);
+  const auto paint = after->texturedShadow();
+  const auto peer = snapshotOf(second);
+  const auto peerPaint = peer->texturedShadow();
+  check(paint && peerPaint && paint->tile->policy() == requested && peerPaint->tile->policy() == requested,
+        "both seeded bucket lookup and staged-neighbor sharing use the replacement engine policy");
+  check(paint && original && paint != original && paint->source == original->source,
+        "repreparation changes the physical tile without changing its logical texture source");
+  check(peer == after, "equal prepared textures still share snapshots within one engine policy");
+  take(replacement.replacePss("Caster { shadow: solid; shadow-texture: checkerboard; }"));
+  check(snapshotOf(first) == after && snapshotOf(first)->texturedShadow() == paint,
+        "same-engine repeated styling reuses the snapshot and prepared tile");
+
+  const auto viewport = take(CellRect::from({}, {12, 6}));
+  const auto body = take(CellRect::from({}, {4, 2}));
+  Sink sink;
+  take(tree->frame([&] {
+    take(tree->arrange(root, viewport, viewport));
+    take(tree->arrange(first, body, viewport));
+    take(tree->paint(first, sink));
+  }));
+  const auto rendered = renderFullFrame(viewport.size(), sink.commands, requested);
+  check(rendered.has_value(), "replacement-engine commands render under the requested complete width policy");
+}
+
+void shadowLayoutClipsAndFailure() {
+  Fixture fixture;
+  const auto node = take(fixture.tree->emplace<Label>(fixture.root, take(GraphemeText::from("note"))));
+
+  take(fixture.styles.bind(node, {.type = "Label"}));
+  const auto enabled = take(fixture.styles.replace(take(parsePss("Label { shadow: overlay; }"))));
+
+  check(enabled == Invalidation::LAYOUT, "first shadow admission prepares an ancestor clip through layout");
+  const auto viewport = take(CellRect::from({}, {12, 6}));
+  const auto body = take(CellRect::from({-4, 0}, {3, 2}));
+
+  take(fixture.tree->frame([&] {
+    take(fixture.tree->arrange(fixture.root, viewport, viewport));
+    take(fixture.tree->arrange(node, body, viewport));
+    const auto geometry = take(fixture.tree->inspect(node));
+
+    check(geometry.geometry.clip.empty() && geometry.decorationClip == viewport,
+          "offscreen body retains the exact visible ancestor clip for its shadow");
+    check(!geometry.parentLayoutEdge && geometry.geometry.surface == body,
+          "shadow storage creates no reveal edge and never expands hit-test geometry");
+    Sink sink;
+
+    take(fixture.tree->paint(node, sink));
+    check(sink.commands.size() == 1 && std::holds_alternative<ShadowCommand>(sink.commands.front()),
+          "visible shadow of a fully clipped body is still emitted");
+  }));
+
+  const auto contentClip = take(CellRect::from({0, 1}, {2, 3}));
+  const auto inside = take(CellRect::from({}, {3, 2}));
+
+  take(fixture.tree->frame([&] {
+    take(fixture.tree->arrange(node, inside, viewport, contentClip));
+  }));
+  const auto before = take(fixture.tree->inspect(node));
+
+  check(before.decorationClip == contentClip, "explicit content clip is retained before self intersection");
+  std::expected<void, TreeError> failed;
+
+  take(fixture.tree->frame([&] {
+    allocation_test::remaining = 0;
+    failed = fixture.tree->arrange(node, body, viewport);
+    allocation_test::remaining = -1;
+  }));
+  const auto after = take(fixture.tree->inspect(node));
+
+  check(!failed && failed.error() == TreeError::NO_MEMORY, "new shadow layout reports its cold allocation failure");
+  check(!after.geometry.valid && !after.geometryEpoch && !after.decorationClip && !after.parentLayoutEdge,
+        "failed shadow preparation invalidates geometry, epoch and shadow clip without stale publication");
+  take(fixture.tree->frame([&] {
+    Sink rejected;
+    const auto painted = fixture.tree->paint(node, rejected);
+
+    check(!painted && painted.error() == TreeError::INVALID_GEOMETRY && rejected.commands.empty(),
+          "failed layout never paints a retained body or an old shadow");
+    take(fixture.tree->arrange(node, inside, viewport, contentClip));
+  }));
+  const auto recolored =
+    take(fixture.styles.replace(take(parsePss("Label { shadow: overlay; shadow-color: #102030; }"))));
+
+  check(recolored == Invalidation::PAINT, "a tint change reuses the retained ancestor clip without relayout");
+}
 } // namespace
 
 int main(int argc, char **argv) {
@@ -1415,6 +1661,10 @@ int main(int argc, char **argv) {
   }
 
   parserAndCascade(argv[1]);
+  shadowStyleValues();
+  texturedShadowStyleValues();
+  texturedShadowSequentialEnginePolicy();
+  shadowLayoutClipsAndFailure();
   literalStorageNoAllocation();
   sliderPartParserAdmission();
   thumbResolutionNoAllocation();
@@ -1437,6 +1687,7 @@ int main(int argc, char **argv) {
   adaptedPaletteVariants();
   focusedLogRetainsTextSurface();
   focusedEditorCaretIsVisible();
+  focusedTextAreaRetainsTextSurfaceAndCaret();
   ansiOutput();
   allocationRollback();
 

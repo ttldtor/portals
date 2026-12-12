@@ -4,6 +4,7 @@
 
 #include <portals/application.hpp>
 #include <portals/detail/pss_data.hpp>
+#include <portals/input_mask.hpp>
 #include <portals/log_file_error.hpp>
 #include <portals/numeric.hpp>
 #include <portals/password.hpp>
@@ -29,6 +30,7 @@ class ManagedScene;
 enum class AsyncError;
 enum class SearchError;
 enum class SourceError;
+enum class TextDocumentError;
 
 namespace detail {
 /** @brief Default-empty internal evidence that a short error entered one live collector.
@@ -98,6 +100,8 @@ struct ManagedError {
   /** @brief Optional owning document source/decoder detail; allocation failures retain the scalar cause. */
   std::shared_ptr<const DocumentOperationFailure> document{};
   std::optional<FileLogFailure> logFile{}; ///< Original per-operation file cause and native error code.
+  std::optional<MaskFailure> mask{};       ///< Exact allocation-free input-mask/source cause and positions.
+  std::optional<TextDocumentError> textDocument{}; ///< Exact finite-document admission or editing failure.
 };
 
 namespace detail {

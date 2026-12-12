@@ -29,6 +29,84 @@ For a loaded scene, declare `LineEdit` and obtain its typed reference as shown i
 | History | enabled, 128 combined groups, 1 MiB of retained snapshots |
 | Programmatic changes | `RECORD` in history |
 
+## Edit a bounded window of a model {#line-edit-windowed}
+
+Use `ui::windowedLineEdit` with an owning `EditableDocument` for a logical value
+that should not become one materialized draft. `WindowedLineEdit` keeps uint64
+UTF-8 byte positions and uses the model's existing history. Ordinary `LineEdit`
+keeps its finite whole-string API and confirmation modes.
+
+The complete [model-switching example](examples/guide_windowed_line_edit.cpp)
+creates two memory-backed models sharing one `SourceBudget`. Type in the field,
+use End to reach its last item, switch with F2/F3, and return to the same selection
+and horizontal reading position. The active model has its own label. Tab changes
+focus; arrows and Home/End move; Shift extends selection; Ctrl+A selects the
+proven extent; Ctrl+Z/Ctrl+Y traverse model history. F10 closes the application.
+The Themes button opens the Nord/Latte selector.
+
+The natural style selector is `WindowedLineEdit`; it also matches `Control`.
+Theme and PSS rules can style `:focused`, `:selected`, `:caret` and `:disabled`
+without changing model storage or edit behavior.
+
+![Windowed line editing in Nord](images/windowed-line-edit-dark.gif)
+
+![Windowed line editing in Latte](images/windowed-line-edit-light.gif)
+
+Build target `guide_windowed_line_edit` through the
+[standalone examples](examples.md), or compile the complete source against the
+[installed package](package.md). No input files or physical writes are needed.
+The example uses a 256-byte raw display window to make window changes visible;
+this is not a limit on the models' length.
+
+\include guide_windowed_line_edit.cpp
+
+`Ref<WindowedLineEdit>::status()` returns a checked UI snapshot without source
+I/O. Its selection belongs to this view; a different view's selection-only
+publication does not move this cursor. `setModel()` is checked: a busy editor
+refuses replacement with `WOULD_BLOCK`, preserving the old model and admitted
+input. Retry after pending input completes. Idle replacement remembers a bounded
+set of model-qualified reading positions. A foreign byte revision stops dependent
+writes; the editor does not silently move a stale write to a nearby position.
+
+When another view changes the model's bytes, call the checked `refresh()` on
+this reference to enqueue a read refresh. It maps this view's own selection into
+the new revision; it does not adopt the other view's caret. There is no polling
+or automatic retry of refused writes.
+
+Navigation and typing share one serial queue. Typing A, pressing Left and typing
+B preserves that order while source work is pending. A full command/payload queue
+reports refusal. A successful admission is distinct from an accepted edit receipt.
+After acceptance, failure to refresh or deliver a notification does not repeat
+or roll back the edit. The result retains its exact receipt and any later error.
+
+All model reads, Unicode proofs and transactions run on scene workers. Painting
+uses immutable owning windows. `maxWindowBytes` bounds raw retained display text;
+cell/grapheme metadata, pending input, history, preparation and overlapping owners
+also consume the shared budget. `maxPendingCommands`, `maxPendingBytes`,
+`maxClipboardBytes` and `maxRememberedModels` govern separate resources.
+The shared budget must allow at least two work credits for the worker and its
+retained proof; a smaller `SourceBudgetOptions::maxWork` refuses binding.
+A cluster that cannot fit is refused explicitly. No option caps logical line
+length or silently truncates a selection.
+
+Clipboard actions use an application-supplied `WindowedLineEditConfig::clipboard`,
+the same prompt UI service interface as finite `LineEdit`. The small example does
+not install one. Copy/Cut require the complete selected payload to fit the
+clipboard bound; global selection itself is not capped. A worker validates the
+complete selected payload as UTF-8 before the UI invokes the service, including bytes
+outside the visible window. Source line separators remain valid copied text.
+Cut deletes only after the service accepts the bytes; a later preparation
+failure does not repeat that clipboard write. Paste rejects invalid UTF-8 and
+line separators.
+Source line separators are presented as single-line placeholders.
+
+End and Select All need a proven extent. Unsupported extent discovery stays
+unsupported; a short non-final read is not EOF. Common ASCII positions use exact
+local Unicode context. Context-dependent Unicode can require cancellable prefix
+work. Selection proves its two edges and examined context, not every byte between
+them. Replacing a large range still validates that range in bounded steps; see
+[windowed document preparation](editable-document.md).
+
 ## Placeholder, protected display and Clear
 
 Set `LineEditOptions::displayMode` and an optional owning `placeholder` when creating the field.

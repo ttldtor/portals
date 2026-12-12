@@ -998,6 +998,13 @@ TEST_CASE("chart scalar schema preserves optional native scale and complete high
 
   CHECK(boundOnly.y_range->minimum == 15);
   CHECK(boundOnly.y_range->maximum == 20);
+  for (const auto mode : {ChartMode::BARS, ChartMode::OHLC}) {
+    const auto resolved = take(context.resolve("Chart", {.mode = mode, .chartGlyphSet = ChartGlyphSet::BLOCKS}));
+
+    CHECK(resolved.settings.mode == mode);
+    CHECK(resolved.settings.chartGlyphSet == ChartGlyphSet::BLOCKS);
+  }
+
   fails(context.resolve("Chart", {.mode = static_cast<ChartMode>(99)}), Code::INVALID_VALUE);
   fails(context.resolve("Chart", {.chartGlyphSet = static_cast<ChartGlyphSet>(99)}), Code::INVALID_VALUE);
   fails(context.resolve("Chart", {.candleGap = -1}), Code::INVALID_VALUE);

@@ -1,9 +1,11 @@
 // Copyright (c) 2026 ttldtor.
 // SPDX-License-Identifier: BSL-1.0
 
+#include "render/shadow_paint.hpp"
 #include <portals/render.hpp>
 
 #include <algorithm>
+#include <array>
 #include <limits>
 #include <new>
 #include <numeric>
@@ -70,6 +72,19 @@ std::expected<void, RenderError> preflight(std::span<const RenderCommand> comman
       if (!consume(count, limits.max_work, work)) {
         return std::unexpected(RenderError{RenderErrorKind::WORK_LIMIT});
       }
+    } else if (const auto *shadow = std::get_if<ShadowCommand>(&command)) {
+      const auto checked = detail::cell_shadow::checkShadow(*shadow, surface, limits, work);
+
+      if (!checked) {
+        return checked;
+      }
+    } else if (const auto *textured = std::get_if<TexturedShadowCommand>(&command)) {
+      const auto checked =
+        detail::cell_shadow::checkTexturedShadow(*textured, surface, policy, limits, text_bytes, work);
+
+      if (!checked) {
+        return checked;
+      }
     } else {
       const auto area = fillArea(std::get<FillCommand>(command), surface);
       const auto width = static_cast<std::size_t>(area.size().width);
@@ -89,7 +104,11 @@ std::expected<void, RenderError> preflight(std::span<const RenderCommand> comman
 std::int32_t zOrder(const RenderCommand &command) noexcept {
   return std::visit(
     [](const auto &value) {
-      return value.z;
+      if constexpr (std::same_as<std::remove_cvref_t<decltype(value)>, TexturedShadowCommand>) {
+        return value.paint->z;
+      } else {
+        return value.z;
+      }
     },
     command);
 }
@@ -153,6 +172,8 @@ std::expected<void, CellBufferError> paintFill(CellBuffer &buffer, const FillCom
 
   return {};
 }
+
+
 } // namespace
 
 std::expected<CellBuffer, RenderError> renderFullFrame(CellSize size, std::span<const RenderCommand> commands,
@@ -181,12 +202,23 @@ std::expected<CellBuffer, RenderError> renderFullFrame(CellSize size, std::span<
     });
 
     const auto space = GraphemeText::from(" ", policy);
+    detail::cell_shadow::CellAccess shadowAccess{*space};
 
     for (const auto index : order) {
       const auto &command = commands[index];
-      const auto painted = std::holds_alternative<TextCommand>(command)
-                             ? paintText(*buffer, std::get<TextCommand>(command), surface)
-                             : paintFill(*buffer, std::get<FillCommand>(command), surface, *space);
+      const auto painted = std::visit(
+        [&](const auto &value) -> std::expected<void, CellBufferError> {
+          using T = std::decay_t<decltype(value)>;
+
+          if constexpr (std::same_as<T, TextCommand>) {
+            return paintText(*buffer, value, surface);
+          } else if constexpr (std::same_as<T, FillCommand>) {
+            return paintFill(*buffer, value, surface, *space);
+          } else {
+            return detail::cell_shadow::paintShadow(*buffer, value, surface, shadowAccess);
+          }
+        },
+        command);
 
       if (!painted) {
         return std::unexpected(RenderError{RenderErrorKind::BUFFER_ERROR, painted.error()});

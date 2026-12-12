@@ -55,6 +55,7 @@ template <class T> struct RecipeState {
   std::vector<Child> children = std::vector<Child>(0);             ///< Consuming child adapters in insertion order.
   std::vector<NodeRef<T>> references = std::vector<NodeRef<T>>(0); ///< Observing slots reserved for this node.
   std::shared_ptr<detail::RecipeLayout> layout; ///< Optional cold relationship metadata; never mounted state.
+  std::shared_ptr<portals::detail::TooltipSpec> tooltip; ///< Optional cold owning tooltip attachment.
   std::unique_ptr<FrameRecipe> frame;           ///< Allocated only for an explicitly framed recipe.
   std::unique_ptr<RecipeSizing> sizing;         ///< Final cold bounds; absent on the legacy sizing path.
   bool forwardsOuter{};                         ///< Type-erased factory forwards its inner mount's actual layout root.

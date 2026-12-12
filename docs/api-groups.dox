@@ -44,6 +44,10 @@
  */
 
 /** @addtogroup fluent_recipes
+ * - @ref ui_masked_input.hpp "ui_masked_input.hpp": Required-slot text recipes using ordinary editor history.
+ */
+
+/** @addtogroup fluent_recipes
  * - @ref ui_password_controls.hpp "ui_password_controls.hpp": Password recipes and properties.
  */
 

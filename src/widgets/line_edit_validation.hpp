@@ -5,6 +5,8 @@
 #include <portals/line_edit.hpp>
 
 namespace portals::detail {
+inline constexpr char MASKED_INPUT_VALIDATION_OPERATION[] = "maskedInput.validate";
+
 struct EditorValidationIdentity {
   std::uint64_t generation{};
   std::uint64_t revision{};
@@ -58,7 +60,13 @@ using EditorValidationComplete = std::function<std::expected<std::optional<LineE
   EditorValidationIdentity, bool, std::optional<TreeError>)>;
 
 struct LineEditValidationAccess {
+  // Read the existing binding policy against already segmented draft text; no rule/worker/source call occurs.
+  static std::expected<bool, TreeError> acceptsShape(const LineEditBinding &, const GraphemeText &);
   static std::expected<EditorValidationComplete, TreeError> attach(LineEditBinding &,
                                                                    std::shared_ptr<LineEditValidationGate>);
+  // Used once during FormField mount. Reuses the existing validator/result slots, returning the prior predicate.
+  static std::expected<std::function<bool(std::string_view)>, TreeError>
+  fieldCallbacks(LineEditBinding &, std::function<bool(std::string_view)>,
+                 std::function<std::expected<void, TreeError>(LineEditResult)>);
 };
 } // namespace portals::detail

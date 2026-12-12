@@ -1,0 +1,55 @@
+Replace this text.
+EDITABLE DOCUMENT WORKBENCH
+
+A small local editing session
+-----------------------------
+View A and View B read the same current model.
+Scroll each view to a different section before switching sources.
+Their reading places are independent from the model selection.
+
+TRY A REPLACEMENT
+1. Enter a short replacement in the draft field.
+2. Press F2 to prepare the current selected range.
+3. Inspect the prepared status; bytes have not changed yet.
+4. Press F3 to publish one accepted local transition.
+5. Use Ctrl+Z and Ctrl+Y to traverse real model history.
+The new selection covers the replacement, however long it is.
+
+TWO SOURCES
+The File source is a read-only portable fixture.
+The Custom source publishes immutable versioned payloads.
+F6 switches sources without creating a new history owner.
+A return restores qualified reading places in both views.
+Switching sources abandons a preparation from the old source.
+
+A CONTROLLED CONFLICT
+Select Custom, then press F7 to change its baseline revision.
+The old model must report the mismatch instead of rebasing.
+F5 observes the authoritative session without accepting new bytes.
+F8 explicitly accepts a fresh model of the current baseline.
+Recovery discards that source's old local overlay and history.
+Its old reading marks belong to another identity and are reset.
+
+CANCELLATION AND ACCEPTANCE
+F4 requests cooperative cancellation of pending work.
+A prepared edit can be abandoned without publication.
+An accepted commit remains accepted if its completion is lost.
+A new mount reconciles the worker session before editing.
+The application owns and joins the existing background workers.
+
+WINDOWS AND LIMITS
+Only bounded windows are projected by each reader.
+The finite replacement draft is not storage for the document.
+Owned storage credit is separate from document size and RSS.
+Unknown total length stays unknown until it is genuinely proven.
+Exact Unicode edges may need a long replay in bounded steps.
+
+SAVING IS AN APPLICATION DECISION
+This workbench never writes or overwrites the fixture file.
+A save ticket describes captured content, not a physical write.
+A writer acknowledges the ticket only after successful export.
+
+Keep one view here and the other near the first heading.
+Switch File / Custom and return to check both reading places.
+Nord and Latte remain available in the fixed top row.
+F10 closes the workbench.

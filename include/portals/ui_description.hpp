@@ -449,9 +449,9 @@ public:
    * @return Consuming recipe using its native read-only policy.
    */
   Description &&readOnly(bool value = true) &&
-    requires(std::same_as<T, LineEdit> || std::same_as<T, Password> || std::same_as<T, ScrollArea> ||
+    requires(std::derived_from<T, LineEdit> || std::same_as<T, Password> || std::same_as<T, ScrollArea> ||
              std::same_as<T, ScrollBar> || std::same_as<T, Slider> || std::same_as<T, RadioGroup> ||
-             std::same_as<T, SpinBox>)
+             std::same_as<T, SpinBox> || std::same_as<T, TextArea>)
   {
     return std::move(*this).scalarSettings({.readOnly = value});
   }
@@ -504,7 +504,7 @@ public:
 
   /** @param value Publication mode shared by input and fluent changes. @return Consuming editor recipe. */
   Description &&editMode(EditMode value) &&
-    requires(std::same_as<T, LineEdit> || std::same_as<T, Password> || std::same_as<T, SpinBox>)
+    requires(std::derived_from<T, LineEdit> || std::same_as<T, Password> || std::same_as<T, SpinBox>)
   {
     return std::move(*this).scalarSettings({.editMode = value});
   }
@@ -512,14 +512,14 @@ public:
   /** @param value Public placeholder expression; never used as protected model data. @return Consuming editor recipe.
    */
   Description &&placeholder(TextValue value) &&
-    requires(std::same_as<T, LineEdit> || std::same_as<T, Password> || std::same_as<T, SpinBox>)
+    requires(std::derived_from<T, LineEdit> || std::same_as<T, Password> || std::same_as<T, SpinBox>)
   {
     return std::move(*this).scalarSettings({.placeholder = std::move(value)});
   }
 
   /** @param value Public placeholder bytes copied now. @return Consuming editor recipe. */
   Description &&placeholder(std::string_view value) &&
-    requires(std::same_as<T, LineEdit> || std::same_as<T, Password> || std::same_as<T, SpinBox>)
+    requires(std::derived_from<T, LineEdit> || std::same_as<T, Password> || std::same_as<T, SpinBox>)
   {
     return std::move(*this).placeholder(TextValue(value));
   }
@@ -1420,6 +1420,14 @@ public:
     return std::move(*this).onPrepare(std::move(normalized));
   }
 
+  /** @brief Attach a passive hint sharing one delay between focus and hover.
+   * @param text Complete owning plain UTF-8 tooltip; empty clears a cold attachment.
+   * @param options Nonnegative delay and positive panel width in terminal cells.
+   * @return Consuming recipe using the scene's existing automatic overlay owner.
+   * Owning recipe construction may throw on allocation. Text and options are validated during mount.
+   */
+  Description &&tooltip(std::string_view text, TooltipOptions options = {}) &&;
+
   /** @param value Final local visibility; false excludes this subtree from layout, paint and input.
    * @return Consuming recipe; repeated calls replace the previous value before mount.
    */
@@ -2310,7 +2318,7 @@ private:
 
       state.intrinsicStyle = StyleTarget{.type = identity.type,
                                          .control = std::same_as<T, RadioGroup> || std::derived_from<T, Control> ||
-                                                    std::same_as<T, LineEdit> || std::same_as<T, Password>,
+                                                    std::derived_from<T, LineEdit> || std::same_as<T, Password>,
                                          .baseTypes = identity.lineage};
 
       if constexpr (std::same_as<T, Row> || std::same_as<T, Column>) {
@@ -2732,7 +2740,7 @@ private:
 
           if constexpr (std::derived_from<T, Control>) {
             slot->target.caption = value;
-          } else if constexpr (std::same_as<T, LineEdit>) {
+          } else if constexpr (std::derived_from<T, LineEdit>) {
             slot->target.draft = value;
           } else if constexpr (std::same_as<T, FormField> || std::same_as<T, FindBar> || std::same_as<T, SpinBox> ||
                                std::derived_from<T, ComboBox>) {
@@ -2747,7 +2755,7 @@ private:
       pending.lifetime = detail::Access::lifetime(scene);
       if constexpr (std::derived_from<T, Control>) {
         pending.caption = *node;
-      } else if constexpr (std::same_as<T, LineEdit>) {
+      } else if constexpr (std::derived_from<T, LineEdit>) {
         pending.draft = *node;
       } else if constexpr (std::same_as<T, FormField> || std::same_as<T, FindBar> || std::same_as<T, SpinBox> ||
                            std::derived_from<T, ComboBox>) {
@@ -2875,6 +2883,12 @@ private:
           return scene.dialogAnchor(node, resolved->node, placement);
         });
       }
+    }
+
+    if (state->tooltip) {
+      context.finalize.push_back([&scene, &context, node = outer, spec = state->tooltip] {
+        return detail::Access::attachTooltip(scene, node, *spec, context);
+      });
     }
 
     context.mountedOuter = outer;
@@ -3091,7 +3105,28 @@ template <class T> bool Access::needsGridContext(const Description<T> &descripti
 template <class T> bool Access::needsChoiceHost(const Description<T> &description) {
   const auto *layout = description.state_ ? description.state_->layout.get() : nullptr;
 
-  return layout && layout->needsChoiceHost && !layout->hasOverlayHost;
+  return layout && (layout->needsChoiceHost || layout->needsTooltipHost) && !layout->hasOverlayHost;
+}
+
+template <class T>
+std::expected<void, ManagedError> Access::prepareMountLayout(Description<T> &description, Node<Widget> parent,
+                                                             MountContext &context) {
+  const auto layout = description.state_ ? description.state_->layout : nullptr;
+  auto prepared = prepareGridLayouts(layout, context, parent);
+
+  if (!prepared) {
+    return prepared;
+  }
+
+  auto checked = preflightLayout(layout);
+
+  return checked ? std::expected<void, ManagedError>{} : std::unexpected(error(parent, checked.error()));
+}
+
+template <class T, class Source> void Access::tooltipSource(Description<T> &description, Source source) {
+  if (description.state_ && description.state_->tooltip) {
+    description.state_->tooltip->source = source();
+  }
 }
 
 template <class T, class Probe> Description<T> Access::choiceProbe(Description<T> description, Probe probe) {
@@ -3100,23 +3135,24 @@ template <class T, class Probe> Description<T> Access::choiceProbe(Description<T
 }
 
 template <class T>
-std::expected<bool, ManagedError> Access::prepareChoiceHost(Description<T> &description, ControlContext controls) {
+std::expected<std::pair<bool, bool>, ManagedError>
+Access::hostRequirements(Description<T> &description, ManagedScene &scene, MountContext &context) {
   auto root = description.state_ ? description.state_->layout : nullptr;
   if (!root) {
-    return false;
+    return std::pair(false, false);
   }
   std::vector<std::shared_ptr<RecipeLayout>> pending(0);
   pending.push_back(root);
-  bool needed = root->needsChoiceHost, hosted = root->hasOverlayHost;
+  bool needed = root->needsChoiceHost || root->needsTooltipHost, hosted = root->hasOverlayHost;
   for (std::size_t index = 0; index < pending.size(); ++index) {
     const auto layout = pending[index];
     if (!layout) {
       continue;
     }
-    needed = needed || layout->needsChoiceHost;
+    needed = needed || layout->needsChoiceHost || layout->needsTooltipHost;
     hosted = hosted || layout->hasOverlayHost;
     if (layout->choiceProbe) {
-      auto result = layout->choiceProbe(controls);
+      auto result = layout->choiceProbe(scene, context);
       if (!result) {
         return std::unexpected(result.error());
       }
@@ -3125,7 +3161,16 @@ std::expected<bool, ManagedError> Access::prepareChoiceHost(Description<T> &desc
     }
     pending.insert(pending.end(), layout->children.begin(), layout->children.end());
   }
-  return needed && !hosted;
+  return std::pair(needed, hosted);
+}
+
+template <class T>
+std::expected<bool, ManagedError> Access::prepareChoiceHost(Description<T> &description, ManagedScene &scene,
+                                                            MountContext &context) {
+  auto requirements = hostRequirements(description, scene, context);
+
+  return requirements ? std::expected<bool, ManagedError>(requirements->first && !requirements->second)
+                      : std::unexpected(requirements.error());
 }
 
 template <class T> Description<T> Access::choiceHost(Description<T> description, bool explicitHost) {
@@ -3211,6 +3256,7 @@ template <class... Children> std::shared_ptr<RecipeLayout> Access::captureLayout
         layout->children.push_back(child.state_->layout);
         layout->hasDeclaredGrid = layout->hasDeclaredGrid || child.state_->layout->hasDeclaredGrid;
         layout->needsChoiceHost = layout->needsChoiceHost || child.state_->layout->needsChoiceHost;
+        layout->needsTooltipHost = layout->needsTooltipHost || child.state_->layout->needsTooltipHost;
         layout->hasOverlayHost = layout->hasOverlayHost || child.state_->layout->hasOverlayHost;
       } else {
         auto empty = std::make_shared<RecipeLayout>();
@@ -3259,6 +3305,8 @@ void Access::layoutChild(Description<Parent> &parent, Description<Child> &child,
       parent.state_->layout->hasDeclaredGrid || child.state_->layout->hasDeclaredGrid;
     parent.state_->layout->needsChoiceHost =
       parent.state_->layout->needsChoiceHost || child.state_->layout->needsChoiceHost;
+    parent.state_->layout->needsTooltipHost =
+      parent.state_->layout->needsTooltipHost || child.state_->layout->needsTooltipHost;
     parent.state_->layout->hasOverlayHost =
       parent.state_->layout->hasOverlayHost || child.state_->layout->hasOverlayHost;
   }
@@ -3503,8 +3551,8 @@ inline Description<Widget> Access::forwardOuter(Description<Widget> description)
   return description;
 }
 
-template <class T> void Access::numericSettings(Description<T> &description, ControlSettings patch) {
-  static_assert(std::derived_from<T, Slider> || std::same_as<T, SpinBox>);
+template <class T> void Access::boundControlSettings(Description<T> &description, ControlSettings patch) {
+  static_assert(std::derived_from<T, Slider> || std::same_as<T, SpinBox> || std::same_as<T, MaskedInput>);
 
   if (!description.state_ || description.state_->prerequisiteFailure ||
       detail::controlSettingsPresenceSet(patch).count() == 0) {
@@ -3539,6 +3587,7 @@ template <class T> Description<Widget> Access::erase(Description<T> description)
   if (description.state_) {
     erased.state_->prerequisiteFailure = std::move(description.state_->prerequisiteFailure);
     erased.state_->layout = description.state_->layout;
+    erased.state_->tooltip = std::move(description.state_->tooltip);
     erased.state_->semanticConstruction = description.state_->semanticConstruction;
   }
   erased.state_->create =
@@ -3593,3 +3642,5 @@ template <class T> decltype(auto) constructionArgument(T &&value) {
 } // namespace detail
 
 } // namespace portals::ui
+
+#include <portals/ui_tooltip.hpp>

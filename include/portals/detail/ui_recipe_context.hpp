@@ -351,6 +351,8 @@ struct GridRecipeControl {
   ControlPropertyPresence materializedSettings{}; ///< Resource fields already counted against the mount budget.
 };
 
+struct MountContext;
+
 /** @brief Cold layout values only; released with the single-use construction transaction. */
 struct RecipeLayout {
   GridItemOptions item;   ///< Parent-child placement, never inherited from control defaults.
@@ -359,10 +361,11 @@ struct RecipeLayout {
   bool validated{};       ///< This cold graph has completed its parent-aware preflight.
   bool validRecipe{true}; ///< An empty consuming child fails before any mount effects.
   bool hasDeclaredGrid{}; ///< Cold composition contains an explicitly configured standard Grid.
+  bool needsTooltipHost{}; ///< A nonempty passive hint needs the same cold automatic host.
   bool needsChoiceHost{}; ///< A choice popup needs the existing scene-level overlay owner.
   bool hasOverlayHost{};  ///< A declared overlay owner already exists in this cold graph.
-  std::function<std::expected<std::pair<bool, bool>, ManagedError>(ControlContext)>
-    choiceProbe; ///< Owning cold metadata probe; never mounts nodes or invokes application factories.
+  std::function<std::expected<std::pair<bool, bool>, ManagedError>(ManagedScene &, MountContext &)>
+    choiceProbe; ///< Owning cold preparation probe; caches each source factory once before any widget mount.
   std::optional<DeclarativeGridOptions> grid; ///< Present only after declarative opt-in.
   std::unique_ptr<GridPlacementPlan> plan;    ///< Origins established before any constructor or setup.
   std::vector<std::shared_ptr<RecipeLayout>> children =

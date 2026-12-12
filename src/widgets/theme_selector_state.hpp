@@ -13,10 +13,17 @@
 namespace portals::detail {
 enum class ThemeSelectorCommand {
   OPEN,
+  REQUEST_OPEN,
+  REQUEST_OPEN_REPORTED,
   APPLY,
   CANCEL,
   KEEP,
   SELECT
+};
+
+struct PendingThemeSelectorOpen {
+  std::source_location origin;
+  bool reportOnly{};
 };
 
 struct ThemeSelectorRecord {
@@ -36,6 +43,7 @@ struct ThemeSelectorRecord {
   Node<Button> apply;
   std::vector<Node<Button>> buttons = std::vector<Node<Button>>(0);
   std::optional<std::size_t> selected;
+  std::optional<PendingThemeSelectorOpen> pendingOpen;
   bool attached{};
   bool busy{};
   bool retired{};
@@ -80,6 +88,8 @@ struct ThemeSelectorAccess {
   static std::expected<void, ManagedError> command(const std::shared_ptr<ThemeSelectorTarget> &target,
                                                    portals::detail::ThemeSelectorCommand command, std::size_t index,
                                                    std::source_location origin);
+  static void report(const std::shared_ptr<ThemeSelectorTarget> &target, const ManagedError &failure,
+                     std::source_location origin);
   static void interactive(const std::shared_ptr<ThemeSelectorTarget> &target,
                           portals::detail::ThemeSelectorCommand command, std::size_t index = 0);
 };

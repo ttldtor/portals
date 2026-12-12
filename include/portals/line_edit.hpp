@@ -3,6 +3,7 @@
 #pragma once
 
 #include <portals/controls.hpp>
+#include <portals/input_mask.hpp>
 #include <portals/text_history.hpp>
 
 #include <source_location>
@@ -48,6 +49,8 @@ struct EditorChord {
   InputKey key{InputKey::CHARACTER}; ///< CHARACTER, INSERT, PAGE_UP/DOWN or F1 through F12.
   char32_t scalar{};                 ///< Valid Unicode scalar for CHARACTER; zero for other keys.
   InputModifiers modifiers{};        ///< Exact modifiers; ASCII character case is normalized.
+  /** @param other Exact key/scalar/modifier identity. @return Equality of every chord component. */
+  bool operator==(const EditorChord &other) const = default;
 };
 
 /** @brief Number of independently configurable Redo aliases. */
@@ -59,6 +62,8 @@ struct LineEditHistoryShortcuts {
   std::array<std::optional<EditorChord>, LINE_EDIT_REDO_CHORD_COUNT> redo{
     EditorChord{InputKey::CHARACTER, U'y', {.control = true}},
     EditorChord{InputKey::CHARACTER, U'z', {.shift = true, .control = true}}}; ///< Ctrl+Y and Ctrl+Shift+Z.
+  /** @param other Complete optional shortcut set. @return Equality of Undo and all Redo aliases. */
+  bool operator==(const LineEditHistoryShortcuts &other) const = default;
 };
 
 /** @brief Effective history commands available without adopting a model revision or changing presentation. */
@@ -111,6 +116,7 @@ struct LineEditResult {
   std::optional<TextError> text{};                 ///< Original candidate/result text error, when present.
   const char *operation{}; ///< Static library operation label; never borrows user message storage.
   bool recoverable{}; ///< Report an asynchronous gate's technical failure without stopping the managed application.
+  std::optional<MaskFailure> mask{}; ///< Owning masked-source failure; semantic draft mismatch is VALIDATION_FAILED.
 };
 
 /** @brief Accepted user text delta, including history commands; owns the exact existing operation result. */
@@ -186,6 +192,8 @@ struct LineEditOptions {
   LineEditDisplayMode displayMode{LineEditDisplayMode::NORMAL}; ///< Remount to change this presentation policy.
   std::optional<std::string>
     placeholder{}; ///< Owned single-line UTF-8 shown only for an empty draft, never model data.
+  /** @param other Complete owning editor configuration. @return Equality of every option and appearance. */
+  bool operator==(const LineEditOptions &other) const = default;
 };
 
 namespace detail {

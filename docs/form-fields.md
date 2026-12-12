@@ -151,3 +151,20 @@ Label.form-field-label { bold: true; }
 Label.form-field-help { italic: true; }
 Label.form-field-message { foreground: #ff7777; }
 ```
+
+## An existing editor recipe
+
+Pass an explicitly typed `FormFieldConfig` with a LineEdit-derived recipe,
+including [MaskedInput](masked-input.md), to use the same synchronous and
+asynchronous publication pipeline:
+
+```cpp
+ui::formField("Code", ui::maskedInput(code, "AA-9999"),
+  ui::FormFieldConfig{.validateAsync = checkCode});
+```
+
+The recipe supplies its editor options and services. Non-default `config.editor`
+rejects with `INVALID_ARGUMENT`; bare `{}` still selects `FormFieldOptions`.
+The mask checks shape before semantic rules or worker admission. Incomplete
+drafts retain the source and retire older intents. The [complete shipment form](../examples/masked_input/main.cpp)
+demonstrates shared accepted text, ordinary history and validation.

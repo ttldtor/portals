@@ -356,3 +356,76 @@ std::expected<StyleLayerHandle, ManagedError> StyleStage::apply(ManagedScene &sc
   }
 }
 } // namespace portals::ui
+
+namespace portals::ui::detail {
+std::string shadowRules(const ShadowDeclarations &appearance) {
+  constexpr std::array<std::string_view, 3> MODES{"none", "overlay", "solid"};
+  const auto mode = static_cast<std::size_t>(appearance.mode.value_or(ShadowMode::OVERLAY));
+  std::string rules = "* { shadow: " + std::string(mode < MODES.size() ? MODES[mode] : "invalid") + ";";
+
+  if (appearance.offsetX) {
+    rules += " shadow-offset-x: " + std::to_string(*appearance.offsetX) + ";";
+  }
+
+  if (appearance.offsetY) {
+    rules += " shadow-offset-y: " + std::to_string(*appearance.offsetY) + ";";
+  }
+
+  if (appearance.color) {
+    constexpr std::string_view HEX = "0123456789abcdef";
+    const std::array<std::uint8_t, 3> components{appearance.color->red, appearance.color->green,
+                                                 appearance.color->blue};
+    std::string color(7, '#');
+
+    for (std::size_t i = 0; i < components.size(); ++i) {
+      color[1 + 2 * i] = HEX[components[i] >> 4];
+      color[2 + 2 * i] = HEX[components[i] & 15];
+    }
+
+    rules += " shadow-color: " + color + ";";
+  }
+
+  if (appearance.opacity) {
+    rules += " shadow-opacity: " + std::to_string(*appearance.opacity) + ";";
+  }
+
+  if (appearance.texture) {
+    constexpr std::array<std::string_view, 8> NAMES{"none", "light",        "medium", "dense",
+                                                    "dots", "checkerboard", "slash",  "backslash"};
+    rules += " shadow-texture: ";
+    if (appearance.texture->builtin() == ShadowTexturePattern::CUSTOM) {
+      const auto appendRows = [&](std::span<const std::string> rows) {
+        bool first = true;
+        for (const auto &row : rows) {
+          if (!first) {
+            rules += ", ";
+          }
+          first = false;
+          rules += '"';
+          for (const char character : row) {
+            if (character == '"' || character == '\\') {
+              rules += '\\';
+            }
+            rules += character;
+          }
+          rules += '"';
+        }
+      };
+      appendRows(appearance.texture->unicodeRows());
+      if (!appearance.texture->asciiRows().empty()) {
+        rules += " / ";
+        appendRows(appearance.texture->asciiRows());
+      }
+    } else {
+      const auto pattern = static_cast<std::size_t>(appearance.texture->builtin());
+      rules += pattern < NAMES.size() ? NAMES[pattern] : "invalid";
+    }
+    rules += ';';
+  }
+
+  rules += " }";
+
+  return rules;
+}
+
+} // namespace portals::ui::detail

@@ -93,4 +93,3 @@ capacity/error polling loop; retryImageViewport explicitly retries, and a new va
 intent may prepare again. Hide/removal cancels the scoped waiter without joining
 workers. Paint emits only clipped Canvas::image commands from a committed immutable
 tile; it performs no metadata query, decode, resample, I/O or worker wait.
-

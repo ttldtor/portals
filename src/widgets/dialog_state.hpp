@@ -13,6 +13,24 @@ struct SceneActivity;
 namespace portals::detail {
 struct DialogHostRecord;
 struct MessageRecord;
+struct TooltipStore;
+
+// One callback-free batch owns these observations; only a successful passive commit advances its witnesses.
+struct PassiveDialogGeometry {
+  Node<OverlayHost> host;
+  Node<Widget> layer;
+  Node<Widget> anchor;
+  DialogPlacement placement{DialogPlacement::BELOW_START};
+  const TooltipStore *store{};
+  NodeGeometry hostGeometry;
+  NodeGeometry anchorGeometry;
+  bool anchorVisible{};
+  std::optional<CellPoint> pointer;
+  std::uint64_t anchorInputRevision{};
+  std::uint64_t geometryRevision{};
+  std::uint64_t inputGeneration{};
+  std::uint64_t focusGeneration{};
+};
 
 struct DialogRecord {
   Node<Dialog> root;
@@ -24,9 +42,11 @@ struct DialogRecord {
   Node<Menu> popupMenu; ///< Optional logical popup plane; ordinary dialogs retain their existing policy.
   DialogOptions options;
   std::uint64_t activationRevision{};
+  std::uint64_t normalizedInputGeneration{};
   std::weak_ptr<DialogHostRecord> host;
   std::weak_ptr<MessageRecord> message;
   std::shared_ptr<std::function<std::expected<void, TreeError>(DialogDismissReason)>> dismissed;
+  bool passive{}; ///< Passive tooltip layers never participate in physical hit testing.
   bool ready{};
   bool open{};
   bool keepDisabledPicture{};

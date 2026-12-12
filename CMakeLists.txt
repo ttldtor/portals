@@ -49,8 +49,10 @@ set_target_properties(portals_utf8proc PROPERTIES C_STANDARD 99 C_STANDARD_REQUI
 target_compile_definitions(portals_utf8proc PRIVATE UTF8PROC_STATIC)
 target_include_directories(portals_utf8proc PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/vendor/utf8proc")
 
-add_library(portals_core STATIC src/version.cpp src/geometry.cpp src/text.cpp src/input.cpp src/cell_buffer.cpp src/render.cpp src/render/diff.cpp src/terminal/writer.cpp src/runtime/scheduler.cpp src/runtime/application.cpp src/runtime/native_application.cpp src/runtime/diagnostics.cpp src/widgets/widget.cpp src/layout/linear.cpp src/layout/grid.cpp src/layout/overlay.cpp src/widgets/focus.cpp src/widgets/event_routing.cpp src/models/model.cpp src/widgets/radio_group.cpp src/widgets/basic_controls.cpp src/widgets/numeric.cpp src/widgets/slider.cpp src/widgets/spin_box.cpp src/widgets/line_edit.cpp src/widgets/ui_ref.cpp src/widgets/managed.cpp src/views/virtual_list.cpp src/views/virtual_table.cpp src/views/scroll.cpp src/styles/style.cpp src/styles/pss.cpp src/charts/canvas.cpp src/charts/chart.cpp)
+add_library(portals_core STATIC src/version.cpp src/geometry.cpp src/text.cpp src/input.cpp src/cell_buffer.cpp src/render.cpp src/render/diff.cpp src/terminal/writer.cpp src/runtime/scheduler.cpp src/runtime/application.cpp src/runtime/native_application.cpp src/runtime/diagnostics.cpp src/widgets/widget.cpp src/layout/linear.cpp src/layout/grid.cpp src/layout/overlay.cpp src/widgets/focus.cpp src/widgets/event_routing.cpp src/models/model.cpp src/widgets/radio_group.cpp src/widgets/basic_controls.cpp src/widgets/numeric.cpp src/widgets/slider.cpp src/widgets/spin_box.cpp src/widgets/line_edit.cpp src/widgets/ui_ref.cpp src/widgets/managed.cpp src/views/virtual_list.cpp src/views/virtual_table.cpp src/views/scroll.cpp src/styles/style.cpp src/styles/pss.cpp src/charts/canvas.cpp src/charts/chart.cpp src/charts/chart_fine.cpp)
 target_sources(portals_core PRIVATE src/terminal/legacy.cpp)
+target_sources(portals_core PRIVATE src/widgets/input_mask.cpp src/widgets/masked_input.cpp)
+target_sources(portals_core PRIVATE src/widgets/text_area_layout.cpp src/widgets/text_area.cpp src/widgets/ui_text_area.cpp)
 target_sources(portals_core PRIVATE src/text/text_annotations.cpp src/text/text_annotation_scan.cpp)
 target_sources(portals_core PRIVATE src/render/raster.cpp src/render/scene_frame.cpp src/terminal/scene_writer.cpp)
 target_sources(portals_core PRIVATE src/runtime/canvas_view.cpp)
@@ -72,6 +74,14 @@ target_sources(portals_core PRIVATE
   src/widgets/managed_styles.cpp)
 target_sources(portals_core PRIVATE src/text_history.cpp src/text_transform.cpp src/widgets/form_field.cpp src/widgets/find_bar.cpp)
 target_sources(portals_core PRIVATE src/models/text_document.cpp)
+target_sources(portals_core PRIVATE src/models/editable_document.cpp)
+target_sources(portals_core PRIVATE src/models/editable_document_text.cpp)
+target_sources(portals_core PRIVATE src/models/editable_document_transactions.cpp)
+target_sources(portals_core PRIVATE
+  src/widgets/windowed_line_edit.cpp
+  src/widgets/windowed_line_edit_worker.cpp
+  src/widgets/ui_windowed_line_edit.cpp
+)
 target_sources(portals_core PRIVATE src/models/mixed_document.cpp)
 
 target_sources(portals_core PRIVATE src/models/file_dialog.cpp src/widgets/ui_file_dialog.cpp)
@@ -112,7 +122,7 @@ target_sources(portals_core PRIVATE src/widgets/ui_control_context.cpp src/widge
 target_sources(portals_core PRIVATE src/input_shortcut.cpp)
 
 target_sources(portals_core PRIVATE src/widgets/ui_style.cpp)
-target_sources(portals_core PRIVATE src/styles/style_snapshot.cpp)
+target_sources(portals_core PRIVATE src/styles/style_snapshot.cpp src/shadow_texture.cpp src/styles/shadow_texture_pss.cpp)
 target_sources(portals_core PRIVATE src/widgets/ui_app.cpp)
 
 target_sources(portals_core PRIVATE src/widgets/primitives.cpp src/widgets/glyph_profiles.cpp src/widgets/data_presentation.cpp src/widgets/spinner.cpp)
@@ -135,7 +145,7 @@ target_sources(portals_core PRIVATE
   src/widgets/scroll_controls_paint.cpp
   src/widgets/scroll_motion.cpp
   src/widgets/scroll_controls_input.cpp)
-target_sources(portals_core PRIVATE src/widgets/dialog.cpp src/widgets/managed_dialog.cpp)
+target_sources(portals_core PRIVATE src/widgets/dialog.cpp src/widgets/managed_dialog.cpp src/widgets/tooltip.cpp)
 target_sources(portals_core PRIVATE src/widgets/message_box.cpp src/widgets/managed_message.cpp)
 target_sources(portals_core PRIVATE src/widgets/toast.cpp src/widgets/managed_toast.cpp)
 target_sources(portals_core PRIVATE src/widgets/key_binding.cpp src/widgets/key_hints.cpp src/widgets/help_view.cpp)
@@ -336,6 +346,7 @@ if(PORTALS_BUILD_EXAMPLES)
   add_subdirectory(examples/document_view)
   add_subdirectory(examples/document_hex)
   add_subdirectory(examples/form_field)
+  add_subdirectory(examples/masked_input)
   add_subdirectory(examples/find_bar)
   add_subdirectory(examples/suggestions)
   add_subdirectory(examples/choices)
@@ -359,6 +370,19 @@ if(PORTALS_BUILD_EXAMPLES)
 endif()
 
 if(PORTALS_BUILD_EXAMPLES OR PORTALS_BUILD_TESTS)
+  add_executable(portals_text_area_example docs/examples/guide_text_area.cpp)
+  target_link_libraries(portals_text_area_example PRIVATE portals::core)
+  portals_enable_warnings(portals_text_area_example)
+  if(PORTALS_BUILD_TESTS)
+    add_test(NAME portals.text-area.help COMMAND portals_text_area_example --help)
+    set_tests_properties(portals.text-area.help PROPERTIES TIMEOUT 5 PASS_REGULAR_EXPRESSION "1 MiB source")
+    add_test(NAME portals.text-area.bad-arguments COMMAND portals_text_area_example --unknown)
+    set_tests_properties(portals.text-area.bad-arguments PROPERTIES TIMEOUT 5 WILL_FAIL TRUE)
+  endif()
+
+  add_executable(portals_docs_masked_input docs/examples/guide_masked_input.cpp)
+  target_link_libraries(portals_docs_masked_input PRIVATE portals::core)
+  portals_enable_warnings(portals_docs_masked_input)
   add_subdirectory(examples/numeric_form)
   add_executable(portals_docs_spin_box docs/examples/guide_spin_box.cpp)
   target_link_libraries(portals_docs_spin_box PRIVATE portals::core)
@@ -497,6 +521,12 @@ if(PORTALS_BUILD_TESTS)
   add_executable(portals_docs_popup_menu docs/examples/guide_popup_menu.cpp)
   target_link_libraries(portals_docs_popup_menu PRIVATE portals::core)
   portals_enable_warnings(portals_docs_popup_menu)
+  add_executable(portals_docs_shadow_textures docs/examples/guide_shadow_textures.cpp)
+  target_link_libraries(portals_docs_shadow_textures PRIVATE portals::core)
+  portals_enable_warnings(portals_docs_shadow_textures)
+  add_executable(portals_docs_shadows docs/examples/guide_shadows.cpp)
+  target_link_libraries(portals_docs_shadows PRIVATE portals::core)
+  portals_enable_warnings(portals_docs_shadows)
   target_link_libraries(portals_docs_menu PRIVATE portals::core)
   portals_enable_warnings(portals_docs_menu)
   add_executable(portals_docs_scrollbar_skin docs/examples/guide_scrollbar_skin.cpp)
@@ -567,6 +597,13 @@ if(PORTALS_BUILD_TESTS)
   add_executable(portals_docs_toast docs/examples/guide_toast.cpp)
   target_link_libraries(portals_docs_toast PRIVATE portals::core)
   portals_enable_warnings(portals_docs_toast)
+  add_executable(portals_docs_tooltip docs/examples/guide_tooltip.cpp)
+  target_link_libraries(portals_docs_tooltip PRIVATE portals::core)
+  portals_enable_warnings(portals_docs_tooltip)
+  add_executable(portals_docs_tooltip_full examples/tooltip/main.cpp)
+  target_link_libraries(portals_docs_tooltip_full PRIVATE portals::core)
+  portals_enable_warnings(portals_docs_tooltip_full)
+
   add_executable(portals_docs_switch docs/examples/guide_switch.cpp)
   target_link_libraries(portals_docs_switch PRIVATE portals::core)
   portals_enable_warnings(portals_docs_switch)
@@ -944,11 +981,105 @@ if(PORTALS_BUILD_TESTS)
   portals_enable_warnings(portals_text_history)
   add_test(NAME portals.text-history COMMAND portals_text_history)
 
+  add_executable(portals_text_area_layout tests/text_area_layout.cpp)
+  target_include_directories(portals_text_area_layout SYSTEM PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/vendor/doctest")
+  target_link_libraries(portals_text_area_layout PRIVATE portals::core)
+  portals_enable_warnings(portals_text_area_layout)
+  add_test(NAME portals.text-area-layout COMMAND portals_text_area_layout)
+
+  add_executable(portals_text_area tests/text_area.cpp)
+  target_include_directories(portals_text_area SYSTEM PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/vendor/doctest")
+  target_link_libraries(portals_text_area PRIVATE portals::core)
+  portals_enable_warnings(portals_text_area)
+  add_test(NAME portals.text-area COMMAND portals_text_area)
+
+  add_executable(portals_ui_text_area tests/ui_text_area.cpp)
+  target_include_directories(portals_ui_text_area SYSTEM PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/vendor/doctest")
+  target_link_libraries(portals_ui_text_area PRIVATE portals::core)
+  portals_enable_warnings(portals_ui_text_area)
+  add_test(NAME portals.ui-text-area COMMAND portals_ui_text_area)
+
   add_executable(portals_text_document tests/text_document.cpp)
   target_include_directories(portals_text_document SYSTEM PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/vendor/doctest")
   target_link_libraries(portals_text_document PRIVATE portals::core)
   portals_enable_warnings(portals_text_document)
   add_test(NAME portals.text-document COMMAND portals_text_document)
+  add_executable(portals_editable_document tests/editable_document.cpp)
+  target_include_directories(portals_editable_document SYSTEM PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/vendor/doctest")
+  target_link_libraries(portals_editable_document PRIVATE portals::core)
+  portals_enable_warnings(portals_editable_document)
+  add_test(NAME portals.editable-document COMMAND portals_editable_document)
+  set_tests_properties(portals.editable-document PROPERTIES TIMEOUT 60)
+
+  add_executable(portals_editable_document_text tests/editable_document_text.cpp)
+  target_include_directories(portals_editable_document_text SYSTEM PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/vendor/doctest")
+  target_link_libraries(portals_editable_document_text PRIVATE portals::core)
+  portals_enable_warnings(portals_editable_document_text)
+  add_test(NAME portals.editable-document-text COMMAND portals_editable_document_text)
+  set_tests_properties(portals.editable-document-text PROPERTIES TIMEOUT 60)
+
+  add_executable(portals_windowed_line_edit_allocation tests/windowed_line_edit_allocation.cpp)
+  target_include_directories(portals_windowed_line_edit_allocation SYSTEM PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/vendor/doctest")
+  target_link_libraries(portals_windowed_line_edit_allocation PRIVATE portals::core)
+  portals_enable_warnings(portals_windowed_line_edit_allocation)
+  add_test(NAME portals.windowed-line-edit-allocation COMMAND portals_windowed_line_edit_allocation)
+  set_tests_properties(portals.windowed-line-edit-allocation PROPERTIES TIMEOUT 60)
+
+  add_executable(portals_windowed_line_edit tests/windowed_line_edit.cpp)
+  target_include_directories(portals_windowed_line_edit SYSTEM PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/vendor/doctest")
+  target_link_libraries(portals_windowed_line_edit PRIVATE portals::core)
+  portals_enable_warnings(portals_windowed_line_edit)
+  add_test(NAME portals.windowed-line-edit COMMAND portals_windowed_line_edit)
+  set_tests_properties(portals.windowed-line-edit PROPERTIES TIMEOUT 60)
+
+  add_executable(portals_editable_document_transactions
+    tests/editable_document_transactions.cpp
+    tests/editable_document_batch_mapping.cpp)
+  target_include_directories(portals_editable_document_transactions SYSTEM PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/vendor/doctest")
+  target_link_libraries(portals_editable_document_transactions PRIVATE portals::core)
+  portals_enable_warnings(portals_editable_document_transactions)
+  add_test(NAME portals.editable-document-transactions COMMAND portals_editable_document_transactions)
+  set_tests_properties(portals.editable-document-transactions PROPERTIES TIMEOUT 60)
+
+  add_executable(portals_docs_large_model_field docs/examples/guide_large_model_field.cpp)
+  target_link_libraries(portals_docs_large_model_field PRIVATE portals::core)
+  portals_enable_warnings(portals_docs_large_model_field)
+  set_target_properties(portals_docs_large_model_field PROPERTIES OUTPUT_NAME large-model-field)
+
+  add_executable(portals_guide_large_model_field_tests
+    tests/guide_large_model_field.cpp docs/examples/guide_large_model_field.cpp)
+  target_include_directories(portals_guide_large_model_field_tests SYSTEM PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/vendor/doctest")
+  target_compile_definitions(portals_guide_large_model_field_tests PRIVATE PORTALS_LARGE_MODEL_FIELD_GUIDE_NO_MAIN)
+  target_link_libraries(portals_guide_large_model_field_tests PRIVATE portals::core)
+  portals_enable_warnings(portals_guide_large_model_field_tests)
+  add_test(NAME portals.guide-large-model-field COMMAND portals_guide_large_model_field_tests)
+  set_tests_properties(portals.guide-large-model-field PROPERTIES TIMEOUT 30)
+
+  add_executable(portals_docs_windowed_line_edit docs/examples/guide_windowed_line_edit.cpp)
+  target_link_libraries(portals_docs_windowed_line_edit PRIVATE portals::core)
+  portals_enable_warnings(portals_docs_windowed_line_edit)
+
+  add_executable(portals_docs_editable_document
+    docs/examples/guide_editable_document.cpp docs/examples/editable_document/session.cpp)
+  target_link_libraries(portals_docs_editable_document PRIVATE portals::core)
+  portals_enable_warnings(portals_docs_editable_document)
+  set_target_properties(portals_docs_editable_document PROPERTIES OUTPUT_NAME editable-workbench)
+  add_custom_command(TARGET portals_docs_editable_document POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+      "${CMAKE_CURRENT_SOURCE_DIR}/docs/examples/editable_document/fixture.txt"
+      "$<TARGET_FILE_DIR:portals_docs_editable_document>/editable-baseline.txt"
+    VERBATIM)
+
+  add_executable(portals_guide_editable_document_tests
+    tests/guide_editable_document.cpp docs/examples/guide_editable_document.cpp
+    docs/examples/editable_document/session.cpp)
+  target_include_directories(portals_guide_editable_document_tests SYSTEM PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/vendor/doctest")
+  target_compile_definitions(portals_guide_editable_document_tests PRIVATE PORTALS_EDITABLE_GUIDE_NO_MAIN)
+  target_link_libraries(portals_guide_editable_document_tests PRIVATE portals::core)
+  portals_enable_warnings(portals_guide_editable_document_tests)
+  add_test(NAME portals.guide-editable-document COMMAND portals_guide_editable_document_tests)
+  set_tests_properties(portals.guide-editable-document PROPERTIES TIMEOUT 90)
+
   add_executable(portals_ui_text_document tests/ui_text_document.cpp)
   target_include_directories(portals_ui_text_document SYSTEM PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/vendor/doctest")
   target_link_libraries(portals_ui_text_document PRIVATE portals::core)
@@ -1097,6 +1228,9 @@ if(PORTALS_BUILD_TESTS)
   add_test(NAME portals.ui-named COMMAND portals_ui_named)
 
   add_executable(portals_ref_headers
+    tests/package_consumer/input_mask_header.cpp
+    tests/package_consumer/masked_input_header.cpp
+    tests/package_consumer/ui_masked_input_header.cpp
     tests/package_consumer/spin_box_header.cpp
     tests/package_consumer/ui_spin_box_header.cpp
     tests/package_consumer/numeric_header.cpp
@@ -1114,6 +1248,7 @@ if(PORTALS_BUILD_TESTS)
     tests/package_consumer/ref_header_order_after.cpp)
   target_sources(portals_ref_headers PRIVATE tests/package_consumer/switch_header.cpp tests/package_consumer/ui_switch_header.cpp)
   target_sources(portals_ref_headers PRIVATE tests/package_consumer/virtual_rows_header.cpp tests/package_consumer/ui_virtual_rows_header.cpp)
+  target_sources(portals_ref_headers PRIVATE tests/package_consumer/tooltip_header.cpp tests/package_consumer/ui_tooltip_header.cpp)
   target_link_libraries(portals_ref_headers PRIVATE portals::core)
   portals_enable_warnings(portals_ref_headers)
   add_test(NAME portals.ref-headers COMMAND portals_ref_headers)
@@ -1379,7 +1514,25 @@ if(PORTALS_BUILD_TESTS)
   target_link_libraries(portals_chart PRIVATE portals::core)
   portals_enable_warnings(portals_chart)
   add_test(NAME portals.chart COMMAND portals_chart)
+  add_executable(portals_chart_fine tests/chart_fine.cpp)
+  target_link_libraries(portals_chart_fine PRIVATE portals::core)
+  portals_enable_warnings(portals_chart_fine)
+  add_test(NAME portals.chart-fine COMMAND portals_chart_fine)
+  set_tests_properties(portals.chart-fine PROPERTIES TIMEOUT 20)
+
   set_tests_properties(portals.chart PROPERTIES TIMEOUT 15)
+
+  add_executable(portals_tooltip_oom tests/tooltip_oom.cpp)
+  target_link_libraries(portals_tooltip_oom PRIVATE portals::core)
+  portals_enable_warnings(portals_tooltip_oom)
+  add_test(NAME portals.tooltip-oom COMMAND portals_tooltip_oom)
+  set_tests_properties(portals.tooltip-oom PROPERTIES TIMEOUT 30)
+
+  add_executable(portals_tooltip tests/tooltip.cpp)
+  target_link_libraries(portals_tooltip PRIVATE portals::core)
+  portals_enable_warnings(portals_tooltip)
+  add_test(NAME portals.tooltip COMMAND portals_tooltip)
+  set_tests_properties(portals.tooltip PROPERTIES TIMEOUT 30)
 
   add_executable(portals_dialog_layout tests/dialog_layout.cpp)
   target_link_libraries(portals_dialog_layout PRIVATE portals::core)
@@ -1540,6 +1693,18 @@ if(PORTALS_BUILD_TESTS)
   portals_enable_warnings(portals_basic_controls)
   add_test(NAME portals.basic-controls COMMAND portals_basic_controls)
   set_tests_properties(portals.basic-controls PROPERTIES TIMEOUT 15)
+
+  add_executable(portals_masked_input tests/masked_input.cpp)
+  target_link_libraries(portals_masked_input PRIVATE portals::core)
+  portals_enable_warnings(portals_masked_input)
+  add_test(NAME portals.masked-input COMMAND portals_masked_input)
+  set_tests_properties(portals.masked-input PROPERTIES TIMEOUT 20)
+
+  add_executable(portals_input_mask_oom tests/input_mask_oom.cpp)
+  target_link_libraries(portals_input_mask_oom PRIVATE portals::core)
+  portals_enable_warnings(portals_input_mask_oom)
+  add_test(NAME portals.input-mask-oom COMMAND portals_input_mask_oom)
+  set_tests_properties(portals.input-mask-oom PROPERTIES TIMEOUT 30)
 
   add_executable(portals_spin_box tests/spin_box.cpp)
   target_link_libraries(portals_spin_box PRIVATE portals::core)
@@ -2062,6 +2227,12 @@ if(PORTALS_BUILD_TESTS)
   portals_enable_warnings(portals_diff)
   add_test(NAME portals.diff COMMAND portals_diff)
   set_tests_properties(portals.diff PROPERTIES TIMEOUT 10)
+  add_executable(portals_shadow_texture tests/shadow_texture.cpp)
+  target_link_libraries(portals_shadow_texture PRIVATE portals::core)
+  portals_enable_warnings(portals_shadow_texture)
+  add_test(NAME portals.shadow-texture COMMAND portals_shadow_texture)
+  set_tests_properties(portals.shadow-texture PROPERTIES TIMEOUT 10)
+
   add_executable(portals_render tests/render.cpp)
   target_link_libraries(portals_render PRIVATE portals::core)
   portals_enable_warnings(portals_render)
@@ -2184,7 +2355,7 @@ if(PORTALS_BUILD_DOCS)
   set(DOXYGEN_WARN_IF_UNDOC_ENUM_VAL YES)
   set(DOXYGEN_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/docs")
 
-  set(portals_documentation_inputs include docs/switch.md docs/ru/switch.md docs/live-search.md docs/ru/live-search.md docs/form-fields.md docs/ru/form-fields.md docs/find-bar.md docs/ru/find-bar.md docs/control-examples.md docs/ru/control-examples.md docs/actions.md docs/ru/actions.md docs/loading-indicators.md docs/ru/loading-indicators.md docs/theme-selector.md docs/ru/theme-selector.md docs/theme-selection.md docs/ru/theme-selection.md docs/key-help.md docs/ru/key-help.md docs/dialogs.md docs/ru/dialogs.md docs/scroll-controls.md docs/ru/scroll-controls.md docs/wasm-gallery.md docs/ru/wasm-gallery.md docs/first-application.md docs/ru/first-application.md docs/developer-tools.md docs/ru/developer-tools.md docs/developer-tools-build.md docs/ru/developer-tools-build.md docs/developer-tools-measure.md docs/ru/developer-tools-measure.md docs/developer-tools-release.md docs/ru/developer-tools-release.md docs/ru/development.md docs/declarative-reference.md docs/ru/declarative-reference.md docs/ru/compact-examples.md docs/compile-time-pss.md docs/style-layers.md docs/model-queries.md docs/ui-coroutines.md docs/compile-time-styles.md docs/compile-time-scenes.md ReleaseNotes.md docs/index.md docs/reference-map.md docs/guides.md docs/dependencies.md docs/planned-features.md docs/ru/application.md docs/ru/architecture.md docs/ru/bindings-guide.md docs/ru/cell-buffer.md docs/ru/chart.md docs/ru/cli.md docs/ru/compile-time-pss.md docs/ru/compile-time-scenes.md docs/ru/compile-time-styles.md docs/ru/controls.md docs/ru/declarative-ui.md docs/ru/dependencies.md docs/ru/diagnostics.md docs/ru/diff.md docs/ru/editor-history-demo.md docs/ru/editor-history.md docs/ru/examples.md docs/ru/focus.md docs/ru/geometry.md docs/ru/getting-started.md docs/ru/glossary.md docs/ru/grid.md docs/ru/guides.md docs/ru/index.md docs/ru/input.md docs/ru/layout.md docs/ru/limitations.md docs/ru/line-edit.md docs/ru/managed-controls.md docs/ru/model-queries.md docs/ru/model.md docs/ru/package.md docs/ru/planned-features.md docs/ru/property.md docs/ru/reference-map.md docs/ru/render.md docs/ru/scene-loading-guide.md docs/ru/scheduler.md docs/ru/scroll.md docs/ru/style-layers.md docs/ru/styles.md docs/ru/styling-guide.md docs/ru/terminal-probe.md docs/ru/terminal.md docs/ru/text-history.md docs/ru/text-property.md docs/ru/text.md docs/ru/themes-guide.md docs/ru/ui-coroutines.md docs/ru/virtual-list.md docs/ru/virtual-preparation.md docs/ru/virtual-table.md docs/ru/widget-tree.md docs/glossary.md docs/styling-guide.md docs/themes-guide.md docs/bindings-guide.md docs/scene-loading-guide.md docs/development.md docs/releasing.md docs/geometry.md docs/text.md docs/cell-buffer.md docs/render.md docs/diff.md docs/testing.md docs/scheduler.md docs/widget-tree.md docs/layout.md docs/grid.md docs/property.md docs/diagnostics.md docs/focus.md docs/model.md docs/input.md docs/terminal.md docs/terminal-probe.md docs/controls.md docs/line-edit.md docs/virtual-list.md docs/virtual-table.md docs/scroll.md docs/chart.md
+  set(portals_documentation_inputs include docs/tooltips.md docs/ru/tooltips.md docs/switch.md docs/ru/switch.md docs/live-search.md docs/ru/live-search.md docs/form-fields.md docs/ru/form-fields.md docs/find-bar.md docs/ru/find-bar.md docs/control-examples.md docs/ru/control-examples.md docs/actions.md docs/ru/actions.md docs/loading-indicators.md docs/ru/loading-indicators.md docs/theme-selector.md docs/ru/theme-selector.md docs/theme-selection.md docs/ru/theme-selection.md docs/key-help.md docs/ru/key-help.md docs/dialogs.md docs/ru/dialogs.md docs/scroll-controls.md docs/ru/scroll-controls.md docs/wasm-gallery.md docs/ru/wasm-gallery.md docs/first-application.md docs/ru/first-application.md docs/developer-tools.md docs/ru/developer-tools.md docs/developer-tools-build.md docs/ru/developer-tools-build.md docs/developer-tools-measure.md docs/ru/developer-tools-measure.md docs/developer-tools-release.md docs/ru/developer-tools-release.md docs/ru/development.md docs/declarative-reference.md docs/ru/declarative-reference.md docs/ru/compact-examples.md docs/compile-time-pss.md docs/style-layers.md docs/model-queries.md docs/ui-coroutines.md docs/compile-time-styles.md docs/compile-time-scenes.md ReleaseNotes.md docs/index.md docs/reference-map.md docs/guides.md docs/dependencies.md docs/planned-features.md docs/ru/application.md docs/ru/architecture.md docs/ru/bindings-guide.md docs/ru/cell-buffer.md docs/ru/chart.md docs/ru/cli.md docs/ru/compile-time-pss.md docs/ru/compile-time-scenes.md docs/ru/compile-time-styles.md docs/ru/controls.md docs/ru/declarative-ui.md docs/ru/dependencies.md docs/ru/diagnostics.md docs/ru/diff.md docs/ru/editor-history-demo.md docs/ru/editor-history.md docs/ru/examples.md docs/ru/focus.md docs/ru/geometry.md docs/ru/getting-started.md docs/ru/glossary.md docs/ru/grid.md docs/ru/guides.md docs/ru/index.md docs/ru/input.md docs/ru/layout.md docs/ru/limitations.md docs/ru/line-edit.md docs/ru/managed-controls.md docs/ru/model-queries.md docs/ru/model.md docs/ru/package.md docs/ru/planned-features.md docs/ru/property.md docs/ru/reference-map.md docs/ru/render.md docs/ru/scene-loading-guide.md docs/ru/scheduler.md docs/ru/scroll.md docs/ru/style-layers.md docs/ru/styles.md docs/ru/styling-guide.md docs/ru/terminal-probe.md docs/ru/terminal.md docs/ru/text-history.md docs/ru/text-property.md docs/ru/text.md docs/ru/themes-guide.md docs/ru/ui-coroutines.md docs/ru/virtual-list.md docs/ru/virtual-preparation.md docs/ru/virtual-table.md docs/ru/widget-tree.md docs/glossary.md docs/styling-guide.md docs/themes-guide.md docs/bindings-guide.md docs/scene-loading-guide.md docs/development.md docs/releasing.md docs/geometry.md docs/text.md docs/cell-buffer.md docs/render.md docs/diff.md docs/testing.md docs/scheduler.md docs/widget-tree.md docs/layout.md docs/grid.md docs/property.md docs/diagnostics.md docs/focus.md docs/model.md docs/input.md docs/terminal.md docs/terminal-probe.md docs/controls.md docs/line-edit.md docs/virtual-list.md docs/virtual-table.md docs/scroll.md docs/chart.md
     docs/notifications.md docs/ru/notifications.md
     docs/compact-primitives.md docs/ru/compact-primitives.md docs/styles.md docs/legacy.md docs/managed-controls.md docs/radio-group.md docs/ru/radio-group.md docs/declarative-ui.md docs/data-presentation.md docs/ru/data-presentation.md docs/text-property.md docs/text-history.md docs/editor-history.md docs/editor-history-demo.md docs/compact-examples.md docs/compactness.md docs/quality.md tools/compactness/compactness.hpp docs/managed-performance.md docs/package.md docs/application.md docs/virtual-preparation.md docs/examples.md docs/architecture.md docs/getting-started.md docs/limitations.md docs/api-design.md fuzz/README.md
     tools/benchmarks/README.md vendor/utf8proc/README.md vendor/utf8proc/LICENSE.md vendor/textual/README.md vendor/monocypher/README.md vendor/monocypher/LICENCE.md vendor/doctest/README.md vendor/pfr/README.md vendor/lyra/README.md vendor/whatwg-encoding/README.md docs/cli.md)
@@ -2200,6 +2371,7 @@ if(PORTALS_BUILD_DOCS)
   list(APPEND portals_documentation_inputs docs/canvas-gallery.md docs/ru/canvas-gallery.md)
   list(APPEND portals_documentation_inputs docs/log-view.md docs/ru/log-view.md)
   list(APPEND portals_documentation_inputs docs/document-view.md docs/ru/document-view.md)
+  list(APPEND portals_documentation_inputs docs/editable-document.md docs/ru/editable-document.md)
   list(APPEND portals_documentation_inputs docs/document-probe-reference.md docs/ru/document-probe-reference.md)
   list(APPEND portals_documentation_inputs docs/document-qualification.md docs/ru/document-qualification.md)
   list(APPEND portals_documentation_inputs docs/model-positions.md docs/ru/model-positions.md)
@@ -2215,6 +2387,9 @@ if(PORTALS_BUILD_DOCS)
   list(APPEND portals_documentation_inputs docs/choices.md docs/ru/choices.md)
   list(APPEND portals_documentation_inputs docs/menus.md docs/ru/menus.md)
   list(APPEND portals_documentation_inputs docs/sliders.md docs/ru/sliders.md docs/spin-boxes.md docs/ru/spin-boxes.md)
+  list(APPEND portals_documentation_inputs docs/masked-input.md docs/ru/masked-input.md)
+  list(APPEND portals_documentation_inputs docs/text-area.md docs/ru/text-area.md
+    docs/text-annotations.md docs/ru/text-annotations.md)
   list(APPEND portals_documentation_inputs vendor/zlib/README.md)
   list(APPEND portals_documentation_inputs docs/api-groups.dox)
   set(portals_language_config "${CMAKE_CURRENT_BINARY_DIR}/docs/languages")
@@ -2352,4 +2527,10 @@ endif()
 
 if(PORTALS_BUILD_FUZZERS)
   add_subdirectory(fuzz)
+endif()
+
+if(PORTALS_BUILD_EXAMPLES)
+  add_executable(portals_tooltip_example examples/tooltip/main.cpp)
+  target_link_libraries(portals_tooltip_example PRIVATE portals::core)
+  portals_enable_warnings(portals_tooltip_example)
 endif()

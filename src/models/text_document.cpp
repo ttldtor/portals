@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: BSL-1.0
 #include <portals/text_document.hpp>
 
+#include "editable_document_text.hpp"
+#include "text_save_state.hpp"
+
 #include <algorithm>
 #include <limits>
 #include <stdexcept>
@@ -9,14 +12,6 @@
 
 namespace portals {
 namespace {
-bool valid(SourceStamp stamp) noexcept {
-  return stamp.instance != 0 && stamp.epoch != 0;
-}
-
-bool valid(PositionAffinity affinity) noexcept {
-  return affinity == PositionAffinity::FORWARD || affinity == PositionAffinity::BACKWARD;
-}
-
 TextDocumentError documentError(TextHistoryError error) noexcept {
   switch (error) {
   case TextHistoryError::NO_MEMORY:
@@ -50,49 +45,6 @@ TextDocumentError documentError(SourceError error) noexcept {
   return TextDocumentError::INVALID_ARGUMENT;
 }
 
-struct ChangeNode {
-  std::uint64_t state{};
-  std::uint64_t parent{};
-  TextSplice change;
-};
-
-struct RevisionState {
-  std::uint64_t revision{};
-  std::uint64_t state{};
-  std::uint64_t extent{};
-};
-
-void mapOffset(ModelPosition &position, TextSplice change, bool &nearest) noexcept {
-  if (position.offset < change.offset) {
-    return;
-  }
-
-  const auto end = change.offset + change.erased;
-
-  if (position.offset > end) {
-    position.offset = position.offset - change.erased + change.inserted;
-
-    return;
-  }
-
-  if (change.erased != 0 && position.offset == end) {
-    position.offset = change.offset + change.inserted;
-
-    return;
-  }
-
-  nearest = nearest || (position.offset > change.offset && position.offset < end);
-  position.offset = change.offset + (position.affinity == PositionAffinity::FORWARD ? change.inserted : 0);
-}
-
-template <class T> void appendBounded(std::vector<T> &values, T value, std::size_t capacity) noexcept {
-  if (values.size() == capacity) {
-    values.erase(values.begin());
-  }
-
-  values.push_back(value);
-}
-
 TextHistoryOptions anchorHistory(TextHistoryOptions options) noexcept {
   options.trackContentStates = true;
 
@@ -109,25 +61,51 @@ std::uint64_t ordinal(const GraphemeText &text, std::size_t byteOffset) noexcept
   return static_cast<std::uint64_t>(found - clusters.begin());
 }
 
+std::size_t snapBoundary(const GraphemeText &text, std::size_t offset, PositionAffinity affinity,
+                         bool &nearest) noexcept {
+  if (text.nextCursor(offset)) {
+    return offset;
+  }
+
+  const auto clusters = text.graphemes();
+  const auto found =
+    std::lower_bound(clusters.begin(), clusters.end(), offset, [](const Grapheme &cluster, std::size_t value) {
+      return cluster.byte_end < value;
+    });
+
+  nearest = true;
+
+  return affinity == PositionAffinity::BACKWARD ? found->byte_begin : found->byte_end;
+}
+
+std::size_t mapByte(std::size_t offset, TextHistorySplice splice, PositionAffinity affinity, bool &nearest) noexcept {
+  if (offset < splice.offset) {
+    return offset;
+  }
+
+  const auto end = splice.offset + splice.erased;
+
+  if (offset > end || (splice.erased && offset == end)) {
+    return offset - splice.erased + splice.inserted;
+  }
+
+  nearest = nearest || (splice.erased && offset < end);
+
+  return splice.offset + (affinity == PositionAffinity::FORWARD ? splice.inserted : 0);
+}
+
+PositionAffinity cursorAffinity(TextSelection selection) noexcept {
+  return selection.cursor < selection.anchor ? PositionAffinity::BACKWARD : PositionAffinity::FORWARD;
+}
+
+PositionAffinity anchorAffinity(TextSelection selection) noexcept {
+  return selection.anchor < selection.cursor ? PositionAffinity::BACKWARD : PositionAffinity::FORWARD;
+}
+
 } // namespace
 
-struct TextChangeMap::State {
-  ModelResource resource;
-  TextAnchorOptions options;
-  std::vector<ChangeNode> nodes = std::vector<ChangeNode>(0);
-  std::vector<RevisionState> revisions = std::vector<RevisionState>(0);
-  std::vector<TextSplice> forward = std::vector<TextSplice>(0);
-  std::uint64_t largestState{1};
-
-  const ChangeNode *node(std::uint64_t token) const noexcept {
-    const auto found = std::ranges::find(nodes, token, &ChangeNode::state);
-
-    return found == nodes.end() ? nullptr : &*found;
-  }
-
-  void publish(std::uint64_t token, std::uint64_t extent) noexcept {
-    appendBounded(revisions, RevisionState{revisions.back().revision + 1, token, extent}, options.maxChanges + 1);
-  }
+struct TextChangeMap::State : detail::TextMappingCore {
+  using TextMappingCore::TextMappingCore;
 };
 
 TextChangeMap::TextChangeMap(std::unique_ptr<State> state) noexcept : state_(std::move(state)) {
@@ -138,22 +116,14 @@ TextChangeMap::~TextChangeMap() = default;
 std::expected<std::unique_ptr<TextChangeMap>, SourceError>
 TextChangeMap::create(ModelResource resource, std::uint64_t extent, TextAnchorOptions options,
                       std::uint64_t initialRevision, std::uint64_t initialContentState) {
-  if (!valid(resource.identity) || resource.lineage == 0 || options.maxChanges == 0 ||
-      options.maxChanges == std::numeric_limits<std::size_t>::max() || initialRevision == 0 ||
-      initialContentState == 0) {
+  const detail::TextMappingDomain domain{0, extent, extent};
+
+  if (!detail::TextMappingCore::valid(resource, domain, options, initialRevision, initialContentState)) {
     return std::unexpected(SourceError::INVALID_ARGUMENT);
   }
 
   try {
-    auto state = std::make_unique<State>();
-
-    state->resource = resource;
-    state->options = options;
-    state->nodes.reserve(options.maxChanges);
-    state->revisions.reserve(options.maxChanges + 1);
-    state->forward.reserve(options.maxChanges);
-    state->revisions.push_back({initialRevision, initialContentState, extent});
-    state->largestState = initialContentState;
+    auto state = std::make_unique<State>(resource, domain, options, initialRevision, initialContentState);
 
     return std::unique_ptr<TextChangeMap>(new TextChangeMap(std::move(state)));
   } catch (const std::bad_alloc &) {
@@ -164,141 +134,31 @@ TextChangeMap::create(ModelResource resource, std::uint64_t extent, TextAnchorOp
 }
 
 std::expected<void, SourceError> TextChangeMap::edit(TextSplice change, std::uint64_t contentState) noexcept {
-  const auto current = state_->revisions.back();
-
-  if (change.offset > current.extent || change.erased > current.extent - change.offset ||
-      change.inserted > std::numeric_limits<std::uint64_t>::max() - (current.extent - change.erased) ||
-      contentState <= state_->largestState) {
-    return std::unexpected(SourceError::INVALID_ARGUMENT);
-  }
-
-  if (current.revision == std::numeric_limits<std::uint64_t>::max()) {
-    return std::unexpected(SourceError::IDENTITY_EXHAUSTED);
-  }
-
-  appendBounded(state_->nodes, ChangeNode{contentState, current.state, change}, state_->options.maxChanges);
-  state_->largestState = contentState;
-  state_->publish(contentState, current.extent - change.erased + change.inserted);
-
-  return {};
+  return state_->edit(change, contentState);
 }
 
 std::expected<void, SourceError> TextChangeMap::traverse(std::uint64_t contentState, std::uint64_t extent) noexcept {
-  if (contentState == 0 || contentState > state_->largestState) {
-    return std::unexpected(SourceError::INVALID_ARGUMENT);
-  }
-
-  if (revision() == std::numeric_limits<std::uint64_t>::max()) {
-    return std::unexpected(SourceError::IDENTITY_EXHAUSTED);
-  }
-
-  for (const auto &known : state_->revisions) {
-    if (known.state == contentState && known.extent != extent) {
-      return std::unexpected(SourceError::INVALID_ARGUMENT);
-    }
-  }
-
-  state_->publish(contentState, extent);
-
-  return {};
+  return state_->traverse(contentState, {0, extent, extent});
 }
 
 std::expected<ModelBookmark, SourceError> TextChangeMap::bookmark(std::uint64_t offset,
                                                                   PositionAffinity affinity) const {
-  if (offset > extent() || !valid(affinity)) {
-    return std::unexpected(SourceError::INVALID_ARGUMENT);
-  }
-
-  return ModelBookmark::create(state_->resource, {PositionKind::TEXT, {}, offset, revision(), affinity});
+  return state_->bookmark(offset, affinity);
 }
 
 std::expected<TextMappedPosition, SourceError> TextChangeMap::map(const ModelBookmark &bookmark,
                                                                   std::stop_token stop) const {
-  if (stop.stop_requested()) {
-    return std::unexpected(SourceError::CANCELLED);
-  }
-
-  TextMappedPosition reply;
-
-  if (bookmark.resource() != state_->resource) {
-    reply.state = PositionResolution::INCOMPATIBLE;
-
-    return reply;
-  }
-
-  auto position = bookmark.position();
-
-  if (position.kind != PositionKind::TEXT) {
-    reply.state = PositionResolution::UNSUPPORTED;
-
-    return reply;
-  }
-
-  const auto origin = std::ranges::find(state_->revisions, position.revision, &RevisionState::revision);
-
-  if (origin == state_->revisions.end()) {
-    reply.state = PositionResolution::UNAVAILABLE;
-
-    return reply;
-  }
-
-  if (position.offset > origin->extent || !valid(position.affinity)) {
-    return std::unexpected(SourceError::INVALID_ARGUMENT);
-  }
-
-  auto from = origin->state;
-  auto to = state_->revisions.back().state;
-  bool nearest{};
-
-  state_->forward.clear();
-
-  // State tokens strictly increase along every edit edge. Walking the larger
-  // token finds the common ancestor without scanning document bytes or keeping
-  // an unbounded per-bookmark registration. Undo to that ancestor cancels deletion.
-  while (from != to) {
-    const auto *edge = state_->node(std::max(from, to));
-
-    if (!edge) {
-      reply.state = PositionResolution::UNAVAILABLE;
-
-      return reply;
-    }
-
-    if (from > to) {
-      mapOffset(position, {edge->change.offset, edge->change.inserted, edge->change.erased}, nearest);
-      from = edge->parent;
-    } else {
-      state_->forward.push_back(edge->change);
-      to = edge->parent;
-    }
-  }
-
-  for (auto change = state_->forward.rbegin(); change != state_->forward.rend(); ++change) {
-    mapOffset(position, *change, nearest);
-  }
-
-  position.revision = revision();
-  reply.state = nearest ? PositionResolution::NEAREST : PositionResolution::EXACT;
-  reply.position = position;
-
-  return reply;
+  return state_->map(bookmark, stop);
 }
 
 std::uint64_t TextChangeMap::revision() const noexcept {
-  return state_->revisions.back().revision;
+  return state_->revision();
 }
 
 std::uint64_t TextChangeMap::extent() const noexcept {
-  return state_->revisions.back().extent;
+  // The legacy adapter always constructs/publishes exact domains; unknown totals never reach this API.
+  return *state_->domain().exactExtent;
 }
-
-struct TextSaveTicket::State {
-  ModelResource resource;
-  std::uint64_t sequence{};
-  std::uint64_t revision{};
-  std::uint64_t contentState{};
-  std::string target = std::string(0, '\0');
-};
 
 std::string_view TextSaveTicket::target() const noexcept {
   return state_ ? std::string_view(state_->target) : std::string_view{};
@@ -306,6 +166,13 @@ std::string_view TextSaveTicket::target() const noexcept {
 
 std::uint64_t TextSaveTicket::revision() const noexcept {
   return state_ ? state_->revision : 0;
+}
+
+FiniteTextView::FiniteTextView(FiniteTextViewSnapshot snapshot) noexcept : snapshot_(snapshot) {
+}
+
+FiniteTextViewSnapshot FiniteTextView::snapshot() const noexcept {
+  return snapshot_;
 }
 
 struct FiniteTextDocument::State {
@@ -324,15 +191,164 @@ struct FiniteTextDocument::State {
   std::shared_ptr<const TextSaveTicket::State> savepoint;
   std::uint64_t nextSave{};
   bool conflict{};
+  std::vector<std::weak_ptr<FiniteTextView>> views = std::vector<std::weak_ptr<FiniteTextView>>(0);
+  std::uint64_t nextView{};
+
+  struct ViewUpdate {
+    std::shared_ptr<FiniteTextView> view;
+    FiniteTextViewSnapshot snapshot;
+  };
+
+  bool ownsView(const std::shared_ptr<FiniteTextView> &view) const noexcept {
+    return view && view->snapshot_.live && view->snapshot_.resource == resource &&
+           view->snapshot_.revision == changes->revision();
+  }
+
+  std::expected<FiniteTextViewSnapshot, TextDocumentError> mapView(FiniteTextViewSnapshot next,
+                                                                   const GraphemeText &target,
+                                                                   std::span<const TextHistorySplice> proof,
+                                                                   bool inverse) const noexcept {
+    auto extent = text.bytes().size();
+    bool nearest{};
+    const auto apply = [&](TextHistorySplice splice) {
+      if (splice.offset > extent || splice.erased > extent - splice.offset ||
+          splice.inserted > std::numeric_limits<std::size_t>::max() - (extent - splice.erased)) {
+        return false;
+      }
+
+      const auto selection = next.selection;
+
+      next.selection.cursor = mapByte(selection.cursor, splice, cursorAffinity(selection), nearest);
+      next.selection.anchor = mapByte(selection.anchor, splice, anchorAffinity(selection), nearest);
+      next.firstVisibleByte = mapByte(next.firstVisibleByte, splice, PositionAffinity::BACKWARD, nearest);
+      extent = extent - splice.erased + splice.inserted;
+
+      return true;
+    };
+
+    if (inverse) {
+      for (auto step = proof.rbegin(); step != proof.rend(); ++step) {
+        if (!apply({step->offset, step->inserted, step->erased})) {
+          return std::unexpected(TextDocumentError::STALE);
+        }
+      }
+    } else {
+      for (const auto step : proof) {
+        if (!apply(step)) {
+          return std::unexpected(TextDocumentError::STALE);
+        }
+      }
+    }
+
+    if (extent != target.bytes().size()) {
+      return std::unexpected(TextDocumentError::STALE);
+    }
+
+    const auto selection = next.selection;
+
+    next.selection.cursor = snapBoundary(target, selection.cursor, cursorAffinity(selection), nearest);
+    next.selection.anchor = snapBoundary(target, selection.anchor, anchorAffinity(selection), nearest);
+    next.firstVisibleByte = snapBoundary(target, next.firstVisibleByte, PositionAffinity::BACKWARD, nearest);
+
+    if (next.mapping != PositionResolution::INCOMPATIBLE) {
+      next.mapping = nearest ? PositionResolution::NEAREST : PositionResolution::EXACT;
+    }
+
+    return next;
+  }
+
+  std::expected<std::unique_ptr<std::vector<ViewUpdate>>, TextDocumentError>
+  stageViews(const GraphemeText &target, std::span<const TextHistorySplice> proof, bool inverse,
+             std::uint64_t initiator, TextSelection restored, ModelResource nextResource, std::uint64_t nextRevision,
+             bool reset = false) const {
+    if (views.empty()) {
+      return std::unique_ptr<std::vector<ViewUpdate>>{};
+    }
+
+    try {
+      // Keep the vector behind a pointer: its MSVC Debug move can allocate an
+      // iterator proxy inside a noexcept constructor during fault injection.
+      auto staged = std::make_unique<std::vector<ViewUpdate>>(0);
+
+      staged->reserve(views.size());
+
+      for (const auto &registration : views) {
+        auto view = registration.lock();
+
+        if (!view) {
+          continue;
+        }
+
+        auto mapped = reset ? std::expected<FiniteTextViewSnapshot, TextDocumentError>(view->snapshot_)
+                            : mapView(view->snapshot_, target, proof, inverse);
+
+        if (!mapped) {
+          return std::unexpected(mapped.error());
+        }
+
+        auto next = *mapped;
+
+        if (reset) {
+          next.selection = {};
+          next.firstVisibleByte = 0;
+          next.mapping = PositionResolution::INCOMPATIBLE;
+        } else if (next.viewIdentity == initiator) {
+          next.selection = restored;
+
+          if (next.mapping == PositionResolution::INCOMPATIBLE) {
+            next.mapping = PositionResolution::EXACT;
+          }
+        }
+
+        const bool changed = next.resource != nextResource || next.revision != nextRevision ||
+                             next.selection != view->snapshot_.selection ||
+                             next.firstVisibleByte != view->snapshot_.firstVisibleByte ||
+                             next.mapping != view->snapshot_.mapping;
+
+        if (changed && next.selectionGeneration == std::numeric_limits<std::uint64_t>::max()) {
+          return std::unexpected(TextDocumentError::EXHAUSTED);
+        }
+
+        next.resource = nextResource;
+        next.revision = nextRevision;
+        next.selectionGeneration += changed ? 1 : 0;
+        staged->push_back({std::move(view), next});
+      }
+
+      return staged;
+    } catch (const std::bad_alloc &) {
+      return std::unexpected(TextDocumentError::NO_MEMORY);
+    } catch (const std::length_error &) {
+      return std::unexpected(TextDocumentError::NO_MEMORY);
+    }
+  }
+
+  static void publishViews(const std::unique_ptr<std::vector<ViewUpdate>> &staged) noexcept {
+    if (staged) {
+      for (const auto &entry : *staged) {
+        entry.view->snapshot_ = entry.snapshot;
+      }
+    }
+  }
 };
 
 FiniteTextDocument::FiniteTextDocument(std::unique_ptr<State> state) noexcept : state_(std::move(state)) {
 }
 
-FiniteTextDocument::~FiniteTextDocument() = default;
+FiniteTextDocument::~FiniteTextDocument() {
+  for (const auto &registration : state_->views) {
+    if (const auto view = registration.lock()) {
+      view->snapshot_.live = false;
+    }
+  }
+}
 
 std::expected<std::unique_ptr<FiniteTextDocument>, TextDocumentError>
 FiniteTextDocument::create(std::string_view text, FiniteTextDocumentOptions options) {
+  if (!options.maxViews) {
+    return std::unexpected(TextDocumentError::INVALID_ARGUMENT);
+  }
+
   try {
     auto segmented = GraphemeText::from(text, options.widthPolicy, options.limits);
 
@@ -395,8 +411,123 @@ std::expected<void, TextDocumentError> FiniteTextDocument::setSelection(TextSele
   return {};
 }
 
+std::expected<std::shared_ptr<FiniteTextView>, TextDocumentError>
+FiniteTextDocument::attachView(TextSelection selection, std::size_t firstVisibleByte) {
+  if (!state_->text.nextCursor(selection.cursor) || !state_->text.nextCursor(selection.anchor) ||
+      !state_->text.nextCursor(firstVisibleByte)) {
+    return std::unexpected(TextDocumentError::NOT_BOUNDARY);
+  }
+
+  if (state_->nextView == std::numeric_limits<std::uint64_t>::max()) {
+    return std::unexpected(TextDocumentError::EXHAUSTED);
+  }
+
+  try {
+    std::vector<std::weak_ptr<FiniteTextView>> next(0);
+
+    next.reserve(state_->views.size() + 1);
+
+    for (const auto &registration : state_->views) {
+      if (!registration.expired()) {
+        next.push_back(registration);
+      }
+    }
+
+    if (next.size() >= state_->options.maxViews) {
+      return std::unexpected(TextDocumentError::WOULD_BLOCK);
+    }
+
+    const FiniteTextViewSnapshot snapshot{resource(), revision(),       state_->nextView + 1,      1,
+                                          selection,  firstVisibleByte, PositionResolution::EXACT, true};
+    auto view = std::shared_ptr<FiniteTextView>(new FiniteTextView(snapshot));
+
+    next.push_back(view);
+    state_->views.swap(next);
+    ++state_->nextView;
+
+    return view;
+  } catch (const std::bad_alloc &) {
+    return std::unexpected(TextDocumentError::NO_MEMORY);
+  } catch (const std::length_error &) {
+    return std::unexpected(TextDocumentError::NO_MEMORY);
+  }
+}
+
+std::expected<void, TextDocumentError> FiniteTextDocument::setViewSelection(const std::shared_ptr<FiniteTextView> &view,
+                                                                            TextSelection selection) noexcept {
+  if (!state_->ownsView(view)) {
+    return std::unexpected(TextDocumentError::STALE);
+  }
+
+  if (!state_->text.nextCursor(selection.cursor) || !state_->text.nextCursor(selection.anchor)) {
+    return std::unexpected(TextDocumentError::NOT_BOUNDARY);
+  }
+
+  auto &snapshot = view->snapshot_;
+  const bool changed = snapshot.selection != selection || snapshot.mapping != PositionResolution::EXACT;
+
+  if (changed && snapshot.selectionGeneration == std::numeric_limits<std::uint64_t>::max()) {
+    return std::unexpected(TextDocumentError::EXHAUSTED);
+  }
+
+  state_->history.stopGrouping();
+  snapshot.selection = selection;
+  snapshot.mapping = PositionResolution::EXACT;
+  snapshot.selectionGeneration += changed ? 1 : 0;
+
+  return {};
+}
+
+std::expected<void, TextDocumentError> FiniteTextDocument::setViewAnchor(const std::shared_ptr<FiniteTextView> &view,
+                                                                         std::size_t firstVisibleByte) noexcept {
+  if (!state_->ownsView(view)) {
+    return std::unexpected(TextDocumentError::STALE);
+  }
+
+  if (!state_->text.nextCursor(firstVisibleByte)) {
+    return std::unexpected(TextDocumentError::NOT_BOUNDARY);
+  }
+
+  auto &snapshot = view->snapshot_;
+
+  if (snapshot.firstVisibleByte == firstVisibleByte) {
+    return {};
+  }
+
+  if (snapshot.selectionGeneration == std::numeric_limits<std::uint64_t>::max()) {
+    return std::unexpected(TextDocumentError::EXHAUSTED);
+  }
+
+  snapshot.firstVisibleByte = firstVisibleByte;
+  ++snapshot.selectionGeneration;
+
+  return {};
+}
+
+void FiniteTextDocument::stopGrouping() noexcept {
+  state_->history.stopGrouping();
+}
+
 std::expected<void, TextDocumentError> FiniteTextDocument::replace(std::size_t begin, std::size_t end,
                                                                    std::string_view replacement, TextHistoryKind kind) {
+  return replaceImpl({}, begin, end, replacement, kind);
+}
+
+std::expected<void, TextDocumentError> FiniteTextDocument::replaceFromView(const std::shared_ptr<FiniteTextView> &view,
+                                                                           std::size_t begin, std::size_t end,
+                                                                           std::string_view replacement,
+                                                                           TextHistoryKind kind) {
+  if (!state_->ownsView(view)) {
+    return std::unexpected(TextDocumentError::STALE);
+  }
+
+  return replaceImpl(view, begin, end, replacement, kind);
+}
+
+std::expected<void, TextDocumentError> FiniteTextDocument::replaceImpl(const std::shared_ptr<FiniteTextView> &view,
+                                                                       std::size_t begin, std::size_t end,
+                                                                       std::string_view replacement,
+                                                                       TextHistoryKind kind) {
   if (state_->conflict) {
     return std::unexpected(TextDocumentError::CONFLICT);
   }
@@ -412,13 +543,17 @@ std::expected<void, TextDocumentError> FiniteTextDocument::replace(std::size_t b
   try {
     TextHistorySnapshot before;
     TextHistorySnapshot after;
+    const auto selection = view ? view->snapshot_.selection : state_->selection;
+    const auto initiator = view ? view->snapshot_.viewIdentity : 0;
 
     before.bytes.assign(state_->text.bytes());
-    before.cursor = state_->selection.cursor;
-    before.anchor = state_->selection.anchor;
+    before.cursor = selection.cursor;
+    before.anchor = selection.anchor;
+    before.viewIdentity = initiator;
     after.bytes.assign(before.bytes, 0, begin);
     after.bytes.append(replacement);
     after.bytes.append(before.bytes, end, before.bytes.size() - end);
+    after.viewIdentity = initiator;
 
     auto segmented = GraphemeText::from(after.bytes, state_->options.widthPolicy, state_->options.limits);
 
@@ -426,24 +561,14 @@ std::expected<void, TextDocumentError> FiniteTextDocument::replace(std::size_t b
       return std::unexpected(TextDocumentError::INVALID_TEXT);
     }
 
-    // Inserting a combining mark or ZWJ can merge either neighboring cluster.
-    // Collapse to the first actual boundary at/after the inserted byte range.
-    const auto desired = begin + replacement.size();
-    auto cursor = desired;
-
-    if (!segmented->nextCursor(cursor)) {
-      const auto clusters = segmented->graphemes();
-      const auto cluster = std::ranges::find_if(clusters, [desired](const Grapheme &entry) {
-        return entry.byte_end >= desired;
-      });
-
-      cursor = cluster->byte_end;
-    }
+    bool snapped{};
+    const auto cursor = snapBoundary(*segmented, begin + replacement.size(), PositionAffinity::FORWARD, snapped);
 
     after.cursor = cursor;
     after.anchor = cursor;
 
-    auto prepared = state_->history.prepareEdit(before, after, kind);
+    const TextHistorySplice splice{begin, end - begin, replacement.size()};
+    auto prepared = state_->history.prepareEdit(before, after, kind, splice);
 
     if (!prepared) {
       return std::unexpected(documentError(prepared.error()));
@@ -455,7 +580,16 @@ std::expected<void, TextDocumentError> FiniteTextDocument::replace(std::size_t b
       return std::unexpected(documentError(checked.error()));
     }
 
-    if (before.bytes != after.bytes) {
+    const bool changed = before.bytes != after.bytes;
+    const auto proof = changed ? std::span(&splice, 1) : std::span<const TextHistorySplice>{};
+    auto views = state_->stageViews(*prepared->text(), proof, false, initiator, {cursor, cursor}, resource(),
+                                    revision() + (changed ? 1 : 0));
+
+    if (!views) {
+      return std::unexpected(views.error());
+    }
+
+    if (changed) {
       const auto mapped = state_->changes->edit({begin, end - begin, replacement.size()}, prepared->contentState());
 
       if (!mapped) {
@@ -463,9 +597,11 @@ std::expected<void, TextDocumentError> FiniteTextDocument::replace(std::size_t b
       }
     }
 
+    // Every throwing preparation precedes this allocation-free publication tail.
     prepared->takeText(state_->text);
     state_->selection = {cursor, cursor};
     (void)state_->history.commit(std::move(*prepared));
+    State::publishViews(*views);
 
     return {};
   } catch (const std::bad_alloc &) {
@@ -492,6 +628,14 @@ std::expected<void, TextDocumentError> FiniteTextDocument::traverse(bool undoDir
     return std::unexpected(documentError(checked.error()));
   }
 
+  auto views =
+    state_->stageViews(*prepared->text(), prepared->splices(), prepared->inverseSplices(), prepared->viewIdentity(),
+                       {prepared->cursor(), prepared->anchor()}, resource(), revision() + 1);
+
+  if (!views) {
+    return std::unexpected(views.error());
+  }
+
   const auto mapped = state_->changes->traverse(prepared->contentState(), prepared->text()->bytes().size());
 
   if (!mapped) {
@@ -501,6 +645,7 @@ std::expected<void, TextDocumentError> FiniteTextDocument::traverse(bool undoDir
   state_->selection = {prepared->cursor(), prepared->anchor()};
   prepared->takeText(state_->text);
   (void)state_->history.commit(std::move(*prepared));
+  State::publishViews(*views);
 
   return {};
 }
@@ -673,6 +818,12 @@ std::expected<void, TextDocumentError> FiniteTextDocument::acceptExternalReplace
       return std::unexpected(documentError(checked.error()));
     }
 
+    auto views = state_->stageViews(*prepared->text(), {}, false, 0, {}, nextResource, (*changes)->revision(), true);
+
+    if (!views) {
+      return std::unexpected(views.error());
+    }
+
     prepared->takeText(state_->text);
     (void)state_->history.commit(std::move(*prepared));
     state_->resource = nextResource;
@@ -680,6 +831,7 @@ std::expected<void, TextDocumentError> FiniteTextDocument::acceptExternalReplace
     state_->selection = {};
     state_->savepoint = std::move(saved);
     state_->conflict = false;
+    State::publishViews(*views);
 
     return {};
   } catch (const std::bad_alloc &) {

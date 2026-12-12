@@ -14,8 +14,8 @@ namespace portals::detail {
 // submission is frozen immediately; no widget-owned text reaches preparation.
 class SurfaceScenePaint final : public PaintContext, public RasterPaintContext {
 public:
-  SurfaceScenePaint(NodeGeometry node, SceneFrame &frame, std::optional<SceneError> &error)
-      : node_(node), frame_(frame), error_(error) {
+  SurfaceScenePaint(NodeGeometry node, CellRect decorationClip, SceneFrame &frame, std::optional<SceneError> &error)
+      : node_(node), decorationClip_(decorationClip), frame_(frame), error_(error) {
   }
 
   RasterPaintContext *rasterPaint() noexcept override {
@@ -56,10 +56,24 @@ public:
               return std::unexpected(TreeError::INVALID_GEOMETRY);
             }
 
-            auto &fill = std::get<FillCommand>(translatedCommand);
+            if constexpr (std::same_as<std::remove_cvref_t<decltype(value)>, FillCommand>) {
+              auto &fill = std::get<FillCommand>(translatedCommand);
 
-            fill.area = *area;
-            fill.clip = clip->intersection(node_.clip);
+              fill.area = *area;
+              fill.clip = clip->intersection(node_.clip);
+            } else {
+              const auto occluder = value.occluder.translated(node_.surface.origin());
+
+              if (!occluder) {
+                return std::unexpected(TreeError::INVALID_GEOMETRY);
+              }
+
+              auto &shadow = std::get<std::remove_cvref_t<decltype(value)>>(translatedCommand);
+
+              shadow.area = *area;
+              shadow.clip = clip->intersection(decorationClip_);
+              shadow.occluder = *occluder;
+            }
           }
 
           auto captured = frame_.submit(std::span<const RenderCommand>(&translatedCommand, 1));
@@ -130,6 +144,7 @@ public:
 
 private:
   NodeGeometry node_;
+  CellRect decorationClip_;
   SceneFrame &frame_;
   std::optional<SceneError> &error_;
 };

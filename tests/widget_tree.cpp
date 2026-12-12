@@ -3,9 +3,11 @@
 #include <cstdlib>
 #include <iostream>
 #include <limits>
+#include <portals/style.hpp>
 #include <portals/widget.hpp>
 #include <stdexcept>
 #include <thread>
+#include <type_traits>
 
 namespace allocation_test {
 thread_local std::ptrdiff_t remaining = -1;
@@ -88,7 +90,9 @@ template <class T, class E> T take(std::expected<T, E> value) {
     std::abort();
   }
 
-  return std::move(*value);
+  if constexpr (!std::is_void_v<T>) {
+    return std::move(*value);
+  }
 }
 
 template <class T> bool error(const std::expected<T, TreeError> &value, TreeError wanted) {
@@ -850,6 +854,111 @@ void allocationAndSequences() {
     }
   }
 }
+
+struct TexturedCaster : Widget {
+  bool custom{};
+  bool failAllocation{};
+
+  std::expected<void, TreeError> paint(PaintContext &context) override {
+    const auto *appearance = computedStyle()->shadow();
+    auto color = appearance->color;
+
+    if (custom) {
+      color = {200, 150, 100};
+    }
+
+    const RenderCommand command = ShadowCommand{*CellRect::from({2, 1}, {4, 2}),
+                                                *CellRect::from({}, {10, 5}),
+                                                {},
+                                                color,
+                                                appearance->opacity,
+                                                appearance->mode,
+                                                custom ? 7 : 0};
+
+    if (failAllocation) {
+      allocation_test::remaining = 0;
+    }
+
+    const auto result = context.submit(std::span(&command, 1));
+
+    allocation_test::remaining = -1;
+
+    return result;
+  }
+};
+
+struct TextureRecorder : PaintContext {
+  std::optional<TexturedShadowCommand> first;
+  std::optional<TexturedShadowCommand> last;
+
+  std::expected<void, TreeError> submit(std::span<const RenderCommand> commands) override {
+    for (const auto &command : commands) {
+      const auto *texture = std::get_if<TexturedShadowCommand>(&command);
+
+      if (!texture) {
+        return std::unexpected(TreeError::INVALID_ARGUMENT);
+      }
+
+      if (!first) {
+        first = *texture;
+      }
+
+      last = *texture;
+    }
+
+    return {};
+  }
+};
+
+void texturedWidgetShadows() {
+  Fixture f;
+  auto node = take(f.tree->emplace<TexturedCaster>(f.root));
+  StyleEngine styles(*f.tree);
+
+  take(styles.bind(node, {"Caster", "", {}}));
+  take(styles.replacePss("Caster { shadow: solid; shadow-texture: dense; shadow-color: #102030; }"));
+
+  const auto viewport = take(CellRect::from({}, {10, 5}));
+
+  take(f.tree->arrange(f.root, viewport, viewport));
+  take(f.tree->arrange(node, take(CellRect::from({}, {4, 2})), viewport));
+
+  TextureRecorder recorder;
+  std::expected<void, TreeError> painted;
+
+  take(f.tree->frame([&] {
+    painted = f.tree->paint(node, recorder);
+  }));
+  check(painted && recorder.first && recorder.last && recorder.first->paint == recorder.last->paint,
+        "both paint phases reuse the same immutable texture payload");
+
+  take(f.tree->edit(node, [](TexturedCaster &widget) {
+    widget.custom = true;
+  }));
+  take(f.tree->frame([&] {
+    painted = f.tree->paint(node, recorder);
+  }));
+  check(painted && recorder.last->paint->z == 7 && recorder.last->paint->appearance.color == RgbColor{200, 150, 100} &&
+          recorder.last->paint->tile == recorder.first->paint->tile,
+        "custom appearance and z retain their values while sharing the tile");
+
+  take(f.tree->edit(node, [](TexturedCaster &widget) {
+    widget.failAllocation = true;
+  }));
+  take(f.tree->frame([&] {
+    painted = f.tree->paint(node, recorder);
+  }));
+  check(error(painted, TreeError::NO_MEMORY), "custom texture payload allocation returns NO_MEMORY");
+
+  take(f.tree->edit(node, [](TexturedCaster &widget) {
+    widget.custom = false;
+  }));
+  take(f.tree->frame([&] {
+    painted = f.tree->paint(node, recorder);
+  }));
+  check(bool(painted), "ordinary matching shadow command requires no new texture allocation");
+}
+
 } // namespace
 
 int main() {
@@ -873,6 +982,7 @@ int main() {
   std::cerr << "allocation_and_sequences\n";
   allocationAndSequences();
   failingHooks();
+  texturedWidgetShadows();
 
   return failures == 0 ? 0 : 1;
 }

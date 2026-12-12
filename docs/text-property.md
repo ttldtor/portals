@@ -76,7 +76,11 @@ if (!changed.result()) {
 ```
 
 Proxy copy/move construction copies/transfers the observation and optional
-resolver. Assigning one property to another copies the source **value** into
+resolver. A synchronous callback may destroy the original proxy: the operation
+keeps its own inputs and returns its exact result. If the original proxy survives,
+it also keeps that result; completing an outer operation preserves its existing
+precedence over a nested operation. Resource concatenation likewise retains its
+operands through resolver callbacks. Assigning one property to another copies the source **value** into
 the receiver: `message.text() = other.text()`. Self-assignment is an equal-value
 no-op. No proxy assignment silently redirects a mounted reference.
 

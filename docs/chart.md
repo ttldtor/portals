@@ -1,40 +1,109 @@
-# Draw a line or candle chart
+# Draw prices, OHLC bars and volume
 
-[Русская версия](ru/chart.md)
+[Russian version](ru/chart.md)
 
-Use a chart for line or OHLC candle data from an immutable model. Defaults are line mode, automatic visible-range scaling, ASCII candle glyphs and no candle gap. The chart displays data; navigation and application commands belong to surrounding controls. A loaded configuration requires a typed factory supplying the model and accessor in C++; see [resource registration](../include/portals/ui_scene_resource.hpp).
+`Chart<T>` projects a bounded range of an immutable model into a plot. Use a line for closing values, candles or OHLC bars for open/high/low/close, and zero-based bars for volume or signed measurements. Navigation and application commands belong to surrounding controls.
 
-![Four price buckets rendered at the left of the chart](images/chart-guide.png)
+![Market desk in Nord: price with moving averages, volume and RSI](images/chart-market-dark.gif)
 
-The example has four buckets. The default is one bucket per column, so the remaining plot width is empty; the data is not stretched.
+![The same market desk in Latte](images/chart-market-light.gif)
 
-## Styling reference {#chart-styling-reference}
+The financial desk is designed for at least 110 columns by 40 rows. It shows the last 32 of 160 synthetic 15-minute buckets. One immutable model supplies price, volume, ready SMA20/SMA100 values and Wilder RSI(14); each view reads only its visible range. The small fixture computes its finite history before publishing a snapshot. Production providers should prepare long histories and perform I/O outside UI before publishing ready data.
 
-The `Chart` type paints the plot using its resolved normal style; `ChartOptions::background` is its manual default. Use `foreground`, `background` (`#RRGGBB`) and `bold`, `italic`, `underline` (`true` or `false`). A state-free rule supplies all variants, but chart painting uses normal. See the [cascade and size constraints](styling-guide.md); `min-width` is state-independent.
+**Next snapshot** / F2 publishes another synthetic scenario to the same model. Themes selects Nord or Latte, F10 closes the application. The price scale is 100..114, volume 0..120 and RSI 0..100. Labels and illustrative times are composed around the plots; this example does not implement an exchange calendar or a live market feed. Gold and purple identify the moving averages, and volume colors follow their price candle, independently of volume's positive value.
 
-Series use `ChartOptions::line`, `rising` and `falling` cell styles, rather than separate PSS parts. Their default foregrounds are `#50b4f0`, `#3cc878` and `#e65a5a`; an unset brush background inherits the resolved plot background. `ChartOptions::glyph_set` selects the candle glyph set as described below.
-
-```pss
-Chart { background: #102030; }
-```
-
-Use [Chart<T>](../include/portals/chart.hpp). Both lines and candles are supported. The program below plots four closing prices as a line. Press F10 to close.
-
-The program uses Prices, an immutable `ModelSnapshot<Ohlc>` adapter with four records. The adapter, headers and complete program appear below and in [guide_chart.cpp](examples/guide_chart.cpp).
+The rendering/layout reference is the [alphai-tui chart example](https://github.com/makeev/alphai-tui#4-chart-candles-averages-volume-rsi). Portals uses its existing cell renderer and requires no graphics protocol or Nerd Font for the half blocks and Braille glyphs.
 
 <details>
-<summary>Complete program</summary>
+<summary>Complete runnable program</summary>
 
 \include guide_chart.cpp
 
 </details>
 
-The [standalone guide project](examples.md) builds target `guide_chart`; run the resulting executable in a terminal. It links `portals::core`.
+Build target `guide_chart` with the [standalone guide project](examples.md). It links `portals::core`. The complete provider, callbacks, error propagation and theme selector are in [guide_chart.cpp](examples/guide_chart.cpp); no capture code is needed in an application.
 
+## Compare brush profiles
 
-ChartMode::LINE connects consecutive valid close values. Change the mode to ChartMode::CANDLES to display the same open/high/low/close records as candles. The accessor returns optional<Ohlc>; nullopt creates a gap. The scene handles preparation and rendering. Pending data requires prepared in ui::ChartConfig<T>.
+The separate [guide_chart_styles.cpp](examples/guide_chart_styles.cpp) compares all built-in profiles, an explicit custom profile, OHLC and bars. It uses CELL precision so decorative glyphs remain visible. Build target `guide_chart_styles`; the six-panel catalogue needs at least 100 columns by 48 rows.
 
-Terms: [recipe](glossary.md#glossary-recipe), [frame](glossary.md#glossary-frame), [ownership](glossary.md#glossary-ownership).
+![Brush profiles in Nord](images/chart-styles-dark.gif)
+
+![Brush profiles in Latte](images/chart-styles-light.gif)
+
+<details>
+<summary>Complete style catalogue</summary>
+
+\include guide_chart_styles.cpp
+
+</details>
+
+## Subcell precision and model projections
+
+`ChartOptions::resolution = ChartResolution::SUBCELL` selects half-row candle/bar geometry (`█`, `▀`, `▄`; thin partial wicks) and Braille lines at 2 by 4 dots per cell. The default `CELL` preserves the previous whole-cell rendering. Subcell glyphs are used with built-in narrow Unicode profiles. ASCII, custom profiles and ambiguous-wide policies retain their exact cell brushes. Primary OHLC stems/ticks also keep cell geometry; their additional line traces can still use Braille.
+
+Add `ChartTrace<T>` entries to `ui::ChartConfig<T>::traces`. Each projector reads an already prepared optional value from the same row; for example `{&Quote::sma20, averageStyle}`. An empty projector is invalid, nullopt or a nonfinite result breaks that trace, and finite traces contribute to automatic Y scale. An explicit `y_range` governs the primary and all traces together.
+
+`ChartConfig<T>::color` optionally projects a `CellStyle` for the primary sample. The volume example uses it to retain candle direction colors without making volumes negative or changing their scale. For line segments, the right endpoint supplies the style. Additional traces use their own styles.
+
+Projectors run during preparation only. Captured references remain the application's responsibility. Prepared glyphs, values and styles are owned; paint performs no model access, indicator calculation or allocation. Failed projection, validation or allocation preserves the previous presentation. This guarantee covers preparation. Construction and by-value container transfers are not covered by a blanket allocation-failure guarantee: MSVC iterator-debug builds can allocate in noexcept vector transfers and terminate on failure. Candle body cells and primary Braille line cells take priority over additional traces. A terminal cell has one glyph and foreground: if traces intersect, the later trace replaces that complete cell; their individual dots cannot retain different colors in one cell.
+
+The optional plot is bounded by `max_prepared_cells` (default 262144): viewport width times height times primary-plus-trace count must fit this positive configurable budget. This bounds cell records and raster work, not model history, custom brush byte length or the work done by user projectors. Only charts using extra projections allocate their projector storage; other controls gain no fields. Unused ordinary CELL charts do not allocate a prepared subcell plot.
+
+## Plot modes and scale
+
+| `ChartMode` | Meaning | Automatic Y range |
+|---|---|---|
+| `LINE` (default) | Connect consecutive valid closes; missing records break the line | Visible close values |
+| `CANDLES` | High-low wick and filled open-close body; a flat body is a doji | Visible high and low |
+| `BARS` | Fill from zero to close; color follows the sign of close | Visible closes and zero; high/low do not enlarge this scale |
+| `OHLC` | High-low stem, open tick to its left, close tick to its right | Visible high and low |
+
+`column_width` defaults to one cell. It is the body width for bars/candles and the point spacing for lines. OHLC uses at least three cells so open and close remain distinct. Its center is `(effective_width - 1) / 2` rounded down; a partially visible final bucket retains that center. Positive widths are required.
+
+`candle_gap` retains its existing name and adds empty cells between every non-line bucket. Lines ignore the gap. Defaults preserve the existing one-cell line/candle rendering. Data is never stretched or downsampled implicitly: choose spacing and aggregate the model into domain buckets explicitly.
+
+An explicit finite `y_range` overrides automatic scaling. Equal endpoints center values. Values and segments are clipped in logical space before integer conversion. OHLC open/close ticks outside the range disappear independently; they are not moved onto a boundary. Empty plots clear their background.
+
+## Styling reference {#chart-styling-reference}
+
+| Setting | Default / effect | Configuration surface |
+|---|---|---|
+| `background` | Plot background; a resolved normal `Chart` style takes precedence | C++ and PSS `background` |
+| `line` | `#50b4f0`, isolated points and line segments | C++ `CellStyle` |
+| `rising` | `#3cc878`, close >= open; nonnegative bars | C++ `CellStyle` |
+| `falling` | `#e65a5a`, close < open; negative bars | C++ `CellStyle` |
+| `glyph_set` | `ASCII`; complete built-in brush set | C++; settings/resource `chartGlyphSet` |
+| `brushes` | Null: use `glyph_set`; otherwise an owning custom profile | C++ |
+| `column_width` | 1; body width / line point spacing | C++ |
+| `candle_gap` | 0; spacing for all non-line modes | C++; settings/resource `candleGap` |
+| `y_range` | Automatic visible-only scale | C++; settings/resource `yRange` |
+| `mode` | `LINE` | C++; settings/resource `mode` |
+| `width_policy` | Normal text-width policy, matching the frame renderer | C++ |
+| `resolution` | `CELL`; opt into half-row/Braille with `SUBCELL` | C++ |
+| `max_prepared_cells` | 262144; positive plot preparation budget | C++ |
+| `ChartConfig<T>::traces` | Empty; additional line projections and styles | C++ named config |
+| `ChartConfig<T>::color` | Empty; otherwise primary style from each row | C++ named config |
+
+The series styles support foreground, background, bold, italic and underline. An unset series background inherits the resolved plot background. PSS normal foreground and emphasis do not replace series brushes: set `line`, `rising` and `falling` explicitly. There are no separate PSS parts for wick/body/ticks.
+
+```pss
+Chart { background: #102030; }
+```
+
+All built-in profiles are shown above:
+
+| `ChartGlyphSet` | Point / stem / body / doji / OHLC tick |
+|---|---|
+| `ASCII` (default) | `*` / `\|` / `#` / `#` / `-` |
+| `BOX_DRAWING` | `*` / `│` / `█` / `━` / `─` |
+| `BLOCKS` | `*` / `┃` / `▓` / `━` / `━` |
+
+Built-in Unicode sets fall back together to ASCII under an ambiguous-wide policy. No Nerd Font is required. Actual glyph shape depends on the terminal font.
+
+For custom profiles, create a `std::shared_ptr<const ChartBrushes>` and assign `line`, `wick`, `body`, `doji` and `tick`. Every member must be one grapheme occupying exactly one cell under the captured width policy; empty, multi-grapheme and two-cell brushes fail preparation with `INVALID_ARGUMENT`. Custom profiles are validated literally, without silent substitution. `glyph_set` is still a valid enum, but its brushes are overridden.
+
+The chart retains the profile and copies validated glyphs into its prepared presentation. A mutable alias must not modify it concurrently with preparation. Changes made between preparations do not change an already prepared frame; invalid preparation preserves the previous frame. Paint never reads the profile or the model. Ordinary controls gain no profile storage; only a chart holds the optional profile handle.
 
 <details>
 <summary>API reference and constraints</summary>
@@ -59,22 +128,12 @@ Accessors run only during preparation and must not retain row borrows, mutate th
 tree/model, block, or perform I/O. Getter reads use `tree.read`; all view mutation,
 preparation and destruction belong to the UI owner.
 
-`prepareChart(..., viewport, first)` shows consecutive domain buckets beginning
-at `first`, one bucket per column by default. In candle mode, `candle_gap` adds
-nonnegative empty columns between buckets. The visible count is rounded up from
-`viewport.width / (candle_gap + 1)`; consecutive domain records are retained,
-never skipped. Line mode ignores candle spacing. It reads at most `viewport.width` rows and
-never scans the full model. Empty/zero-height windows read no rows. A provider
-that has finer-grained history must aggregate to the desired domain resolution
-before publication; the chart does not silently skip domain records. The Model's
-range budget remains authoritative: an oversized requested viewport is an error.
-
-`ChartOptions::glyph_set` selects portable `ASCII` candles (`|` / `#`) or
-`BOX_DRAWING` candles with thin wicks, filled block bodies and horizontal doji. Unicode
-brushes fall back to ASCII under an ambiguous-wide width policy so every brush
-still occupies exactly one cell. The dashboard selects Unicode by default and
-ASCII with `--ascii`, with one empty column between candles in both modes;
-the library preserves its portable, densely packed ASCII default.
+`prepareChart(..., viewport, first)` requests consecutive domain records from `first`.
+The count is the ceiling of viewport width divided by the configured stride:
+`column_width` for lines, effective bucket width plus `candle_gap` otherwise.
+It never exceeds viewport width, never scans the full model, and never skips records.
+Zero-width or zero-height windows read no rows. The model range budget remains authoritative.
+Providers aggregate finer-grained history before publication.
 
 A chart bound to `StyleEngine` uses the resolved normal style for its plot
 background. Line and candle brushes inherit that background unless their own

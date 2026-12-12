@@ -593,7 +593,7 @@ bool NavigationSelection::operator==(const NavigationSelection &other) const noe
 namespace detail {
 std::expected<ManagedNavigationRecord::Publication, TreeError>
 ManagedNavigationRecord::preparePublication(NavigationPosition nextCurrent, NavigationSelection nextSelection,
-                                            NavigationPosition nextReading) {
+                                            NavigationPosition nextReading, bool renewCurrent) {
   auto currentOwner = current.lock();
   auto selectionOwner = selection.lock();
   auto readingOwner = reading.lock();
@@ -604,7 +604,7 @@ ManagedNavigationRecord::preparePublication(NavigationPosition nextCurrent, Navi
                                              : readingOwner.error());
   }
 
-  auto preparedCurrent = (*currentOwner)->prepareChange(std::move(nextCurrent));
+  auto preparedCurrent = (*currentOwner)->prepareChange(std::move(nextCurrent), renewCurrent);
 
   if (!preparedCurrent) {
     return std::unexpected(preparedCurrent.error());
@@ -719,11 +719,13 @@ void ManagedNavigationRecord::close() noexcept {
 }
 
 std::expected<void, TreeError> ManagedNavigationRecord::setPosition(std::optional<ModelBookmark> value,
-                                                                    PositionResolution resolution, bool readingAnchor) {
-  // An incompatible lineage is retained as owning metadata for explicit reset or
-  // a later attested reopen. It is never admitted as a resolved current item.
+                                                                    PositionResolution resolution, bool readingAnchor,
+                                                                    bool admitEditors) {
+  // Forced finite reconciliation can retain unresolved metadata without allowing
+  // an old editor to veto provider deletion. Explicit current/resolve calls opt into admission.
   const bool incompatibleLineage =
     value && resolution == PositionResolution::INCOMPATIBLE && value->resource().identity == resource.identity;
+
   if (value && ((value->resource() != resource && !incompatibleLineage) || value->position().revision == 0 ||
                 value->storageBytes() > options.bookmarks.maxBytes)) {
     return std::unexpected(TreeError::INVALID_ARGUMENT);
@@ -733,20 +735,66 @@ std::expected<void, TreeError> ManagedNavigationRecord::setPosition(std::optiona
     return std::unexpected(TreeError::IDENTITY_EXHAUSTED);
   }
 
-  auto logical = logicalPosition(resource, value, resolution);
-  auto updated = (readingAnchor ? reading : current).set(logical);
+  const auto previousOperation = operation;
+  const auto previousSession = session;
+  const auto previousSequence = sequence;
+  const auto logical = logicalPosition(resource, value, resolution);
+  auto property = (readingAnchor ? reading : current).lock();
 
-  if (!updated) {
-    return std::unexpected(updated.error());
+  if (!property) {
+    return std::unexpected(property.error());
   }
 
+  auto prepared = (*property)->prepareChange(logical);
+
+  if (!prepared) {
+    return std::unexpected(prepared.error());
+  }
+
+  if (admitEditors) {
+    auto admitted = beforeEditTransition(&logical);
+
+    if (!admitted) {
+      return admitted;
+    }
+  }
+
+  if (closed || lifetime.expired()) {
+    return std::unexpected(TreeError::CLOSED);
+  }
+
+  if (operation != previousOperation || session != previousSession || sequence != previousSequence) {
+    return std::unexpected(TreeError::WOULD_BLOCK);
+  }
+
+  auto valid = Property<NavigationPosition>::validateChange(*prepared);
+
+  if (!valid) {
+    return valid;
+  }
+
+  auto invalidated = Property<NavigationPosition>::invalidateChange(*prepared);
+
+  if (!invalidated) {
+    return invalidated;
+  }
+
+  // Install all metadata before publication or cooperative cancellation can reenter.
+  Property<NavigationPosition>::installChange(*prepared);
   ++operation;
-  // Metadata advances even when logical equality suppresses Property publication.
+
   if (readingAnchor) {
     readingBookmark = std::move(value);
+    (void)Property<NavigationPosition>::publishChange(*prepared);
   } else {
+    auto previousCancellation = std::move(cancellation);
+    auto previousRequest = std::move(request);
+
+    cancellation = std::stop_source(std::nostopstate);
+    request.reset();
     bookmark = std::move(value);
-    cancel();
+    (void)Property<NavigationPosition>::publishChange(*prepared);
+    previousCancellation.request_stop();
   }
 
   return {};
@@ -834,38 +882,15 @@ std::expected<void, TreeError> ManagedNavigation::navigate(RowId id) const {
 
 std::expected<void, TreeError> ManagedNavigation::setCurrent(ModelBookmark bookmark) const {
   auto record = lock();
-  if (!record) {
-    return std::unexpected(record.error());
-  }
-  const auto position = bookmark.position();
-  NavigationPosition next{bookmark.resource(),
-                          position.kind,
-                          position.kind == PositionKind::ITEM ? std::optional(position.row) : std::nullopt,
-                          position.kind == PositionKind::ITEM ? 0 : position.offset,
-                          position.affinity,
-                          PositionResolution::EXACT};
-  auto admitted = (*record)->beforeEditTransition(&next);
-  if (!admitted) {
-    return std::unexpected(admitted.error());
-  }
-  record = lock();
-  return record ? (*record)->setPosition(std::move(bookmark), PositionResolution::EXACT)
+
+  return record ? (*record)->setPosition(std::move(bookmark), PositionResolution::EXACT, false, true)
                 : std::unexpected(record.error());
 }
 
 std::expected<void, TreeError> ManagedNavigation::clearCurrent() const {
   auto record = lock();
-  if (!record) {
-    return std::unexpected(record.error());
-  }
-  NavigationPosition next;
-  next.resource = (*record)->resource;
-  auto admitted = (*record)->beforeEditTransition(&next);
-  if (!admitted) {
-    return std::unexpected(admitted.error());
-  }
-  record = lock();
-  return record ? (*record)->setPosition({}, PositionResolution::EMPTY) : std::unexpected(record.error());
+
+  return record ? (*record)->setPosition({}, PositionResolution::EMPTY, false, true) : std::unexpected(record.error());
 }
 
 std::expected<void, TreeError> ManagedNavigation::setSelection(std::span<const RowId> rows) const {
@@ -1020,9 +1045,215 @@ std::expected<bool, TreeError> ManagedNavigation::applyReply(const PositionReply
     return std::unexpected(TreeError::INVALID_ARGUMENT);
   }
 
-  auto updated = (*record)->setPosition(std::move(bookmark), reply.state);
+  const bool resolved = reply.state == PositionResolution::EXACT || reply.state == PositionResolution::NEAREST ||
+                        reply.state == PositionResolution::EMPTY;
+  auto updated = (*record)->setPosition(std::move(bookmark), reply.state, false, resolved);
+
+  if (!updated && updated.error() == TreeError::WOULD_BLOCK &&
+      (!(*record)->request || !positionReplyMatches(*(*record)->request, reply))) {
+    return false;
+  }
 
   return updated ? std::expected<bool, TreeError>(true) : std::unexpected(updated.error());
+}
+
+std::expected<void, TreeError> ManagedNavigation::setSource(ModelResource resource, SourceStamp session,
+                                                            std::optional<ModelBookmark> initial,
+                                                            ModelRebindOptions options) const {
+  auto locked = lock();
+
+  if (!locked) {
+    return std::unexpected(locked.error());
+  }
+
+  const auto record = *locked;
+
+  if (record->finite || !resource.identity.instance || !resource.identity.epoch || !resource.lineage ||
+      !session.instance || !session.epoch ||
+      (options.restore != ModelRestorePolicy::REMEMBER && options.restore != ModelRestorePolicy::RESET) ||
+      (initial && (initial->resource() != resource || !initial->position().revision ||
+                   initial->storageBytes() > record->options.bookmarks.maxBytes))) {
+    return std::unexpected(TreeError::INVALID_ARGUMENT);
+  }
+
+  if (record->admittingEdit) {
+    return std::unexpected(TreeError::WOULD_BLOCK);
+  }
+
+  const auto historyOptions =
+    options.checkpoints.value_or(ModelCheckpointOptions{record->options.maxCheckpointBytes, record->options.bookmarks});
+
+  if (!historyOptions.bookmarks.maxBytes ||
+      (record->history && options.checkpoints &&
+       (historyOptions.maxBytes != record->history->options().maxBytes ||
+        historyOptions.bookmarks.maxBytes != record->history->options().bookmarks.maxBytes))) {
+    return std::unexpected(TreeError::INVALID_ARGUMENT);
+  }
+
+  const bool sameSource = record->resource == resource && record->session == session;
+
+  if (sameSource && options.restore == ModelRestorePolicy::REMEMBER) {
+    return {};
+  }
+
+  if (record->operation == std::numeric_limits<std::uint64_t>::max()) {
+    return std::unexpected(TreeError::IDENTITY_EXHAUSTED);
+  }
+
+  try {
+    const auto operation = record->operation;
+    const auto sequence = record->sequence;
+    const auto previousSession = record->session;
+    auto current = record->current.snapshot();
+    auto selection = record->selection.snapshot();
+    auto reading = record->reading.snapshot();
+
+    if (!current || !selection || !reading) {
+      return std::unexpected(!current ? current.error() : !selection ? selection.error() : reading.error());
+    }
+
+    auto history = record->history;
+
+    if (!history) {
+      auto created = detail::ModelViewHistory::create(record->lifetime, historyOptions);
+
+      if (!created) {
+        return std::unexpected(created.error());
+      }
+
+      history = std::move(*created);
+    }
+
+    auto role = record->genericHistoryRole;
+
+    if (!role) {
+      auto allocated = history->role();
+
+      if (!allocated) {
+        return std::unexpected(allocated.error());
+      }
+
+      role = *allocated;
+    }
+
+    detail::ModelViewCheckpoint target;
+
+    target.selection.resource_ = resource;
+
+    bool remembered{};
+
+    if (options.restore == ModelRestorePolicy::REMEMBER) {
+      if (record->resource == resource) {
+        target = {record->bookmark, (*selection)->value, record->readingBookmark};
+        target.currentResolution = (*current)->value.resolution;
+        target.readingResolution = (*reading)->value.resolution;
+        remembered = true;
+      } else if (const auto *saved = history->find(resource, role, false)) {
+        target = saved->value;
+        remembered = true;
+      }
+    }
+
+    if (!remembered && initial) {
+      target.current = std::move(initial);
+      target.currentResolution = PositionResolution::EXACT;
+    }
+
+    std::optional<detail::ModelViewHistoryChange> outgoing;
+
+    if (record->resource != resource) {
+      detail::ModelViewCheckpoint checkpoint{record->bookmark, (*selection)->value, record->readingBookmark};
+
+      checkpoint.currentResolution = (*current)->value.resolution;
+      checkpoint.readingResolution = (*reading)->value.resolution;
+
+      auto saved = history->stageResource(record->resource, record, role, std::move(checkpoint));
+
+      if (!saved) {
+        return std::unexpected(saved.error());
+      }
+
+      outgoing = std::move(*saved);
+    }
+
+    auto destination = history->stageResource(resource, record, role, target);
+
+    if (!destination) {
+      return std::unexpected(destination.error());
+    }
+
+    const auto next = logicalPosition(resource, target.current, target.currentResolution);
+    auto publication = record->preparePublication(next, target.selection,
+                                                  logicalPosition(resource, target.reading, target.readingResolution),
+                                                  previousSession != session);
+
+    if (!publication) {
+      return std::unexpected(publication.error());
+    }
+
+    // All metadata and channel capacity are admitted before endpoint/editor callbacks.
+    auto admitted = record->beforeEditTransition(&next, {}, session);
+
+    if (!admitted) {
+      return admitted;
+    }
+
+    if (record->closed || record->lifetime.expired()) {
+      return std::unexpected(TreeError::CLOSED);
+    }
+
+    if (record->operation != operation || record->sequence != sequence || record->session != previousSession ||
+        !history->valid(*destination) || (outgoing && !history->valid(*outgoing))) {
+      return std::unexpected(TreeError::WOULD_BLOCK);
+    }
+
+    auto valid = record->validatePublication(*publication);
+
+    if (!valid) {
+      return valid;
+    }
+
+    auto invalidated = record->invalidatePublication(*publication);
+
+    if (!invalidated) {
+      return invalidated;
+    }
+
+    // No callout separates this metadata install from the channel install.
+    auto previousCancellation = std::move(record->cancellation);
+    auto previousRequest = std::move(record->request);
+
+    record->cancellation = std::stop_source(std::nostopstate);
+    record->request.reset();
+    record->resource = resource;
+    record->session = session;
+    record->bookmark = std::move(target.current);
+    record->readingBookmark = std::move(target.reading);
+    record->changes = {};
+    record->frameRevision = 0;
+    record->history = history;
+    record->genericHistoryRole = role;
+    ++record->operation;
+
+    if (outgoing) {
+      history->commit(std::move(*outgoing));
+    }
+
+    history->commit(std::move(*destination));
+    detail::ManagedNavigationRecord::installPublication(*publication);
+    (void)detail::ManagedNavigationRecord::publishPublication(*publication);
+
+    // Only the superseded navigation request is retired; edit entries own pending writes.
+    previousCancellation.request_stop();
+
+    return {};
+  } catch (const std::bad_alloc &) {
+    return std::unexpected(TreeError::NO_MEMORY);
+  } catch (const std::length_error &) {
+    return std::unexpected(TreeError::NODE_LIMIT);
+  } catch (...) {
+    return std::unexpected(TreeError::CALLBACK_FAILED);
+  }
 }
 
 std::expected<std::stop_token, TreeError> ManagedNavigation::stopToken() const {
@@ -1280,7 +1511,8 @@ void ManagedScene::retireNavigation() noexcept {
 namespace portals::detail {
 std::expected<void, TreeError>
 ManagedNavigationRecord::beforeEditTransition(const NavigationPosition *next,
-                                              const std::shared_ptr<ManagedModelSource> &nextSource) {
+                                              const std::shared_ptr<ManagedModelSource> &nextSource,
+                                              SourceStamp prospectiveSession) {
   try {
     editVetoed = false;
     if (!editors) {
@@ -1291,22 +1523,29 @@ ManagedNavigationRecord::beforeEditTransition(const NavigationPosition *next,
     }
     const auto previousOperation = operation;
     const auto previousSession = session;
+    const auto previousSequence = sequence;
+    const EditNavigationTransition transition{next, nextSource ? nextSource : model.lock(),
+                                              prospectiveSession.instance ? prospectiveSession : session};
 
     struct Admission {
       bool &active;
+      const EditNavigationTransition *&context;
+      const EditNavigationTransition *previous;
 
       ~Admission() {
+        context = previous;
         active = false;
       }
-    } guard{admittingEdit};
+    } guard{admittingEdit, editTransition, editTransition};
 
     admittingEdit = true;
+    editTransition = &transition;
     for (std::size_t index = 0; index < editors->size(); ++index) {
       auto participant = (*editors)[index].lock();
       if (!participant) {
         continue;
       }
-      auto accepted = participant->beforeTransition(next, nextSource ? nextSource : model.lock());
+      auto accepted = participant->beforeTransition(next, transition.source);
       if (!accepted) {
         editVetoed = accepted.error() == TreeError::WOULD_BLOCK || accepted.error() == TreeError::NODE_LIMIT;
         return accepted;
@@ -1314,7 +1553,7 @@ ManagedNavigationRecord::beforeEditTransition(const NavigationPosition *next,
       if (closed || lifetime.expired()) {
         return std::unexpected(TreeError::CLOSED);
       }
-      if (operation != previousOperation || session != previousSession) {
+      if (operation != previousOperation || session != previousSession || sequence != previousSequence) {
         return std::unexpected(TreeError::WOULD_BLOCK);
       }
     }

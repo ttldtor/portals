@@ -8,6 +8,7 @@
 
 | Тема | Полная программа на C++ | Программа ресурса или справка |
 |---|---|---|
+| Строка заданной формы | [MaskedInput](masked-input.md), [guide_masked_input.cpp](../examples/guide_masked_input.cpp), [форма идентификаторов](../../examples/masked_input/main.cpp) | [Свойства маски в ресурсах](masked-input.md#masked-input-resources-ru) |
 | Булев Switch | [Настройки](switch.md), [main.cpp](../../examples/switch/main.cpp) | [guide_switch_resource.cpp](../examples/guide_switch_resource.cpp) |
 | Единственное выбранное значение | [RadioGroup](radio-group.md), [main.cpp](../../examples/radio_group/main.cpp) | [guide_radio_group_resource.cpp](../examples/guide_radio_group_resource.cpp) |
 | Композиция журнала поиска | [main.cpp](../../examples/search_journal/main.cpp): поле оператора, две памятки, выбранное совпадение и ограниченный журнал | Контракты [FormField](form-fields.md), [FindBar](find-bar.md), [LogView](log-view.md) |

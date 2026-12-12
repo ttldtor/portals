@@ -8,7 +8,9 @@ Use `ui::gauge` to display a known numeric value in a finite range. It is determ
 
 The progress workbench is a larger native example: it starts at one quarter, changes the gauge in eighths and records successful actions. Tab moves focus between controls; activate buttons with Enter, Space or left mouse press. Exceeding the range reports an error and ends this run; F10 exits. `runApp` reports errors and restores the terminal.
 
-![Progress workbench with the gauge at one quarter, controls and log.](./images/gauge-guide.png)
+![Progress workbench with the gauge at one quarter, controls and log.](images/progress-workbench-dark.gif)
+
+![The same progress display and action history in Latte.](images/progress-workbench-light.gif)
 
 \include progress_workbench/main.cpp
 

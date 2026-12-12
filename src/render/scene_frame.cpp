@@ -1,14 +1,18 @@
 // Copyright (c) 2026 ttldtor.
 // SPDX-License-Identifier: BSL-1.0
 
+#include "shadow_paint.hpp"
 #include <portals/scene_frame.hpp>
 
 #include <algorithm>
 #include <limits>
 #include <new>
+#include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <variant>
+#include <vector>
 
 namespace portals {
 namespace detail {
@@ -24,7 +28,7 @@ struct FrozenText {
 };
 
 struct SceneOperation {
-  std::variant<FrozenText, FillCommand, RasterCommand> command;
+  std::variant<FrozenText, FillCommand, ShadowCommand, TexturedShadowCommand, RasterCommand> command;
   std::unique_ptr<SceneOperation> next;
   std::size_t sequence{};
 };
@@ -208,7 +212,11 @@ CellRect surface(CellSize size) noexcept {
 std::int32_t zOrder(const detail::SceneOperation &operation) noexcept {
   return std::visit(
     [](const auto &command) {
-      return command.z;
+      if constexpr (std::same_as<std::remove_cvref_t<decltype(command)>, TexturedShadowCommand>) {
+        return command.paint->z;
+      } else {
+        return command.z;
+      }
     },
     operation.command);
 }
@@ -434,6 +442,61 @@ void paintFill(const FillCommand &fill, CellBuffer &cells, VisibleTiles &tiles, 
   }
 }
 
+// Only this adapter knows about raster subtraction or preparation work. The
+// cell renderer and scene share the same clipping, texture and grapheme rules.
+struct SceneShadowAccess {
+  VisibleTiles &tiles;
+  RasterPaintGeometry geometry;
+  WorkBudget &budget;
+
+  void step() {
+    budget.spend();
+  }
+
+  void opaque(CellRect footprint) {
+    tiles.subtract(pixelBox(footprint, geometry), budget);
+  }
+
+  std::expected<void, CellBufferError> blank(CellBuffer &cells, CellPoint point, CellStyle style) {
+    checkedPut(cells, point, " ", 1, style, budget);
+    return {};
+  }
+
+  std::expected<void, CellBufferError> restyle(CellBuffer &cells, CellPoint point, CellStyle style) {
+    const auto original = *cells.at(point);
+
+    if (original.style != style) {
+      // Reusing the existing display glyph preserves its complete footprint;
+      // the private put path budgets intern scans and large glyph comparisons.
+      checkedPut(cells, point, original.glyph, original.cell.columns, style, budget);
+    }
+
+    return {};
+  }
+
+  std::expected<void, CellBufferError> put(CellBuffer &cells, CellPoint point, const GraphemeText &text,
+                                           std::size_t index, CellStyle style) {
+    const auto &grapheme = text.graphemes()[index];
+    const auto bytes = grapheme.display == TextDisplay::UNSUPPORTED
+                         ? std::string_view("?")
+                         : text.bytes().substr(grapheme.byte_begin, grapheme.byte_end - grapheme.byte_begin);
+
+    checkedPut(cells, point, bytes, grapheme.cells, style, budget);
+    return {};
+  }
+};
+
+template <class Shadow>
+void paintShadow(const Shadow &command, CellBuffer &cells, VisibleTiles &tiles, RasterPaintGeometry geometry,
+                 WorkBudget &budget) {
+  SceneShadowAccess access{tiles, geometry, budget};
+  const auto painted = detail::cell_shadow::paintShadow(cells, command, surface(cells.size()), access);
+
+  if (!painted) {
+    throw SceneFailure{{SceneErrorKind::RENDER_ERROR, {RenderErrorKind::BUFFER_ERROR, painted.error()}}};
+  }
+}
+
 void clearTouchedGlyph(CellBuffer &cells, CellPoint point, WorkBudget &budget) {
   const auto cell = *cells.at(point);
   const auto first = cell.cell.kind == CellKind::CONTINUATION ? point.x - 1 : point.x;
@@ -480,6 +543,52 @@ void paintRaster(RasterCommand raster, CellBuffer &cells, VisibleTiles &tiles, R
   }
 
   tiles.add(std::move(raster), budget);
+}
+
+void requireShadow(std::expected<void, RenderError> result) {
+  if (result) {
+    return;
+  }
+
+  switch (result.error().kind) {
+  case RenderErrorKind::TEXT_BYTE_LIMIT:
+    fail(SceneErrorKind::TEXT_BYTE_LIMIT);
+  case RenderErrorKind::WORK_LIMIT:
+    fail(SceneErrorKind::WORK_LIMIT);
+  case RenderErrorKind::POLICY_MISMATCH:
+    fail(SceneErrorKind::POLICY_MISMATCH);
+  default:
+    throw SceneFailure{{SceneErrorKind::RENDER_ERROR, result.error()}};
+  }
+}
+
+void chargeTextureRetention(const PreparedTexturedShadow &paint, const SceneLimits &limits, std::size_t &metadata,
+                            std::size_t &snapshotWork) {
+  const auto &tile = *paint.tile;
+  const auto charge = [&](std::size_t count, std::size_t bytes) {
+    consumeProduct(count, bytes, limits.max_metadata_bytes, metadata, SceneErrorKind::METADATA_LIMIT);
+    consumeProduct(count, bytes, limits.max_geometry_work, snapshotWork, SceneErrorKind::WORK_LIMIT);
+  };
+
+  // Charge the logical immutable payload retained by each command, not a deep
+  // copy or an allocator-capacity measurement. Repeated handles pay repeatedly.
+  charge(1, sizeof(PreparedTexturedShadow) + sizeof(PreparedShadowTexture));
+  charge(1, tile.byteSize());
+  charge(tile.text().graphemes().size(), sizeof(Grapheme));
+  std::size_t tileCells{};
+
+  consumeProduct(static_cast<std::size_t>(tile.size().width), static_cast<std::size_t>(tile.size().height),
+                 std::numeric_limits<std::size_t>::max(), tileCells, SceneErrorKind::METADATA_LIMIT);
+  charge(tileCells, sizeof(std::optional<std::size_t>));
+
+  for (const auto rows : {paint.source.unicodeRows(), paint.source.asciiRows()}) {
+    charge(1, sizeof(std::vector<std::string>));
+
+    for (const auto &row : rows) {
+      charge(1, sizeof(std::string));
+      charge(1, row.size());
+    }
+  }
 }
 } // namespace
 
@@ -606,8 +715,17 @@ std::expected<void, SceneError> SceneFrame::submit(std::span<const RenderCommand
         }
 
         node->command = std::move(frozen);
+      } else if (const auto *shadow = std::get_if<ShadowCommand>(&command)) {
+        requireShadow(
+          detail::cell_shadow::checkShadow(*shadow, surface(state_->size), state_->limits.render, paint_work));
+        node->command = *shadow;
+      } else if (const auto *textured = std::get_if<TexturedShadowCommand>(&command)) {
+        requireShadow(detail::cell_shadow::checkTexturedShadow(*textured, surface(state_->size), state_->policy,
+                                                               state_->limits.render, text_bytes, paint_work));
+        chargeTextureRetention(*textured->paint, state_->limits, metadata, snapshot_work);
+        node->command = *textured;
       } else {
-        const auto fill = std::get<FillCommand>(command);
+        const auto &fill = std::get<FillCommand>(command);
         const auto area = fill.area.intersection(fill.clip).intersection(surface(state_->size));
 
         consumeProduct(area.size().width, area.size().height, state_->limits.render.max_work, paint_work,
@@ -792,6 +910,10 @@ std::expected<PreparedScene, SceneError> prepareSceneFrame(const SceneFrame &fra
         paintText(*text, *cells, tiles, state.geometry, budget);
       } else if (const auto *fill = std::get_if<FillCommand>(&command)) {
         paintFill(*fill, *cells, tiles, state.geometry, budget);
+      } else if (const auto *shadow = std::get_if<ShadowCommand>(&command)) {
+        paintShadow(*shadow, *cells, tiles, state.geometry, budget);
+      } else if (const auto *textured = std::get_if<TexturedShadowCommand>(&command)) {
+        paintShadow(*textured, *cells, tiles, state.geometry, budget);
       } else {
         budget.spend(sizeof(RasterCommand));
         paintRaster(std::get<RasterCommand>(command), *cells, tiles, state.geometry, budget);

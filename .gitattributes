@@ -22,5 +22,7 @@
 # Preserve checksum-pinned upstream compression sources and notices.
 /vendor/zlib/** -text
 
+/docs/examples/editable_document/fixture.txt text eol=lf
+
 /examples/document_view/archive.sql text eol=lf
 /examples/document_view/archive.sql.gz -text

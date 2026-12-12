@@ -263,7 +263,7 @@ std::expected<SpinBoxBinding, TreeError> bindSpinBox(WidgetTree &tree, EventRout
       },
       std::move(events));
     if (!bound) {
-      return std::unexpected(bound.error());
+      return std::unexpected(bound.error().cause);
     }
     LineEditOptions options;
     auto read = tree.read(editor, [&](const LineEdit &edit) {

@@ -16,6 +16,7 @@
 #include <portals/managed_diagnostics.hpp>
 #include <portals/managed_model.hpp>
 #include <portals/managed_navigation.hpp>
+#include <portals/masked_input.hpp>
 #include <portals/password.hpp>
 #include <portals/primitives.hpp>
 #include <portals/radio_group.hpp>
@@ -28,6 +29,7 @@
 #include <portals/style_source.hpp>
 #include <portals/text_transform.hpp>
 #include <portals/toast.hpp>
+#include <portals/tooltip.hpp>
 #include <portals/virtual_preparation.hpp>
 
 #include <array>
@@ -188,6 +190,7 @@ struct ScrollIntentRecord;
 struct ManagedScrollTestAccess;
 struct DialogHostRecord;
 struct DialogRecord;
+struct PassiveDialogGeometry;
 struct MessageRecord;
 struct MessageRequest;
 struct NotificationRecord;
@@ -1284,6 +1287,18 @@ public:
                                          std::shared_ptr<Clipboard> clipboard = {},
                                          std::function<bool(std::string_view)> validate = {});
 
+  /** @param node Typed masked editor without a prior event binding.
+   * @param model Existing committed string source; empty is an explicit unset baseline.
+   * @param mask Owning compiled required-slot policy.
+   * @param result Optional legacy operation observation. @param clipboard Optional shared service.
+   * @param validate Optional semantic rule evaluated after the mask shape gate.
+   * @return Existing binding admission or complete typed mask/source/technical error.
+   */
+  std::expected<void, ManagedError> bind(Node<MaskedInput> node, ManagedState<std::string> model, InputMask mask,
+                                         std::function<std::expected<void, TreeError>(LineEditResult)> result = {},
+                                         std::shared_ptr<Clipboard> clipboard = {},
+                                         std::function<bool(std::string_view)> validate = {});
+
   /** @param node Managed protected editor without an existing action binding.
    * @param model Protected state created by this scene; no plaintext snapshots are retained.
    * @param result Optional owning result handler after native editing semantics.
@@ -1312,13 +1327,18 @@ public:
    * @param origin Registration site retained for diagnostics.
    * @return Checked registration or affinity, identity, finite budget or allocation error.
    */
-  template <class Callback>
-    requires detail::ManagedAction<Callback, TextEditedEvent>
-  std::expected<void, ManagedError> onTextEdited(Node<LineEdit> node, Callback callback,
+  template <class Callback, class T>
+    requires(std::derived_from<T, LineEdit> && std::copy_constructible<std::decay_t<Callback>> &&
+             detail::ManagedAction<std::decay_t<Callback>, TextEditedEvent>)
+  std::expected<void, ManagedError> onTextEdited(Node<T> node, const Callback &callback,
                                                  std::source_location origin = std::source_location::current()) {
+    const auto lifetime = std::weak_ptr<const void>(lifetime_);
     try {
-      return registerEditing(node,
-                             EditorEventRecord{actionAdapter<TextEditedEvent>(std::move(callback), origin), origin});
+      auto action = actionAdapter<TextEditedEvent>(callback, origin);
+      if (lifetime.expired()) {
+        return std::unexpected(error(ManagedPhase::BIND, node, TreeError::CLOSED));
+      }
+      return registerEditing(node, EditorEventRecord{std::move(action), origin});
     } catch (const std::bad_alloc &) {
       return std::unexpected(error(ManagedPhase::BIND, node, TreeError::NO_MEMORY));
     } catch (...) {
@@ -1334,12 +1354,17 @@ public:
    * @return Checked registration or affinity, identity, finite budget or allocation error.
    */
   template <class Callback, class T>
-    requires(std::derived_from<T, LineEdit> && detail::ManagedAction<Callback, EditingFinishedEvent>)
-  std::expected<void, ManagedError> onEditingFinished(Node<T> node, Callback callback,
+    requires(std::derived_from<T, LineEdit> && std::copy_constructible<std::decay_t<Callback>> &&
+             detail::ManagedAction<std::decay_t<Callback>, EditingFinishedEvent>)
+  std::expected<void, ManagedError> onEditingFinished(Node<T> node, const Callback &callback,
                                                       std::source_location origin = std::source_location::current()) {
+    const auto lifetime = std::weak_ptr<const void>(lifetime_);
     try {
-      return registerEditing(
-        node, EditorEventRecord{actionAdapter<EditingFinishedEvent>(std::move(callback), origin), origin});
+      auto action = actionAdapter<EditingFinishedEvent>(callback, origin);
+      if (lifetime.expired()) {
+        return std::unexpected(error(ManagedPhase::BIND, node, TreeError::CLOSED));
+      }
+      return registerEditing(node, EditorEventRecord{std::move(action), origin});
     } catch (const std::bad_alloc &) {
       return std::unexpected(error(ManagedPhase::BIND, node, TreeError::NO_MEMORY));
     } catch (...) {
@@ -1377,6 +1402,14 @@ public:
    * @return Checked registration errors; failure publishes no host.
    */
   std::expected<void, ManagedError> overlayHost(Node<OverlayHost> host, Node<Widget> body);
+  /** @brief Attach an owning passive tooltip to a live control in the existing overlay host.
+   * @param node Anchor whose effective focus/hover and lifetime control the tooltip.
+   * @param text Complete plain UTF-8 source, copied before return; empty is a checked no-op.
+   * @param options Nonnegative delay and positive maximum width in cells.
+   * @return Typed bind/tree/text/allocation error; existing attachments are unchanged on failure.
+   * Duplicate nonempty attachment is INVALID_ARGUMENT. Low-level callers register their host first.
+   */
+  std::expected<void, ManagedError> tooltip(Node<Widget> node, std::string_view text, TooltipOptions options = {});
   /** @brief Register an initially hidden layer under the declared host.
    * @param node Exact full-host dialog root.
    * @param panel Its sole opaque panel child.
@@ -1880,13 +1913,17 @@ public:
    * @param prepared Optional view override after preparation; empty uses model-owned preparation.
    * Pending work without either callback is rejected with INVALID_ARGUMENT.
    * @param policy Owning viewport constraints; explicit policies remain authoritative.
+   * @param traces Optional owning additional ready-value projectors from this model.
+   * @param color Optional primary-style projector, invoked only during preparation.
    * @return Observing node or typed mount/bind error; chart adds no input binding.
    */
   template <class T>
   std::expected<Node<Chart<T>>, ManagedError>
   chart(Node<Widget> parent, ManagedModel<T> model, std::type_identity_t<ManagedChartAccessor<T>> accessor,
         ChartOptions options = {}, ManagedChartOrigin first = {},
-        std::type_identity_t<ManagedViewHandler<T>> prepared = {}, SizePolicy policy = DEFAULT_VIEWPORT_POLICY);
+        std::type_identity_t<ManagedViewHandler<T>> prepared = {}, SizePolicy policy = DEFAULT_VIEWPORT_POLICY,
+        std::vector<ChartTrace<T>> traces = std::vector<ChartTrace<T>>(0),
+        std::function<CellStyle(const T &)> color = {});
 
   /// @return True while a managed virtual view requires layout-driven preparation.
   /** @param parent Checked receiving parent in this scene.
@@ -1908,6 +1945,8 @@ public:
    * including hidden, disabled or read-only controls; ordinary scenes return false without a walk.
    */
   bool requiresPointerMotion() const noexcept override;
+  /** @return True when a registered tooltip requests optional unbuttoned motion from the native adapter. */
+  bool requiresHoverMotion() const noexcept override;
 
   /** @brief Read an owning final arranged value without performing layout or reporting errors.
    * @param node Full identity of a managed widget in this scene.
@@ -2349,9 +2388,15 @@ private:
                                               const detail::ToastPayload &payload, NodeId node,
                                               bool alert) const noexcept;
   Invalidation invalidateNotificationStyles() noexcept;
-  std::expected<void, TreeError> changeDialog(Node<Widget> node, bool open, DialogDismissReason reason);
-  std::expected<void, ManagedError> dialogCommand(Node<Widget> node, bool opening, DialogDismissReason reason);
+  std::expected<void, TreeError> changeDialog(Node<Widget> node, bool open, DialogDismissReason reason,
+                                              detail::PassiveDialogGeometry *geometry = nullptr);
+  std::expected<void, ManagedError> dialogCommand(Node<Widget> node, bool opening, DialogDismissReason reason,
+                                                  detail::PassiveDialogGeometry *geometry = nullptr);
+  bool tooltipGeometryCurrent(const detail::PassiveDialogGeometry &geometry) const noexcept;
   std::expected<void, TreeError> prepareDialogs();
+  std::expected<void, TreeError> prepareTooltips();
+  std::expected<void, TreeError> removeTooltips(Node<Widget> root);
+  std::expected<void, TreeError> tooltipInput(const InputEvent &event);
   bool modalDialogInput();
   void retireDialogs() noexcept;
   std::expected<Node<Widget>, ManagedError> makeDialogPanel(Node<Dialog> node, BorderOptions options);
@@ -2455,6 +2500,10 @@ private:
                       const std::weak_ptr<const void> &lifetime, const PropertyUpdate<T> &receipt, std::size_t count);
 
   std::expected<void, ManagedError> registerEditing(Node<LineEdit> node, EditorEventRecord record);
+  std::expected<void, ManagedError> bindEditor(Node<LineEdit>, ManagedState<std::string>,
+                                               std::function<std::expected<void, TreeError>(LineEditResult)>,
+                                               std::shared_ptr<Clipboard>, std::function<bool(std::string_view)>,
+                                               std::optional<InputMask>);
   void retireEditing(Entry &entry) noexcept;
   template <class Event>
   void dispatchEditing(Node<LineEdit> node, const std::shared_ptr<EditorEventChain> &chain,
@@ -2891,6 +2940,8 @@ private:
                                                          std::optional<std::string_view> expectedId = std::nullopt);
   std::expected<void, ManagedError> attachThemeSelector(const std::optional<ManagedError> *setupFailure = nullptr);
   std::expected<void, ManagedError> prepareThemeSelector();
+  std::expected<bool, ManagedError> preparePendingThemeSelectorOpen();
+  std::expected<void, ManagedError> cancelPendingThemeSelectorOpen(Node<Widget> node);
   void retireThemeSelector() noexcept;
   std::expected<void, ManagedError> changeThemeSelector(const std::shared_ptr<detail::ThemeSelectorRecord> &record,
                                                         detail::ThemeSelectorCommand command, std::size_t index,
@@ -2990,6 +3041,7 @@ private:
   std::size_t changeHandlers_{};
   std::vector<std::shared_ptr<LayoutRecord>> layouts_ = std::vector<std::shared_ptr<LayoutRecord>>(0);
   std::shared_ptr<detail::DialogHostRecord> dialogs_;
+  std::shared_ptr<detail::TooltipStore> tooltips_;
   std::vector<std::shared_ptr<detail::MessageRecord>> messages_ =
     std::vector<std::shared_ptr<detail::MessageRecord>>(0);
   std::vector<std::shared_ptr<detail::MessageRequest>> messageRequests_ =

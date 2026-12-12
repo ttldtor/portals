@@ -31,6 +31,10 @@ constexpr std::string_view ENABLE_BUTTON_MOTION = "\x1b[?1005;1015;1016l\x1b[?10
 constexpr std::array ENCODING_MODES{1005, 1006, 1015, 1016};
 constexpr std::array TRACKING_MODES{9, 1000, 1001, 1002, 1003};
 constexpr std::array MOTION_QUERY_MODES{1005, 1006, 1015, 1016, 1002};
+constexpr std::array HOVER_QUERY_MODES{1005, 1006, 1015, 1016, 1003};
+constexpr std::string_view ENABLE_HOVER_TRACKING = "\x1b[?1003h";
+constexpr std::string_view ENABLE_HOVER_MOTION = "\x1b[?1005;1015;1016l\x1b[?1003;1006h";
+constexpr std::string_view ENABLE_PIXEL_HOVER = "\x1b[?1005;1006;1015l\x1b[?1016h\x1b[?1003h";
 constexpr int MODE_SET = 1;
 constexpr int MODE_RESET = 2;
 constexpr int MODE_PERMANENTLY_SET = 3;
@@ -98,10 +102,11 @@ namespace detail {
 class NativeTerminal final : public ApplicationTerminal {
 public:
   NativeTerminal(TerminalSession session, TerminalOptions options, std::chrono::milliseconds timeout, bool mouse,
-                 NativeScreenMode screen, bool buttonMotion, NativePointerOptions pointer)
+                 NativeScreenMode screen, bool buttonMotion, NativePointerOptions pointer, bool hoverMotion)
       : session_(std::move(session)), inputLimit_(options.max_input_bytes), outputLimit_(options.max_output_bytes),
         timeout_(timeout), eventLimit_(options.max_input_events), pointer_(pointer), mouseReporting_(mouse),
-        buttonMotion_(mouse && buttonMotion), screen_(screen), ownSynchronizedOutput_(options.own_synchronized_output) {
+        buttonMotion_(mouse && (buttonMotion || hoverMotion)), hoverMotion_(mouse && hoverMotion), screen_(screen),
+        ownSynchronizedOutput_(options.own_synchronized_output) {
     InputOptions filterOptions;
 
     filterOptions.terminal_reports = true;
@@ -177,7 +182,9 @@ public:
     }
 
     const auto deadline = deadlineAfter(timeout_);
-    auto queried = buttonMotion_ ? queryModes(deadline, MOTION_QUERY_MODES) : queryModes(deadline, ENCODING_MODES);
+    auto queried = hoverMotion_    ? queryModes(deadline, HOVER_QUERY_MODES)
+                   : buttonMotion_ ? queryModes(deadline, MOTION_QUERY_MODES)
+                                   : queryModes(deadline, ENCODING_MODES);
 
     if (!queried) {
       return queried;
@@ -210,7 +217,7 @@ public:
     // Arm cleanup before allocating submission storage or partially changing modes.
     restoreNeeded_ = true;
 
-    auto enabled = send(buttonMotion_ ? ENABLE_BUTTON_MOTION : ENABLE_MOUSE, deadline);
+    auto enabled = send(trackingSequence(), deadline);
 
     if (!enabled) {
       return enabled;
@@ -251,11 +258,11 @@ public:
       recordVerification(*mode);
 
       if (verificationBarrier_ && mode->mode == *verificationBarrier_ && mode->state == 0) {
-        if (!quiescenceConfirmed(true)) {
+        if (!quiescenceConfirmed(pixel_)) {
           return std::unexpected(TerminalError{TerminalErrorKind::INPUT_PROTOCOL, EIO});
         }
 
-        std::string output{buttonMotion_ ? ENABLE_BUTTON_MOTION : ENABLE_MOUSE};
+        std::string output{trackingSequence()};
 
         if (resizeOwned_) {
           output += "\x1b[?2048l";
@@ -270,30 +277,47 @@ public:
   }
 
   std::expected<void, TerminalError> pointerMetrics(bool usable) override {
-    if (!usable && pixel_ && transition_ == Transition::NONE) {
-      const auto nonce = nextBarrierMode();
-      const auto verification = nextBarrierMode();
-
-      if (!nonce || !verification) {
-        return std::unexpected(TerminalError{TerminalErrorKind::INPUT_PROTOCOL, EOVERFLOW});
+    if (!usable && pixel_) {
+      if (transition_ == Transition::NONE) {
+        return beginCellTransition();
       }
 
-      std::string output{QUIESCE_MOUSE};
-
-      output += modeQuery(*nonce);
-
-      if (output.size() > outputLimit_) {
-        return std::unexpected(TerminalError{TerminalErrorKind::OUTPUT_LIMIT});
+      if (transition_ == Transition::ENABLE_HOVER) {
+        pixelFallbackPending_ = true;
       }
-
-      protocolOutput_.swap(output);
-      barrier_ = nonce;
-      verificationBarrier_ = verification;
-      transitionDeadline_ = deadlineAfter(timeout_);
-      transition_ = Transition::QUIESCE;
     }
 
     return checkTransition();
+  }
+
+  std::expected<bool, TerminalError> enableHoverMotion() override {
+    if (closed_) {
+      return std::unexpected(TerminalError{TerminalErrorKind::CLOSED});
+    }
+
+    if (!mouseReporting_ || hoverMotion_) {
+      return true;
+    }
+
+#ifndef _WIN32
+    if (transition_ != Transition::NONE) {
+      return false;
+    }
+
+    if (ENABLE_HOVER_TRACKING.size() > outputLimit_) {
+      return std::unexpected(TerminalError{TerminalErrorKind::OUTPUT_LIMIT});
+    }
+
+    std::string output(ENABLE_HOVER_TRACKING);
+
+    protocolOutput_.swap(output);
+    transitionDeadline_ = deadlineAfter(timeout_);
+    transition_ = Transition::ENABLE_HOVER;
+#endif
+
+    hoverMotion_ = true;
+
+    return true;
   }
 
   TerminalRead read(TerminalDeadline deadline, std::stop_token stop) override {
@@ -856,6 +880,43 @@ public:
   }
 
 private:
+  std::expected<void, TerminalError> beginCellTransition() {
+    const auto nonce = nextBarrierMode();
+    const auto verification = nextBarrierMode();
+
+    if (!nonce || !verification) {
+      return std::unexpected(TerminalError{TerminalErrorKind::INPUT_PROTOCOL, EOVERFLOW});
+    }
+
+    std::string output{QUIESCE_MOUSE};
+
+    output += modeQuery(*nonce);
+
+    if (output.size() > outputLimit_) {
+      return std::unexpected(TerminalError{TerminalErrorKind::OUTPUT_LIMIT});
+    }
+
+    protocolOutput_.swap(output);
+    barrier_ = nonce;
+    verificationBarrier_ = verification;
+    transitionDeadline_ = deadlineAfter(timeout_);
+    transition_ = Transition::QUIESCE;
+
+    return {};
+  }
+
+  std::string_view trackingSequence(bool pixels = false) const noexcept {
+    if (hoverMotion_) {
+      return pixels ? ENABLE_PIXEL_HOVER : ENABLE_HOVER_MOTION;
+    }
+
+    if (buttonMotion_) {
+      return pixels ? ENABLE_PIXEL_MOTION : ENABLE_BUTTON_MOTION;
+    }
+
+    return pixels ? ENABLE_PIXEL_MOUSE : ENABLE_MOUSE;
+  }
+
   std::expected<TerminalRasterCapabilities, TerminalError> rasterObservation(TerminalRasterCapabilities result) const {
     if (startupInput_.bytes.size() + startupAfter_.bytes.size() > inputLimit_ ||
         startupInput_.events.size() > eventLimit_) {
@@ -1036,7 +1097,8 @@ private:
     WAIT_QUIESCE,
     VERIFY,
     WAIT_VERIFY,
-    ENABLE_CELL
+    ENABLE_CELL,
+    ENABLE_HOVER
   };
 
   void resetVerification() noexcept {
@@ -1069,7 +1131,7 @@ private:
   }
 
   bool quiescenceConfirmed(bool pixels) const noexcept {
-    const auto selected = buttonMotion_ ? 1002 : 1000;
+    const auto selected = hoverMotion_ ? 1003 : buttonMotion_ ? 1002 : 1000;
 
     for (std::size_t index = 0; index < TRACKING_MODES.size(); ++index) {
       const auto state = trackingStates_[index];
@@ -1125,6 +1187,12 @@ private:
         transition_ = Transition::WAIT_QUIESCE;
       } else if (transition_ == Transition::VERIFY) {
         transition_ = Transition::WAIT_VERIFY;
+      } else if (transition_ == Transition::ENABLE_HOVER) {
+        transition_ = Transition::NONE;
+
+        if (std::exchange(pixelFallbackPending_, false) && !closing_) {
+          return beginCellTransition();
+        }
       } else {
         transition_ = Transition::NONE;
         pixel_ = false;
@@ -1441,12 +1509,10 @@ private:
     confirmed = confirmed && usableStartupMetrics();
 
     if (!confirmed) {
-      return send(std::string(buttonMotion_ ? ENABLE_BUTTON_MOTION : ENABLE_MOUSE) +
-                    (resizeOwned_ ? "\x1b[?2048l" : ""),
-                  setupDeadline);
+      return send(std::string(trackingSequence()) + (resizeOwned_ ? "\x1b[?2048l" : ""), setupDeadline);
     }
 
-    sent = send(buttonMotion_ ? ENABLE_PIXEL_MOTION : ENABLE_PIXEL_MOUSE, setupDeadline);
+    sent = send(trackingSequence(true), setupDeadline);
 
     if (!sent) {
       return sent;
@@ -1512,13 +1578,13 @@ private:
   TerminalDeadline transitionDeadline_{};
   Transition transition_{Transition::NONE};
   bool initialPixel_{}, pixelSupported_{}, resizeOwned_{}, preciseSession_{}, pixel_{}, precisionBoundary_{},
-    controlWriting_{}, framePending_{};
+    controlWriting_{}, framePending_{}, pixelFallbackPending_{};
   std::string restoreBytes_, mouseCleanup_, screenCleanup_, combinedCleanup_, screenSave_, captureCleanup_;
   std::string rasterCleanup_;
   bool rasterProbed_{}, rasterCleanupNeeded_{};
   mutable bool rasterInvalidated_{};
-  bool mouseReporting_{}, buttonMotion_{}, restoreNeeded_{}, captureStarted_{}, screenRestoreNeeded_{}, started_{},
-    closed_{}, closing_{};
+  bool mouseReporting_{}, buttonMotion_{}, hoverMotion_{}, restoreNeeded_{}, captureStarted_{}, screenRestoreNeeded_{},
+    started_{}, closed_{}, closing_{};
   NativeScreenMode screen_;
   bool ownSynchronizedOutput_{};
 };
@@ -1542,6 +1608,14 @@ std::expected<std::unique_ptr<ApplicationTerminal>, TerminalError>
 openNativeApplicationTerminal(NativeTerminalHandles handles, TerminalOptions options,
                               std::chrono::milliseconds modeTimeout, bool mouseReporting, NativeScreenMode screen,
                               bool buttonMotion, NativePointerOptions pointer) {
+  return openNativeApplicationTerminal(handles, options, modeTimeout, mouseReporting, screen, buttonMotion, pointer,
+                                       false);
+}
+
+std::expected<std::unique_ptr<ApplicationTerminal>, TerminalError>
+openNativeApplicationTerminal(NativeTerminalHandles handles, TerminalOptions options,
+                              std::chrono::milliseconds modeTimeout, bool mouseReporting, NativeScreenMode screen,
+                              bool buttonMotion, NativePointerOptions pointer, bool hoverMotion) {
   if (modeTimeout.count() <= 0 || modeTimeout > MAX_MODE_TIMEOUT ||
       options.max_input_bytes > std::string{}.max_size() - 64 || pointer.probeTimeout.count() <= 0 ||
       pointer.probeTimeout > MAX_MODE_TIMEOUT ||
@@ -1571,7 +1645,7 @@ openNativeApplicationTerminal(NativeTerminalHandles handles, TerminalOptions opt
   }
 
   auto terminal = std::make_unique<detail::NativeTerminal>(std::move(*session), options, modeTimeout, mouseReporting,
-                                                           screen, buttonMotion, pointer);
+                                                           screen, buttonMotion, pointer, hoverMotion);
   auto started = terminal->start();
 
   if (!started) {

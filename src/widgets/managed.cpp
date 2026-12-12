@@ -1,6 +1,7 @@
 // Copyright (c) 2026 ttldtor.
 // SPDX-License-Identifier: BSL-1.0
 #include "key_binding_state.hpp"
+#include "line_edit_source.hpp"
 #include "managed_error_helpers.hpp"
 #include "message_box_state.hpp"
 #include "scroll_preparation_state.hpp"
@@ -115,8 +116,8 @@ void retireInactiveActivities(std::vector<std::weak_ptr<ui::detail::SceneActivit
 
 ManagedScene::ManagedScene(Application &app, ManagedOptions options)
     : app_(app), owner_(std::this_thread::get_id()), options_(options), lifetime_(std::make_shared<const bool>(true)),
-      asyncActivities_(0), styles_(app.tree(), managedStyleCapacity(options.maxNodes)), entries_(0), properties_(0),
-      models_(0), errors_(options.diagnostics.maxErrors) {
+      asyncActivities_(0), styles_(app.tree(), managedStyleCapacity(options.maxNodes), {}, app.widthPolicy()),
+      entries_(0), properties_(0), models_(0), errors_(options.diagnostics.maxErrors) {
 }
 
 ManagedError ManagedScene::error(ManagedPhase phase, Node<Widget> node, TreeError cause) {
@@ -426,7 +427,16 @@ std::expected<void, ManagedError> ManagedScene::dismissDialog(Node<Widget> node)
 }
 
 std::expected<void, ManagedError> ManagedScene::dialogCommand(Node<Widget> node, bool opening,
-                                                              DialogDismissReason reason) {
+                                                              DialogDismissReason reason,
+                                                              detail::PassiveDialogGeometry *geometry) {
+  if (!opening) {
+    auto cancelled = cancelPendingThemeSelectorOpen(node);
+
+    if (!cancelled) {
+      return cancelled;
+    }
+  }
+
   auto message = findMessage(node);
   if (opening && message && (!message->current || !message->current->starting || message->current->done)) {
     return std::unexpected(error(ManagedPhase::INPUT, node, TreeError::INVALID_ARGUMENT));
@@ -434,7 +444,7 @@ std::expected<void, ManagedError> ManagedScene::dialogCommand(Node<Widget> node,
 
   FocusReport report(*this);
   const auto before = message ? message->dialog->activationRevision : 0;
-  auto result = changeDialog(node, opening, reason);
+  auto result = changeDialog(node, opening, reason, geometry);
   std::expected<void, ManagedError> full =
     result ? std::expected<void, ManagedError>{} : std::unexpected(report.failure(node, result.error()));
 
@@ -562,6 +572,12 @@ std::expected<void, ManagedError> ManagedScene::remove(Node<Widget> node) {
         return std::unexpected(error(ManagedPhase::CLEANUP, entry->companion, companion.error()));
       }
     }
+  }
+
+  auto tips = removeTooltips(node);
+
+  if (!tips) {
+    return std::unexpected(error(ManagedPhase::CLEANUP, node, tips.error()));
   }
 
   auto removed = app_.tree().remove(node);
@@ -1278,6 +1294,12 @@ std::expected<void, TreeError> ManagedScene::afterDispatch(Application &app) {
                                                                 : TreeError::INVALID_ARGUMENT);
   }
 
+  auto tips = prepareTooltips();
+
+  if (!tips) {
+    return tips;
+  }
+
   auto activities = visitActivities(false);
 
   if (!activities) {
@@ -1867,6 +1889,39 @@ std::expected<void, ManagedError>
 ManagedScene::bind(Node<LineEdit> node, ManagedState<std::string> model,
                    std::function<std::expected<void, TreeError>(LineEditResult)> result,
                    std::shared_ptr<Clipboard> clipboard, std::function<bool(std::string_view)> validate) {
+  return bindEditor(node, model, std::move(result), std::move(clipboard), std::move(validate), std::nullopt);
+}
+
+std::expected<void, ManagedError>
+ManagedScene::bind(Node<MaskedInput> node, ManagedState<std::string> model, InputMask mask,
+                   std::function<std::expected<void, TreeError>(LineEditResult)> result,
+                   std::shared_ptr<Clipboard> clipboard, std::function<bool(std::string_view)> validate) {
+  return bindEditor(node, model, std::move(result), std::move(clipboard), std::move(validate), std::move(mask));
+}
+
+namespace {
+std::expected<LineEditBinding, detail::LineEditSourceFailure>
+bindManagedEditor(std::optional<InputMask> mask, WidgetTree &tree, EventRouter &router, Node<LineEdit> node,
+                  std::shared_ptr<Property<std::string>> model, std::function<void(LineEditResult)> result,
+                  std::shared_ptr<Clipboard> clipboard, std::function<bool(std::string_view)> validate,
+                  LineEditEvents events) {
+  if (mask) {
+    return detail::bindMaskedLineEdit(tree, router, node, std::move(model), std::move(*mask), std::move(result),
+                                      std::move(clipboard), std::move(validate), std::move(events));
+  }
+  auto bound = bindLineEditWithEvents(tree, router, node, std::move(model), std::move(result), std::move(clipboard),
+                                      std::move(validate), std::move(events));
+  return bound ? std::expected<LineEditBinding, detail::LineEditSourceFailure>(std::move(*bound))
+               : std::unexpected(detail::LineEditSourceFailure{bound.error()});
+}
+} // namespace
+
+std::expected<void, ManagedError>
+ManagedScene::bindEditor(Node<LineEdit> node, ManagedState<std::string> model,
+                         std::function<std::expected<void, TreeError>(LineEditResult)> result,
+                         std::shared_ptr<Clipboard> clipboard, std::function<bool(std::string_view)> validate,
+                         std::optional<InputMask> maskPolicy) {
+  const auto lifetime = std::weak_ptr<const void>(lifetime_);
   ui::detail::SetupFailureScope mask({}, nullptr, nullptr);
   decltype(result) incomingResult;
   decltype(validate) incomingValidate;
@@ -1899,8 +1954,8 @@ ManagedScene::bind(Node<LineEdit> node, ManagedState<std::string> model,
   }
 
   try {
-    auto bound = bindLineEditWithEvents(
-      app_.tree(), app_.router(), node, *property,
+    auto bound = bindManagedEditor(
+      std::move(maskPolicy), app_.tree(), app_.router(), node, *property,
       [this, node, lifetime = std::weak_ptr(lifetime_), feedback,
        result = ui::detail::currentSceneCallback(facadeContext(), std::move(incomingResult))](LineEditResult receipt) {
         const auto report = [this, node, &lifetime, feedback, &receipt,
@@ -1926,6 +1981,7 @@ ManagedScene::bind(Node<LineEdit> node, ManagedState<std::string> model,
             failure.async = receipt.async;
             failure.background = receipt.background;
             failure.text = receipt.text;
+            failure.mask = receipt.mask;
 
             if (receipt.operation) {
               failure.operation = receipt.operation;
@@ -2007,8 +2063,14 @@ ManagedScene::bind(Node<LineEdit> node, ManagedState<std::string> model,
           }
         }});
 
+    if (lifetime.expired()) {
+      return std::unexpected(error(ManagedPhase::BIND, node, TreeError::CLOSED));
+    }
+
     if (!bound) {
-      return std::unexpected(error(ManagedPhase::BIND, node, bound.error()));
+      auto failure = error(ManagedPhase::BIND, node, bound.error().cause);
+      failure.mask = bound.error().mask;
+      return std::unexpected(failure);
     }
 
     bound->commandFeedback(std::move(feedback));
@@ -2734,7 +2796,14 @@ std::expected<void, TreeError> ManagedScene::prepare(Application &app, CellSize)
 
         if (status) {
           if (auto *edit = std::get_if<LineEditBinding>(&entry->binding)) {
-            status = edit->sync(*focused);
+            auto synced = detail::LineEditSourceAccess::sync(*edit, *focused);
+            if (!synced && synced.error().mask) {
+              auto failure = error(ManagedPhase::PREPARE, entry->node, synced.error().cause);
+              failure.mask = synced.error().mask;
+              remember(failure);
+              return std::unexpected(bridge(failure));
+            }
+            status = synced ? std::expected<void, TreeError>{} : std::unexpected(synced.error().cause);
           } else if (auto *password = std::get_if<PasswordBinding>(&entry->binding)) {
             auto synced = password->sync(*focused);
 
@@ -2941,6 +3010,60 @@ std::expected<void, TreeError> ManagedScene::prepareViews(Application &app, cons
     return std::unexpected(TreeError::INVALID_ARGUMENT);
   }
 
+  // Opening may notify focus callbacks and invalidate this completed layout. Keep this pass unguarded until
+  // the one pending attempt has finished, then let Application capture the new layout before preparing views.
+  const auto lifetime = std::weak_ptr<const void>(lifetime_);
+  auto pending = preparePendingThemeSelectorOpen();
+
+  if (!pending) {
+    const auto failure = pending.error();
+    const auto cause = bridge(failure);
+
+    if (!lifetime.expired() && !focusReported(failure)) {
+      remember(failure, failure.operationOrigin.value_or(std::source_location::current()));
+    }
+
+    return std::unexpected(cause);
+  }
+
+  if (lifetime.expired() || closed_) {
+    return {};
+  }
+
+  if (*pending) {
+    // Even a reported failed opening skipped the view hooks; resume them only with a fresh completed layout.
+    return app_.tree().invalidate(app_.root(), Invalidation::LAYOUT);
+  }
+
+  if (tooltips_) {
+    auto before = app_.tree().geometryRevision();
+
+    if (!before) {
+      return std::unexpected(before.error());
+    }
+
+    auto tips = prepareTooltips();
+
+    if (!tips) {
+      return tips;
+    }
+
+    if (lifetime.expired() || closed_) {
+      return {};
+    }
+
+    auto after = app_.tree().geometryRevision();
+
+    if (!after) {
+      return std::unexpected(after.error());
+    }
+
+    if (*before != *after) {
+      // A passive opening changed layout. Every view must receive the next completed snapshot.
+      return {};
+    }
+  }
+
   struct Preparing {
     bool &flag;
 
@@ -3035,6 +3158,12 @@ std::expected<bool, TreeError> ManagedScene::input(Application &app, const Input
   }
 
   try {
+    auto tips = tooltipInput(event);
+
+    if (!tips) {
+      return std::unexpected(tips.error());
+    }
+
     // Pin the callback even if it replaces the interceptor or closes its subtree.
     const auto activityCount = asyncActivities_.size();
     const auto activityRevision = activityRevision_;
@@ -3155,6 +3284,7 @@ std::expected<void, ManagedError> ManagedScene::close() {
     dataStateOwner_->scene = nullptr;
   }
   dataStateOwner_.reset();
+  tooltips_.reset();
   retireDialogs();
   retireNotifications();
 

@@ -95,6 +95,27 @@ std::expected<void, ManagedError> ThemeSelectorAccess::command(const std::shared
   return target->scene->changeThemeSelector(*record, command, index, origin);
 }
 
+void ThemeSelectorAccess::report(const std::shared_ptr<ThemeSelectorTarget> &observation, const ManagedError &failure,
+                                 std::source_location origin) {
+  const auto target = observation;
+  SelectorGuard reporting(target->transition);
+
+  if (target->lifetime.expired()) {
+    return;
+  }
+
+  auto record = target->record.lock();
+
+  if (!record || record->retired || target->scene->closed_ ||
+      !target->scene->boundary(ManagedPhase::INPUT, record->dialog->root)) {
+    return;
+  }
+
+  if (!ManagedScene::focusReported(failure)) {
+    (void)target->scene->reportError(failure, {}, failure.operationOrigin.value_or(origin));
+  }
+}
+
 void ThemeSelectorAccess::interactive(const std::shared_ptr<ThemeSelectorTarget> &target, SelectorCommand command,
                                       std::size_t index) {
   const auto origin = std::source_location::current();
@@ -103,30 +124,17 @@ void ThemeSelectorAccess::interactive(const std::shared_ptr<ThemeSelectorTarget>
   const auto completed = target->last;
   // Reporting is part of the same user command; an observer cannot begin another delivery.
   SelectorGuard reporting(target->transition);
-  const auto report = [&](const ManagedError &failure) {
-    if (target->lifetime.expired()) {
-      return;
-    }
-    auto record = target->record.lock();
-    if (!record || record->retired || target->scene->closed_ ||
-        !target->scene->boundary(ManagedPhase::INPUT, record->dialog->root)) {
-      return;
-    }
-    if (!ManagedScene::focusReported(failure)) {
-      (void)target->scene->reportError(failure, {}, failure.operationOrigin.value_or(origin));
-    }
-  };
   if (completed && completed != previous) {
     if (completed->callbackError && !target->callbackReported) {
       target->callbackReported = true;
-      report(*completed->callbackError);
+      report(target, *completed->callbackError, origin);
     }
     if (completed->closeError && !target->closeReported) {
       target->closeReported = true;
-      report(*completed->closeError);
+      report(target, *completed->closeError, origin);
     }
   } else if (!result) {
-    report(result.error());
+    report(target, result.error(), origin);
   }
 }
 
@@ -480,6 +488,7 @@ void ManagedScene::retireThemeSelector() noexcept {
   if (!closed_ && !record->retired && eligible && *eligible) {
     return;
   }
+  record->pendingOpen.reset();
   record->retired = true;
   record->receiver->retired = true;
   if (record->target->record.lock() == record) {
@@ -625,7 +634,7 @@ std::expected<void, ManagedError> ManagedScene::attachThemeSelector(const std::o
       info.owner = root_;
       info.ownerLifetime_ = openingLifetime;
       auto bound = onKey(ui::press(*record->shortcut), std::move(info), [target = record->target] {
-        ui::detail::ThemeSelectorAccess::interactive(target, SelectorCommand::OPEN);
+        ui::detail::ThemeSelectorAccess::interactive(target, SelectorCommand::REQUEST_OPEN_REPORTED);
       });
       if (!bound) {
         return std::unexpected(bound.error());
@@ -710,6 +719,98 @@ std::expected<void, ManagedError> ManagedScene::prepareThemeSelector() {
   return {};
 }
 
+std::expected<void, ManagedError> ManagedScene::cancelPendingThemeSelectorOpen(Node<Widget> node) {
+  const auto record = themeSelector_;
+
+  if (!record || record->dialog->root != node || !record->pendingOpen) {
+    return {};
+  }
+
+  const auto host = record->dialog->host.lock();
+
+  if (record->busy || record->target->transition || dialogOperation_ || collectingDialogs_ || mountDepth_ ||
+      coldMountPending_ || app_.router().state_->deliveringFocus || (host && host->operating)) {
+    return std::unexpected(error(ManagedPhase::INPUT, node, TreeError::WOULD_BLOCK));
+  }
+
+  record->pendingOpen.reset();
+
+  return {};
+}
+
+std::expected<bool, ManagedError> ManagedScene::preparePendingThemeSelectorOpen() {
+  const auto lifetime = std::weak_ptr<const void>(lifetime_);
+  const auto record = themeSelector_;
+
+  retireThemeSelector();
+
+  if (lifetime.expired() || !record || themeSelector_ != record || record->retired || !record->pendingOpen) {
+    return false;
+  }
+
+  const auto request = std::exchange(record->pendingOpen, std::nullopt);
+  const auto origin = request->origin;
+  const auto target = record->target;
+  const auto root = record->dialog->root;
+  const auto model = record->modelRecord.lock();
+  const auto host = record->dialog->host.lock();
+
+  // Removal/replacement revokes admission, rather than opening a replacement view or diagnosing abandoned work.
+  if (!record->attached || record->dialog->retired || !target->published || target->lifetime.expired() ||
+      target->record.lock() != record || !model || model != themeSelection_ || model->selector.lock() != record ||
+      !host || host->retired || dialogs_ != host || !app_.tree().inputParent(host->root)) {
+    return false;
+  }
+
+  auto parent = app_.tree().inputParent(root);
+
+  if (!parent || *parent != host->root) {
+    return false;
+  }
+
+  const auto failed = [&](ManagedError failure) -> std::expected<bool, ManagedError> {
+    failure.operation = "ThemeSelector";
+    failure.operationOrigin = origin;
+
+    if (request->reportOnly) {
+      ui::detail::ThemeSelectorAccess::report(target, failure, origin);
+
+      return true;
+    }
+
+    return std::unexpected(failure);
+  };
+
+  if (record->busy || target->transition) {
+    return failed(selectorError(root.id(), TreeError::WOULD_BLOCK, origin));
+  }
+
+  try {
+    auto opened = changeThemeSelector(record, SelectorCommand::OPEN, 0, origin);
+
+    if (!opened) {
+      return failed(opened.error());
+    }
+
+    if (lifetime.expired() || record->retired || themeSelector_ != record || target->record.lock() != record) {
+      return true;
+    }
+
+    // Application recaptures layout without rerunning prepare(); publish this selector's current presentation now.
+    auto refreshed = prepareThemeSelector();
+
+    if (!refreshed) {
+      return failed(refreshed.error());
+    }
+
+    return true;
+  } catch (const std::bad_alloc &) {
+    return failed(selectorError(root.id(), TreeError::NO_MEMORY, origin));
+  } catch (...) {
+    return failed(selectorError(root.id(), TreeError::CALLBACK_FAILED, origin));
+  }
+}
+
 std::expected<void, ManagedError>
 ManagedScene::changeThemeSelector(const std::shared_ptr<detail::ThemeSelectorRecord> &record, SelectorCommand command,
                                   std::size_t index, std::source_location origin) {
@@ -718,6 +819,13 @@ ManagedScene::changeThemeSelector(const std::shared_ptr<detail::ThemeSelectorRec
   const auto root = record->dialog->root;
   const auto lifetime = std::weak_ptr<const void>(lifetime_);
   const auto target = record->target;
+  const bool cancelledPending =
+    record->pendingOpen && (command == SelectorCommand::CANCEL || command == SelectorCommand::KEEP);
+
+  if (cancelledPending) {
+    record->pendingOpen.reset();
+  }
+
   const auto model = record->modelRecord.lock();
   if (!model) {
     return std::unexpected(selectorError(root.id(), TreeError::CLOSED, origin));
@@ -738,16 +846,59 @@ ManagedScene::changeThemeSelector(const std::shared_ptr<detail::ThemeSelectorRec
     }
   };
   try {
-    if (command == SelectorCommand::OPEN) {
+    if (command == SelectorCommand::REQUEST_OPEN || command == SelectorCommand::REQUEST_OPEN_REPORTED) {
+      const auto host = record->dialog->host.lock();
+
+      if (dialogOperation_ || collectingDialogs_ || mountDepth_ || coldMountPending_ ||
+          app_.router().state_->deliveringFocus || (host && host->operating)) {
+        return std::unexpected(selectorError(root.id(), TreeError::WOULD_BLOCK, origin));
+      }
+
+      if (record->pendingOpen) {
+        return {};
+      }
+    }
+
+    if (command == SelectorCommand::OPEN || command == SelectorCommand::REQUEST_OPEN ||
+        command == SelectorCommand::REQUEST_OPEN_REPORTED) {
       if (!record->dialog->open) {
         auto host = record->dialog->host.lock();
         auto geometry =
           host ? app_.tree().observeGeometry(host->root)
                : std::expected<WidgetTree::GeometryObservation, TreeError>(std::unexpected(TreeError::STALE_NODE));
-        if (!geometry || !geometry->geometry.valid) {
-          return std::unexpected(
-            selectorError(root.id(), geometry ? TreeError::INVALID_GEOMETRY : geometry.error(), origin));
+        if (!geometry) {
+          return std::unexpected(selectorError(root.id(), geometry.error(), origin));
         }
+
+        if (!geometry->geometry.valid) {
+          if (command == SelectorCommand::OPEN) {
+            return std::unexpected(selectorError(root.id(), TreeError::INVALID_GEOMETRY, origin));
+          }
+
+          auto parent = app_.tree().inputParent(root);
+
+          if (!host || host->retired || !host->ready || dialogs_ != host || record->dialog->retired || !parent ||
+              *parent != host->root || themeSelector_ != record || themeSelection_ != model) {
+            return std::unexpected(selectorError(root.id(), parent ? TreeError::CLOSED : parent.error(), origin));
+          }
+
+          auto invalidated = app_.tree().invalidate(host->root, Invalidation::LAYOUT);
+
+          if (!invalidated) {
+            return std::unexpected(selectorError(root.id(), invalidated.error(), origin));
+          }
+
+          if (lifetime.expired() || record->retired) {
+            return std::unexpected(selectorError(root.id(), TreeError::CLOSED, origin));
+          }
+
+          record->pendingOpen.emplace(origin, command == SelectorCommand::REQUEST_OPEN_REPORTED);
+
+          return {};
+        }
+
+        // A synchronous open with fresh geometry supersedes the independently admitted request, including failure.
+        record->pendingOpen.reset();
         // Existing Dialog geometry computes the usable margin/caps before modal publication.
         auto available = Dialog(record->dialog->options).childAvailable(geometry->geometry.surface.size());
         if (!available || available->width < MINIMUM_SELECTOR_PANEL.width ||
@@ -766,6 +917,8 @@ ManagedScene::changeThemeSelector(const std::shared_ptr<detail::ThemeSelectorRec
           }
         }
       }
+      record->pendingOpen.reset();
+
       auto focus = record->buttons.empty() ? Node<Widget>(record->apply)
                                            : Node<Widget>(record->buttons[record->selected.value_or(0)]);
       record->dialog->initialFocus = focus;
@@ -774,7 +927,7 @@ ManagedScene::changeThemeSelector(const std::shared_ptr<detail::ThemeSelectorRec
       refresh();
       return opened;
     }
-    if (!record->dialog->open) {
+    if (!record->dialog->open && !cancelledPending) {
       return std::unexpected(selectorError(root.id(), TreeError::CLOSED, origin));
     }
     if (command == SelectorCommand::SELECT) {
@@ -882,6 +1035,12 @@ ThemeSelectorRef::ThemeSelectorRef() : target_(std::make_shared<detail::ThemeSel
 
 std::expected<void, ManagedError> ThemeSelectorRef::open(std::source_location origin) const {
   return detail::ThemeSelectorAccess::command(target_, portals::detail::ThemeSelectorCommand::OPEN, 0, origin);
+}
+
+std::expected<void, ManagedError> ThemeSelectorRef::requestOpen(std::source_location origin) const {
+  const auto target = target_;
+
+  return detail::ThemeSelectorAccess::command(target, portals::detail::ThemeSelectorCommand::REQUEST_OPEN, 0, origin);
 }
 
 std::expected<void, ManagedError> ThemeSelectorRef::preview(std::string_view id, std::source_location origin) const {

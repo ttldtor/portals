@@ -96,4 +96,3 @@ renderer, writer и worker pool не добавляются.
 intent также может начать подготовку. Hide/remove отменяют scoped waiter без join
 workers. Paint выводит только clipped Canvas::image committed immutable tile,
 без metadata, decode, resample, I/O и ожидания worker.
-

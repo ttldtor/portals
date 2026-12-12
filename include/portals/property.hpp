@@ -281,7 +281,9 @@ private:
     bool changed{};
   };
 
-  template <class Value> std::expected<PreparedChange, TreeError> prepareChange(Value &&value) {
+  // A new navigation source incarnation renews its owning snapshot even when the
+  // logical payload compares equal. Public set operations always keep ordinary equality semantics.
+  template <class Value> std::expected<PreparedChange, TreeError> prepareChange(Value &&value, bool renew = false) {
     auto state = state_;
 
     if (state->owner != std::this_thread::get_id()) {
@@ -298,7 +300,7 @@ private:
     auto previous = state->current;
 
     try {
-      if (previous->value == value) {
+      if (!renew && previous->value == value) {
         if (auto *recorder = state->tree.diagnostics(); recorder && recorder->enabled()) {
           const auto id = state->target.id();
 

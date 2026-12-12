@@ -119,6 +119,8 @@ struct ResourceNode {
   std::vector<std::size_t> gridChildren = std::vector<std::size_t>(0);
   std::size_t offset{};
   std::size_t textOffset{};
+  std::size_t tooltipOffset{};
+  bool hasTooltip{};
   bool resourceText{};
   bool hasText{};
 

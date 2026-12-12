@@ -58,8 +58,8 @@ TerminalDeadline deadlineAt(SchedulerTime time) {
 
 class SurfacePaint final : public PaintContext {
 public:
-  SurfacePaint(NodeGeometry geometry, std::vector<RenderCommand> &commands, std::size_t limit)
-      : geometry_(geometry), commands_(commands), limit_(limit) {
+  SurfacePaint(NodeGeometry geometry, CellRect decorationClip, std::vector<RenderCommand> &commands, std::size_t limit)
+      : geometry_(geometry), decorationClip_(decorationClip), commands_(commands), limit_(limit) {
   }
 
   std::expected<void, TreeError> submit(std::span<const RenderCommand> commands) override {
@@ -95,7 +95,22 @@ public:
               return std::unexpected(TreeError::INVALID_GEOMETRY);
             }
 
-            commands_.emplace_back(FillCommand{*area, clip->intersection(geometry_.clip), value.style, value.z});
+            if constexpr (std::same_as<std::decay_t<decltype(value)>, FillCommand>) {
+              commands_.emplace_back(FillCommand{*area, clip->intersection(geometry_.clip), value.style, value.z});
+            } else {
+              const auto occluder = value.occluder.translated(geometry_.surface.origin());
+
+              if (!occluder) {
+                return std::unexpected(TreeError::INVALID_GEOMETRY);
+              }
+
+              auto shadow = value;
+
+              shadow.area = *area;
+              shadow.clip = clip->intersection(decorationClip_);
+              shadow.occluder = *occluder;
+              commands_.emplace_back(shadow);
+            }
           }
 
           return {};
@@ -112,6 +127,7 @@ public:
 
 private:
   NodeGeometry geometry_;
+  CellRect decorationClip_;
   std::vector<RenderCommand> &commands_;
   std::size_t limit_;
 };
@@ -123,7 +139,7 @@ void paintTree(WidgetTree &tree, Node<Widget> node, std::vector<RenderCommand> &
     return;
   }
 
-  SurfacePaint sink(snapshot.geometry, commands, limit);
+  SurfacePaint sink(snapshot.geometry, snapshot.decorationClip.value_or(snapshot.geometry.clip), commands, limit);
 
   require(tree.paint(node, sink));
 
@@ -140,7 +156,8 @@ void paintSceneTree(WidgetTree &tree, Node<Widget> node, SceneFrame &frame) {
   }
 
   std::optional<SceneError> error;
-  detail::SurfaceScenePaint sink(snapshot.geometry, frame, error);
+  detail::SurfaceScenePaint sink(snapshot.geometry, snapshot.decorationClip.value_or(snapshot.geometry.clip), frame,
+                                 error);
   auto painted = tree.paint(node, sink);
 
   if (error) {
@@ -692,7 +709,7 @@ struct Application::State::Run {
   DiagnosticContext pendingContext;
   std::size_t byteOffset{}, eventOffset{};
   SchedulerTime arrival{}, nextFrame{};
-  bool ending{}, finished{}, drain{};
+  bool ending{}, finished{}, drain{}, hoverMotionEnabled{};
   const std::uint32_t frameInterval;
 
   ~Run() {
@@ -1015,6 +1032,12 @@ struct Application::State::Run {
 
       require(scene.afterDispatch(app));
       app.prepareBackground(scene, state.ready != nullptr);
+
+      if (!state.stop.stop_requested() && !hoverMotionEnabled && scene.requiresHoverMotion()) {
+        hoverMotionEnabled =
+          require(state.ready ? state.ready->enableHoverMotion() : state.legacy->enableHoverMotion());
+      }
+
       serviceStreams();
     }
 
@@ -1701,12 +1724,24 @@ bool ApplicationScene::usesGeometrySnapshot() const noexcept {
   return false;
 }
 
+bool ApplicationScene::requiresHoverMotion() const noexcept {
+  return false;
+}
+
 bool ApplicationScene::requiresPointerMotion() const noexcept {
   return false;
 }
 
 std::expected<void, TerminalError> ApplicationTerminal::protocol(const InputProtocolEvent &) {
   return {};
+}
+
+std::expected<bool, TerminalError> ApplicationTerminal::enableHoverMotion() {
+  return true;
+}
+
+std::expected<bool, TerminalError> ApplicationReadyTerminal::enableHoverMotion() {
+  return true;
 }
 
 std::optional<TerminalWrite> ApplicationTerminal::progressOutput(TerminalDeadline, std::stop_token) {
@@ -2053,7 +2088,7 @@ std::expected<ApplicationStats, ApplicationError> Application::run(ApplicationSc
 
     auto opened = openNativeApplicationTerminal(handles, state_->options.terminal, state_->options.outputSlice,
                                                 state_->options.nativeMouseReporting, state_->options.nativeScreen,
-                                                buttonMotion, pointer);
+                                                buttonMotion, pointer, scene.requiresHoverMotion());
 
     if (!opened) {
       state_->ran = true;

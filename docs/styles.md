@@ -410,3 +410,165 @@ that every preceding failure leaves revision, styles and invalidation intact.
 ## Per-control references
 
 The [gallery styling index](widget-gallery.md#control-styling-index) links to each control's paint roles, defaults, configuration-only settings and PSS examples. The shared grammar above does not imply that every control paints every state or implements every part.
+
+## Shadows independent of frames {#styles-shadows}
+
+A shadow is an optional effect around a control's allocated rectangle. It can
+belong to a label, button or panel without adding a frame. It does not enlarge
+the control, participate in hit testing or change keyboard navigation.
+
+Use an existing reference for a compact default:
+
+```cpp
+return ui::scene(ui::label(note, "A note").width(28).height(4))
+  | ui::theme(nordTheme())
+  | ui::shadow(note)
+  | ui::onKey(key::F10, ui::quit)
+  | ui::runApp();
+```
+
+The fragment assumes `ui::Ref<Label> note` and `using namespace portals`.
+`ui::shadow(note)` enables overlay mode and inherits lower-priority color,
+offset and opacity declarations. Override only the parts you need:
+
+```cpp
+| ui::shadow(note, {.offsetX = 1, .color = RgbColor{24, 30, 40}, .opacity = 35})
+```
+
+For managed dialogs, style the visible `.dialog-panel` with PSS; the dialog
+reference identifies the structural root, whose bounds are not a visible panel.
+The [complete document-desk program](examples/guide_shadows.cpp) includes the
+references, shared popup actions, two themes and terminal cleanup:
+
+\include guide_shadows.cpp
+
+![Shadows in Nord](images/shadows-dark.gif)
+
+![Shadows in Latte](images/shadows-light.gif)
+
+The same settings work through a PSS layer applied to controls created by code
+or loaded from a scene. Native `StyleDeclarations::shadow` provides the typed
+sparse declaration form.
+
+| PSS property | Values | Default after enabling |
+| --- | --- | --- |
+| `shadow` | `none`, `overlay`, `solid`; `false`/`true` alias none/overlay | Disabled unless requested |
+| `shadow-offset-x` | Signed 32-bit columns | `2` |
+| `shadow-offset-y` | Signed 32-bit rows | `1` |
+| `shadow-color` | `#RRGGBB` | `#000000` |
+| `shadow-opacity` | Integer percentage, 0–100 | `50` |
+
+```css
+#note {
+  shadow: overlay;
+  shadow-offset-x: 2;
+  shadow-offset-y: 1;
+  shadow-color: #000000;
+  shadow-opacity: 50;
+}
+```
+
+`overlay` blends known foreground and background colors while retaining text
+and attributes. Terminal-default RGB values are unavailable to the application;
+absent colors stay absent. A theme supplies explicit colors for a predictable
+preview. `solid` replaces covered whole graphemes with spaces on
+`shadow-color`; it does not use opacity.
+
+Offsets and appearance are state-independent. Part declarations do not enable
+a shadow: request `shadow: overlay` or `shadow: solid` explicitly.
+The runtime PSS parser and scoped `ui::shadow` stage support these properties;
+the constant-evaluated PSS/typed expression DSL does not yet expose them.
+
+Shadows use the ancestor content clip and terminal bounds. Layout retains its
+ordinary spacing; a shadow can be covered by a later-painted sibling. A whole
+wide grapheme crossing the clip or caster edge remains unchanged. Popup panels
+paint their shadows individually in cascade order.
+
+Native frame owners must handle the additional owning `ShadowCommand` and use
+`NodeSnapshot::decorationClip` for that command, retaining the ordinary clip for
+text and fills. `Widget::paintShadow` lets a custom multi-part control choose
+its actual casters. Rebuild native consumers after this interface change.
+
+### Textured shadows {#styles-shadow-textures}
+
+Use a texture to draw a repeated cell pattern instead of a plain shadow:
+
+```cpp
+| ui::shadow(note, {.mode = ShadowMode::SOLID,
+                    .color = RgbColor{105, 119, 131},
+                    .texture = ShadowTexture::checkerboard()})
+```
+
+The built-in `ShadowTexture` factories are `light`, `medium`, `dense`, `dots`,
+`checkerboard`, `slash` and `backslash`. Each supplies Unicode and ASCII forms.
+`light`, `medium` and `dense` repeat `░`, `▒` and `▓` without gaps between
+cells; their ASCII forms repeat `.`, `:` and `#`. These continuous patterns
+provide three shade densities. `dots` repeats fine Braille grain (`⢕⡪`, `⡪⢕`),
+with `:;`, `;:` as its ASCII map; neither form leaves empty-cell gaps.
+`checkerboard` alternates selected and transparent cells. `slash` and `backslash`
+repeat diagonal strokes. Custom rows can provide another pattern, for example
+`"╳" / "x"`. Fully selected patterns have the same overlay mask; their different
+glyph shapes are visible in solid mode.
+
+The normal `glyph-profile: ascii` selection chooses the ASCII form. Other
+profiles try the Unicode tile, then ASCII if the captured width policy rejects
+its one-cell glyphs. Textures provide these two maps, without an additional
+Nerd Font map; both admission fallback choices therefore reach ASCII after
+Unicode rejection. This does not detect installed fonts.
+
+In PSS, `shadow-texture` takes a preset name, `none`, or quoted rows separated
+by commas. An optional `/` introduces the ASCII rows of the same tile:
+
+```css
+#note {
+  shadow: solid;
+  shadow-color: #697783;
+  shadow-texture: "░ ", " ░" / ". ", " .";
+}
+```
+
+Rows must form a rectangle of one-cell graphemes. An ASCII space is a transparent
+hole; a non-space cell is selected. Both forms must have the same dimensions and
+holes. Invalid UTF-8, controls, wide glyphs, ragged rows and mismatching masks are
+errors. Without explicit ASCII rows, custom patterns use `#` for selected cells.
+Typed code creates an owning custom source with `ShadowTexture::fromRows` and
+checks its `std::expected` result. The factory copies caller-provided rows;
+subsequent changes to those strings do not change the texture.
+
+`solid` textures draw glyphs in `shadow-color`, retain the underlying background
+and ignore opacity. `overlay` textures use only the cell mask: selected cells tint
+existing colors, preserving text and attributes. For example, slash and backslash
+have the same fully selected overlay mask; their glyph shapes matter in solid
+mode. `shadow-texture: none` removes only the texture, retaining the ordinary
+shadow mode and colors. Set `shadow: none` to disable the entire effect.
+
+The tile origin follows the full shifted caster, before clipping. A wide underlying
+grapheme remains unchanged if any of its cells is a hole, outside the shadow area
+or clip, or inside the caster. Textures do not change layout, focus or hit testing;
+leave spacing when the shadow should remain visible between neighboring controls.
+
+The [complete texture comparison](examples/guide_shadow_textures.cpp) displays all
+presets and custom Unicode/ASCII tiles with live theme selection:
+
+\include guide_shadow_textures.cpp
+
+![Textured shadows in Nord](images/shadow-textures-dark.gif)
+
+![Textured shadows in Latte](images/shadow-textures-light.gif)
+
+Preparation owns and validates the tile before style publication. Normal shadows
+continue to use `ShadowCommand`; textured shadows use `TexturedShadowCommand`,
+which owns a shared immutable payload. Custom native frame collectors must handle
+both alternatives, translate the full `area` and `occluder`, and apply the ancestor
+`NodeSnapshot::decorationClip`. Do not intersect `area` before rendering: that would
+restart the pattern. `renderFullFrame` checks tile policy and byte limits even for
+offscreen commands. Native applications using a non-default width policy should
+supply it as the fourth `StyleEngine` constructor argument; managed scenes do this
+automatically. Rebuild native consumers after changing the render command variant.
+
+For native typed rules, set scalar leaves on `rule.declarations.shadow` and assign
+`rule.shadowTexture = ShadowTexture::dots()`. The scalar field uses
+`ShadowAppearanceDeclarations`, which remains a literal type for compile-time PSS.
+Code that explicitly assigned a named `ShadowDeclarations` value to that field
+must use the scalar type instead; brace initialization of scalar leaves is unchanged.
+The scoped `ui::shadow` helper continues to take the complete `ShadowDeclarations`.

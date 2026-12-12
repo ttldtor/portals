@@ -13,7 +13,7 @@ int main() {
       ui::column(
         ui::label("Preview palettes while editing. Apply saves the current choice; Cancel restores it."),
         ui::lineEdit("Keep typing while a theme is prepared"),
-        ui::button("Themes", [selector] { return selector.open(); }),
+        ui::button("Themes", [selector] { return selector.requestOpen(); }),
         ui::label("Ctrl+K, Ctrl+T opens Themes. F10 exits.")),
       ui::themeSelector(selector, {
         {"nord", "Nord", nordTheme},

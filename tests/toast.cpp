@@ -26,6 +26,56 @@ void visualReference() {
         "service retires with its layer while owning post identity survives");
 }
 
+void framedBody() {
+  Fixture f;
+  ui::Ref<Column> body;
+  ui::Ref<Border> border;
+
+  take(ui::mount(
+    *f.scene,
+    ui::notifications(f.wrapper, f.center,
+                      ui::vbox(ui::label("Body")).reference(body).height(12).framed(border, "rounded", "Messages"))));
+  check(body.node() != Node<Column>{} && border.node() != Node<Border>{},
+        "framed body publishes native and frame refs");
+  check(take(f.app->tree().inspect(body.node())).parent == border.node(), "native body remains inside its frame");
+  check(take(f.app->tree().inspect(border.node())).parent == f.wrapper.node(), "frame is the notification host child");
+  const auto record = take(ui::detail::NotificationAccess::lock(f.center));
+
+  check(record->body == border.node() && take(f.app->tree().inspect(record->root)).parent == f.wrapper.node(),
+        "notifications retain the structural body and a sibling notification layer");
+  const auto receipt = take(f.center.post(ui::toast("Framed message", {.duration = std::nullopt})));
+
+  f.frame();
+  check(receipt.status == ToastPostStatus::ACCEPTED_VISIBLE && f.snapshot()->items.front().firstPresented,
+        "framed body presents notifications normally");
+  take(f.scene->remove(body.node()));
+  check(f.snapshot()->items.size() == 1, "native body removal does not retire the notification service");
+  take(f.scene->remove(f.wrapper.node()));
+  check(treeCause(f.center.snapshot().error(), TreeError::STALE_NODE), "wrapper removal retires framed notifications");
+}
+
+void framedBodyRollback() {
+  Fixture f;
+  ui::Ref<Column> body;
+  ui::Ref<Border> border;
+  const auto recipe = [&] {
+    return ui::notifications(
+      f.wrapper, f.center,
+      ui::vbox(ui::label("Body")).reference(body).height(12).framed(border, "rounded", "Messages"));
+  };
+  const auto before = take(f.app->tree().inspect(f.app->root())).children.size();
+  const auto failed = ui::mount(*f.scene, ui::vbox(recipe(), ui::label("Invalid sibling").framed("unknown-pattern")));
+
+  check(!failed, "later invalid sibling rejects the complete notification transaction");
+  check(body.node() == Node<Column>{} && border.node() == Node<Border>{} && f.wrapper.node() == Node<Overlay>{},
+        "failed transaction publishes neither native body, frame nor wrapper");
+  check(take(f.app->tree().inspect(f.app->root())).children.size() == before, "failed mount leaves no subtree");
+  take(ui::mount(*f.scene, recipe()));
+  (void)take(f.center.post(ui::toast("Retry", {.duration = std::nullopt})));
+  f.frame();
+  check(f.snapshot()->items.front().firstPresented, "rollback releases the center and refs for a valid retry");
+}
+
 void boundedQueue() {
   Fixture f;
   f.mount();
@@ -452,6 +502,8 @@ int main() try {
   declarativeConstructionParity();
   scopedDefaultsAndLegacyOverlayVariant();
   visualReference();
+  framedBody();
+  framedBodyRollback();
   boundedQueue();
   dedupAndValidation();
   affinityAndIdentity();

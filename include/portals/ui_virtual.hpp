@@ -277,24 +277,29 @@ Description<VirtualList<T>> virtualList(ManagedModel<T> model, std::type_identit
 /// @param policy Owning viewport constraints; explicit values override the family default.
 /// @param prepared Owning provider callback after preparation, including retries. Empty
 /// rejects pending work with INVALID_ARGUMENT. Explicit reference captures remain borrowed.
+/// @param traces Additional owning ready-value projections from the same model.
+/// @param color Optional owning primary-style projection, invoked only during preparation.
 /// @return Single-use recipe with automatic style/preparation and no input binding.
 /// Capture construction may throw; mount preserves typed errors and subtree rollback.
 template <class T>
-Description<Chart<T>> chart(ManagedModel<T> model, std::type_identity_t<ManagedChartAccessor<T>> accessor,
-                            ChartOptions options = {}, ManagedChartOrigin first = {},
-                            std::type_identity_t<ManagedViewHandler<T>> prepared = {},
-                            SizePolicy policy = DEFAULT_VIEWPORT_POLICY) {
+Description<Chart<T>>
+chart(ManagedModel<T> model, std::type_identity_t<ManagedChartAccessor<T>> accessor, ChartOptions options = {},
+      ManagedChartOrigin first = {}, std::type_identity_t<ManagedViewHandler<T>> prepared = {},
+      SizePolicy policy = DEFAULT_VIEWPORT_POLICY, std::vector<ChartTrace<T>> traces = std::vector<ChartTrace<T>>(0),
+      std::function<CellStyle(const T &)> color = {}) {
   auto description = detail::Access::cold<Chart<T>>(
-    [model, accessor = std::move(accessor), options, first = std::move(first), prepared = std::move(prepared),
-     policy](ManagedScene &scene, Node<Widget> parent,
-             detail::MountContext &context) mutable -> std::expected<Node<Chart<T>>, ManagedError> {
+    [model, accessor = std::move(accessor), options, first = std::move(first), prepared = std::move(prepared), policy,
+     traces = std::move(traces),
+     color = std::move(color)](ManagedScene &scene, Node<Widget> parent,
+                               detail::MountContext &context) mutable -> std::expected<Node<Chart<T>>, ManagedError> {
       auto effective = detail::controlChartOptions(*context.controlSettings, options);
 
       if (!effective) {
         return std::unexpected(detail::error(parent, effective.error()));
       }
 
-      return scene.chart(parent, model, std::move(accessor), *effective, std::move(first), std::move(prepared), policy);
+      return scene.chart(parent, model, std::move(accessor), *effective, std::move(first), std::move(prepared), policy,
+                         std::move(traces), std::move(color));
     });
 
   return detail::Access::configuredControl(std::move(description), "Chart");
@@ -326,6 +331,8 @@ template <class T> struct ChartConfig {
   ManagedChartOrigin first{};                 ///< Origin evaluated during preparation; empty starts at row zero.
   ManagedViewHandler<T> prepared{};           ///< Provider callback; empty rejects pending work with INVALID_ARGUMENT.
   SizePolicy policy{DEFAULT_VIEWPORT_POLICY}; ///< Owning viewport constraints; explicit policies stay unchanged.
+  std::vector<ChartTrace<T>> traces = std::vector<ChartTrace<T>>(0); ///< Additional projections from this model.
+  std::function<CellStyle(const T &)> color{}; ///< Optional owning primary-style projection; prepare only.
 };
 
 /** @brief Owning cold text collection recipe; attaching happens only during a complete mount. */
@@ -484,7 +491,8 @@ template <class T, class Config>
 Description<Chart<T>> chart(ManagedModel<T> model, std::type_identity_t<ManagedChartAccessor<T>> accessor,
                             Config &&config) {
   return chart(model, std::move(accessor), config.options, std::forward<Config>(config).first,
-               std::forward<Config>(config).prepared, config.policy);
+               std::forward<Config>(config).prepared, config.policy, std::forward<Config>(config).traces,
+               std::forward<Config>(config).color);
 }
 
 /** @tparam T Immutable managed model row type.

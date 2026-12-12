@@ -668,3 +668,4 @@ StatusBar { background: #182028; }
 for its field, selected-text and caret roles, replacing the type with `Password`.
 Mask and no-echo behavior are display settings, not paint properties. Styling
 does not grant access to the protected value.
+[Tooltips](tooltips.md) add delayed passive explanations to ordinary controls.

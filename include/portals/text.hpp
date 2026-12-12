@@ -63,6 +63,8 @@ struct TextLimits {
   std::size_t max_graphemes{1024 * 1024};
   /** @brief Maximum measured cells; additionally bounded by INT32_MAX. */
   std::size_t max_cells{2 * 1024 * 1024};
+  /** @param other Complete byte/grapheme/cell bounds. @return Equality of every configured bound. */
+  bool operator==(const TextLimits &other) const = default;
 };
 
 /** @brief Observable text construction/cursor failure. */

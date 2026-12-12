@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: BSL-1.0
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "support/examples/replay/terminal.hpp"
+#include "support/vt_oracle.hpp"
 #include <doctest.h>
 #include <portals/ui_style.hpp>
 
@@ -2025,4 +2026,113 @@ TEST_CASE("managed literal errors share full source ownership and keep nothrow c
     CHECK(failure->layerId != 0);
   }
   CHECK(sourceOwner.expired());
+}
+
+TEST_CASE("default shadow stage enables the effect while preserving lower-priority tint settings") {
+  ui::Ref<Label> note;
+  auto owner = ui::scene(ui::label(note, "note")) | ui::style("* { shadow-color: #102030; shadow-opacity: 35; }") |
+               ui::shadow(note);
+  bool inspected{};
+
+  owner.configure([&](ManagedScene &, Application &application) {
+    REQUIRE(application.tree().read(note.node(), [&](const Label &widget) {
+      REQUIRE(widget.computedStyle());
+      REQUIRE(widget.computedStyle()->shadow());
+      const auto &effect = *widget.computedStyle()->shadow();
+
+      CHECK(effect.mode == ShadowMode::OVERLAY);
+      CHECK(effect.color == RgbColor{16, 32, 48});
+      CHECK(effect.opacity == 35);
+      inspected = true;
+    }));
+  });
+
+  REQUIRE(owner.prepareChecked());
+  CHECK(inspected);
+  REQUIRE(owner.close());
+}
+
+TEST_CASE("shadow stage admits sparse manual overrides and reports invalid values through preparation") {
+  ui::Ref<Label> note;
+  auto owner =
+    ui::scene(ui::label(note, "note")) |
+    ui::shadow(note,
+               {.mode = ShadowMode::SOLID, .offsetX = -1, .offsetY = 2, .color = RgbColor{12, 20, 30}, .opacity = 17});
+  bool inspected{};
+
+  owner.configure([&](ManagedScene &, Application &application) {
+    REQUIRE(application.tree().read(note.node(), [&](const Label &widget) {
+      REQUIRE(widget.computedStyle()->shadow());
+      const ShadowStyle expected{ShadowMode::SOLID, {-1, 2}, {12, 20, 30}, 17};
+
+      CHECK(*widget.computedStyle()->shadow() == expected);
+      inspected = true;
+    }));
+  });
+
+  REQUIRE(owner.prepareChecked());
+  CHECK(inspected);
+  REQUIRE(owner.close());
+
+  ui::Ref<Label> invalidNote;
+  auto invalid = ui::scene(ui::label(invalidNote, "note")) | ui::shadow(invalidNote, {.opacity = 101});
+  const auto rejected = invalid.prepareChecked();
+
+  REQUIRE_FALSE(rejected);
+  REQUIRE(rejected.error().pss);
+  CHECK(rejected.error().pss->code == PssErrorCode::INVALID_VALUE);
+  REQUIRE(invalid.close());
+}
+
+TEST_CASE("shadow clips reach the native frame owner without expanding the ancestor viewport") {
+  for (const bool clipped : {false, true}) {
+    example::ReplayTerminal terminal({{20, "\x1b[21~", {}}}, 80, {12, 6});
+    ui::SceneOptions options;
+    options.clock = terminal.clock();
+    ui::Ref<Label> note;
+    auto owner = ui::scene(
+      ui::hbox(ui::vbox(ui::label(note, "note").width(4).height(2)).width(clipped ? 5 : 8).height(4), ui::spacer()),
+      options);
+    owner | ui::style("* {foreground:#646464; background:#c8c8c8;}") |
+      ui::shadow(note, {.mode = ShadowMode::SOLID, .color = RgbColor{10, 20, 30}}) | ui::onKey(key::F10, ui::quit);
+
+    const auto result = owner.run(terminal);
+
+    REQUIRE(result);
+    CHECK(terminal.closed);
+    CHECK(result->frames == 1);
+    test_support::VtOracle oracle(12, 6);
+    oracle.feed(terminal.output);
+    const auto pixels = oracle.snapshot();
+
+    CHECK(pixels.cells[12 + 4].style.background == RgbColor{10, 20, 30});
+    CHECK(pixels.cells[12 + 5].style.background == (clipped ? RgbColor{200, 200, 200} : RgbColor{10, 20, 30}));
+    CHECK(pixels.cells[4].style.background == RgbColor{200, 200, 200});
+  }
+}
+
+TEST_CASE("scoped texture shadow stages publish prepared tiles through layered style admission") {
+  for (const bool typed : {false, true}) {
+    ui::Ref<Label> note;
+    auto owner = ui::scene(ui::label(note, "note"));
+    if (typed) {
+      owner | ui::shadow(note, {.mode = ShadowMode::SOLID, .texture = ShadowTexture::checkerboard()});
+    } else {
+      owner | ui::style(note, "* { shadow: solid; shadow-texture: checkerboard; }");
+    }
+    bool inspected{};
+    owner.configure([&](ManagedScene &, Application &application) {
+      REQUIRE(application.tree().read(note.node(), [&](const Label &widget) {
+        const auto paint = widget.computedStyle()->texturedShadow();
+        REQUIRE(paint);
+        CHECK(paint->source == ShadowTexture::checkerboard());
+        CHECK(paint->tile->size() == CellSize{2, 2});
+        CHECK_FALSE(paint->tile->graphemeIndex(1, 0));
+        inspected = true;
+      }));
+    });
+    REQUIRE(owner.prepareChecked());
+    CHECK(inspected);
+    REQUIRE(owner.close());
+  }
 }

@@ -38,6 +38,10 @@ Use style layers when palette changes must preserve application and user overrid
 
 ## Controls and data
 
+- [Masked input](masked-input.md): required Unicode slots, shared draft/history and field validation.
+- [TextArea](text-area.md): finite multiline editing, independent views and shared Undo.
+- [Text annotation design](text-annotations.md): shared source, role and publication boundaries.
+
 - [Model workspaces](model-workflows.md): complete list/table/form, log and document applications.
 
 - [Basic controls](controls.md), [LineEdit](line-edit.md), [text history](text-history.md), [editor undo and redo](editor-history.md).
@@ -50,7 +54,7 @@ Use style layers when palette changes must preserve application and user overrid
 - [Menus](menus.md): shared commands with keyboard and mouse selection.
 - [Virtual lists](virtual-list.md), [virtual tables](virtual-table.md), [interactive virtual rows](virtual-rows.md).
 - [Retained-content scrolling](scroll-controls.md), [virtual-data scrolling](scroll.md).
-- [Dialogs](dialogs.md), [notifications](notifications.md), [keyboard help](key-help.md).
+- [Tooltips](tooltips.md), [Dialogs](dialogs.md), [notifications](notifications.md), [keyboard help](key-help.md).
 - [Theme preview](theme-selection.md), [theme selector](theme-selector.md).
 - [UI coroutines](ui-coroutines.md), [scheduler](scheduler.md).
 

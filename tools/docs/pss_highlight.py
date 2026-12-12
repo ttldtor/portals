@@ -19,9 +19,12 @@ _RULE = re.compile(
     rf"(?P<selector>{_SELECTOR}){_SPACE}\{{(?P<body>(?:{_COMMENT}|[^{{}}/]|/(?!\*))*)\}}",
     re.S,
 )
+_DOUBLE_QUOTED = r'"(?:[^"\\\r\n]|\\["\\])*"'
+_TEXTURE_ROWS = rf"{_DOUBLE_QUOTED}(?:{_SPACE},{_SPACE}{_DOUBLE_QUOTED})*"
+_TEXTURE_VALUE = rf"{_TEXTURE_ROWS}(?:{_SPACE}/{_SPACE}{_TEXTURE_ROWS})?"
 _DECLARATION = re.compile(
     rf"(?P<property>{_IDENTIFIER}){_SPACE}:{_SPACE}"
-    rf'''(?P<value>"[^"\r\n]*"|'[^'\r\n]*'|[^;}}\s]+){_SPACE};''', re.S,
+    rf'''(?P<value>{_TEXTURE_VALUE}|"[^"\r\n]*"|'[^'\r\n]*'|[^;}}\s]+){_SPACE};''', re.S,
 )
 _TRIVIA = re.compile(_SPACE, re.S)
 _STATES = {"normal", "focused", "disabled", "selected", "header", "caret"}
@@ -30,6 +33,19 @@ _GLYPH_PARTS = {"track", "thumb", "start", "end", "backward", "forward",
 _GLYPH_PROPERTIES = {f"scrollbar-{axis}-{part}-glyph"
                      for axis in ("horizontal", "vertical") for part in _GLYPH_PARTS}
 _GLYPH_PROPERTIES.add("scrollbar-corner-glyph")
+_SHADOW_PROPERTIES = {"shadow", "shadow-offset-x", "shadow-offset-y", "shadow-color", "shadow-opacity", "shadow-texture"}
+
+
+def _integer_in_range(value, lower, upper):
+    """Recognize bounded decimal values without converting arbitrarily long zero prefixes."""
+    digits = value.removeprefix("-")
+    significant = digits.lstrip("0") or "0"
+    if not re.fullmatch(r"[0-9]+", digits) or len(significant) > 10:
+        return False
+    number = int(significant)
+    if value.startswith("-"):
+        number = -number
+    return lower <= number <= upper
 
 
 def _tokens(source):
@@ -63,14 +79,31 @@ def _tokens(source):
             if not declaration:
                 return None
             name, value = declaration["property"], declaration["value"]
-            if name in {"foreground", "background"}:
+            if name in _SHADOW_PROPERTIES and states:
+                return None
+            if name in {"foreground", "background", "shadow-color"}:
                 valid = re.fullmatch(r"#[0-9A-Fa-f]{6}", value)
                 kind = "stringliteral"
             elif name in _GLYPH_PROPERTIES:
                 # Only recognize the quoted syntax here; the receiving WidthPolicy
                 # performs grapheme/cell admission when applying the stylesheet.
-                valid = (len(value) >= 2 and value[0] in "\"'" and value[-1] == value[0]
+                valid = (re.fullmatch(r'"[^"\r\n]*"|\'[^\'\r\n]*\'', value)
                          and len(value[1:-1].encode("utf-8")) <= 64)
+                kind = "stringliteral"
+            elif name == "shadow-texture":
+                # Recognize tile syntax; runtime admission owns cell widths and limits.
+                valid = (value in {"none", "light", "medium", "dense", "dots", "checkerboard",
+                                   "slash", "backslash"}
+                         or re.fullmatch(_TEXTURE_VALUE, value, re.S))
+                kind = "stringliteral" if value.startswith('"') else "keyword"
+            elif name == "shadow":
+                valid = value in {"none", "overlay", "solid", "true", "false"}
+                kind = "keyword"
+            elif name in {"shadow-offset-x", "shadow-offset-y"}:
+                valid = _integer_in_range(value, -2147483648, 2147483647)
+                kind = "stringliteral"
+            elif name == "shadow-opacity":
+                valid = _integer_in_range(value, 0, 100)
                 kind = "stringliteral"
             elif name == "min-width":
                 digits = value.removeprefix("-")
@@ -93,7 +126,9 @@ def _tokens(source):
     if not rules:
         return None
     tokens.extend((match.start(), match.end(), "comment")
-                  for match in re.finditer(_COMMENT, source, re.S))
+                  for match in re.finditer(_COMMENT, source, re.S)
+                  if not any(start < match.end() and stop > match.start()
+                             for start, stop, _ in tokens))
     return sorted(tokens)
 
 

@@ -45,7 +45,7 @@ int main() {
           custom.value() = 50;
           status.text() = "Defaults restored";
         }),
-        ui::button("Themes", [themes] { return themes.open(); })),
+        ui::button("Themes", [themes] { return themes.requestOpen(); })),
       ui::label(status, "Adjust a slider to preview its value."),
       ui::label("Tab: focus | arrows: adjust | Home/End: bounds | F10: quit"))
       .maxWidth(64),

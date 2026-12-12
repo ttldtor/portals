@@ -106,7 +106,16 @@ template <class T> struct NavigationDeclaration {
     captureRowDeclarationOrigin(*observation);
   }
 
+  NavigationDeclaration(ModelResource value, SourceStamp incarnation, std::optional<ModelBookmark> bookmark)
+      : resource(value), session(incarnation), initialBookmark(std::move(bookmark)),
+        observation(std::make_shared<RefTarget>()), generic(true) {
+    captureRowDeclarationOrigin(*observation);
+  }
+
   Model<T> initial;
+  ModelResource resource;
+  SourceStamp session;
+  std::optional<ModelBookmark> initialBookmark;
   NavigationBindingOptions binding;
   NavigationOptions options;
   std::shared_ptr<RefTarget> observation;
@@ -115,6 +124,7 @@ template <class T> struct NavigationDeclaration {
   const MountContext *attempt{};
   bool published{};
   bool resolving{};
+  bool generic{};
 };
 
 /// @endcond
@@ -243,7 +253,7 @@ private:
 };
 
 /** @brief Cold explicit shared navigation; ordinary model-source views stay independent.
- * @tparam T Common domain row of the context's model and participating views.
+ * @tparam T Domain record of the finite model/views or explicit generic edit endpoints.
  */
 template <class T> class Navigation {
 public:
@@ -271,7 +281,7 @@ public:
   /** @brief Read the current model-local item key from the existing managed navigation channel.
    * @return Logical current RowId, successful nullopt for no current item, or the original
    * cold, closed, wrong-thread or channel access failure. No alias is registered or rows read.
-   * The key does not promise materialized data; update() validates its current existence independently.
+   * The key does not promise materialized data; model/endpoint operations validate existence independently.
    */
   std::expected<std::optional<RowId>, ManagedError> currentRow() const {
     auto context = managed();
@@ -310,6 +320,39 @@ public:
    * @return Success or typed admission failure; failed admission retains the installed group.
    */
   std::expected<void, ManagedError> setModel(Model<T> target, ModelRebindOptions options = {}) const;
+
+  /** @brief Rebind a generic current-record context without reading a collection.
+   * @param resource Destination logical source, retained as metadata only.
+   * @param session Source-owner incarnation; keep it stable across switches and renew it on reopening.
+   * @param initial Entry fallback on first visit. REMEMBER preserves the same source or restores its checkpoint,
+   * including an empty current. RESET uses this position, or clears all channels when it is omitted.
+   * @param options Existing remember/reset and bounded checkpoint policy.
+   * @return Success or checked failure preserving the installed source/current. Finite contexts reject this call.
+   * A new incarnation renews current snapshot delivery even for an equal logical position. The endpoint still owns
+   * backend generation checks. Retained drafts and pending writes keep their old targets.
+   */
+  std::expected<void, ManagedError> setSource(ModelResource resource, SourceStamp session,
+                                              std::optional<ModelBookmark> initial = {},
+                                              ModelRebindOptions options = {}) const;
+
+  /** @brief Report a generic source transition failure through the existing scene diagnostics.
+   * @param resource Destination source metadata. @param session Stable source-owner incarnation.
+   * @param initial Entry fallback/reset current, with the same precedence as setSource().
+   * @param options Existing remember/reset and checkpoint policy.
+   * @param origin Original command site retained by diagnostics.
+   * @return True on admission, false after reporting the checked failure.
+   */
+  bool source(ModelResource resource, SourceStamp session, std::optional<ModelBookmark> initial = {},
+              ModelRebindOptions options = {}, std::source_location origin = std::source_location::current()) const {
+    const auto observation = data_ ? data_->observation : nullptr;
+    auto result = setSource(resource, session, std::move(initial), options);
+
+    if (!result) {
+      detail::reportEventError(observation, result.error(), origin);
+    }
+
+    return static_cast<bool>(result);
+  }
 
   /** @brief Change the shared model and report a checked failure through existing scene diagnostics.
    * @param target Cold destination source in this scene.
@@ -611,11 +654,16 @@ struct ModelAccess {
     } guard{data->resolving};
 
     data->resolving = true;
-    auto model = resolve(scene, data->initial, context);
-    if (!model) {
-      return std::unexpected(model.error());
-    }
-    auto created = scene.navigation(*model, data->options);
+    auto create = [&]() -> std::expected<ManagedNavigation, ManagedError> {
+      if (data->generic) {
+        return scene.navigation(data->resource, data->session, data->options);
+      }
+
+      auto model = resolve(scene, data->initial, context);
+
+      return model ? scene.navigation(*model, data->options) : std::unexpected(model.error());
+    };
+    auto created = create();
     if (!created) {
       return std::unexpected(created.error());
     }
@@ -635,6 +683,14 @@ struct ModelAccess {
       Access::retireColdNavigation(scene, *created);
       return fail(TreeError::CALLBACK_FAILED);
     }
+    if (data->generic && data->initialBookmark) {
+      auto positioned = created->setCurrent(*data->initialBookmark);
+
+      if (!positioned) {
+        return fail(positioned.error());
+      }
+    }
+
     try {
       context.publish.emplace_back([&scene, data, root, lifetime] {
         data->observation->scene = &scene;
@@ -776,6 +832,49 @@ Navigation<T> navigation(Model<T> source, NavigationBindingOptions binding = {},
   } catch (...) {
     return detail::ModelAccess::failedNavigation<T>(TreeError::CALLBACK_FAILED);
   }
+}
+
+/** @brief Declare a cold typed current for a keyed source of arbitrary or unknown extent.
+ * @tparam T Domain record used by explicit edit endpoints; no record collection is materialized.
+ * @param resource Logical source metadata; neither the source nor a provider is retained.
+ * @param session Stable source-owner incarnation, renewed when that source is reopened.
+ * @param initial Optional qualified initial current; installed during mount before fields are bound.
+ * @param options Existing navigation metadata and checkpoint limits.
+ * @return Shared cold declaration; construction performs no endpoint reads or scene registration.
+ * Generic ordinary fields require an explicit EditEndpoint. Access/mount is creating-UI-thread affine.
+ */
+template <class T>
+Navigation<T> navigation(ModelResource resource, SourceStamp session, std::optional<ModelBookmark> initial = {},
+                         NavigationOptions options = {}) {
+  try {
+    auto data = std::make_shared<detail::NavigationDeclaration<T>>(resource, session, std::move(initial));
+
+    data->options = options;
+
+    return detail::ModelAccess::make(std::move(data));
+  } catch (const std::bad_alloc &) {
+    return detail::ModelAccess::failedNavigation<T>(TreeError::NO_MEMORY);
+  } catch (...) {
+    return detail::ModelAccess::failedNavigation<T>(TreeError::CALLBACK_FAILED);
+  }
+}
+
+template <class T>
+std::expected<void, ManagedError> Navigation<T>::setSource(ModelResource resource, SourceStamp session,
+                                                           std::optional<ModelBookmark> initial,
+                                                           ModelRebindOptions options) const {
+  const auto data = data_;
+  auto handle = managed();
+
+  if (!handle) {
+    return std::unexpected(handle.error());
+  }
+
+  const auto node = data->observation->node.id();
+  auto result = handle->setSource(resource, session, std::move(initial), options);
+
+  return result ? std::expected<void, ManagedError>{}
+                : std::unexpected(ManagedError{ManagedPhase::INPUT, node, result.error(), {}, {}});
 }
 
 template <class T>

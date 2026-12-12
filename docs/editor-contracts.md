@@ -2,9 +2,10 @@
 
 [Русская версия](ru/editor-contracts.md)
 
-**Status: PLANNED.** This page specifies the proposed multiline editor contract.
-It does not document an implemented `Document`, `TextArea`, language-provider API,
-or an adopted syntax dependency. The initial implementation direction and its
+**Status: PLANNED extended contract.** The implemented finite
+[TextArea](text-area.md) has its own current guide. This page retains the broader
+proposal for canonical newline metadata, publication and language services;
+it does not claim that those stages or a new syntax dependency are implemented. The initial implementation direction and its
 qualification limits are described below. Semantic language, context and execution environment
 form a separate deferred gate, G0S.
 

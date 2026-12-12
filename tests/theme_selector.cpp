@@ -1,5 +1,6 @@
 // Copyright (c) 2026 ttldtor.
 // SPDX-License-Identifier: BSL-1.0
+#include <portals/background.hpp>
 #include <portals/theme_selector.hpp>
 #include <portals/ui_style.hpp>
 
@@ -1438,7 +1439,788 @@ void sparseCatalogAdmissionAndClearing() {
 
 } // namespace
 
+namespace {
+bool selectorContains(WidgetTree &tree, Node<Widget> root, Node<Widget> node) {
+  while (node != Node<Widget>{}) {
+    if (node == root) {
+      return true;
+    }
+    node = take(tree.inspect(node)).parent;
+  }
+  return false;
+}
+
+Node<Widget> selectorLabel(SelectorFixture &f, Node<Widget> root, std::string_view caption) {
+  bool matches{};
+  take(f.app->tree().read(root, [&](const Widget &widget) {
+    const auto *label = dynamic_cast<const Label *>(&widget);
+    matches = label && label->text().bytes() == caption;
+  }));
+  if (matches) {
+    return root;
+  }
+  for (const auto child : take(f.app->tree().inspect(root)).children) {
+    auto found = selectorLabel(f, child, caption);
+    if (found != Node<Widget>{}) {
+      return found;
+    }
+  }
+  return {};
+}
+
+struct SelectorLayoutConsumer final : ui::detail::SceneActivity {
+  Node<Widget> sibling;
+  bool running{true};
+  std::size_t calls{};
+  std::uint64_t forbiddenRevision{};
+  bool stale{};
+  bool valid{};
+
+  bool active() const noexcept override {
+    return running;
+  }
+
+  void service() noexcept override {
+  }
+
+  void cancel() noexcept override {
+    running = false;
+  }
+
+  void layoutPrepared(const LayoutSnapshot &snapshot) noexcept override {
+    ++calls;
+    const auto revision = snapshot.geometryRevision();
+    const auto geometry = snapshot.geometry(sibling);
+    stale = stale || (revision && *revision == forbiddenRevision);
+    valid = geometry && geometry->geometry.valid;
+  }
+};
+
+LayoutSnapshot captureSelectorLayout(ManagedScene &managed, Application &app, CellSize size = SELECTOR_VIEWPORT) {
+  std::optional<LayoutSnapshot> layout;
+
+  take(app.tree().frame([&] {
+    const auto bounds = take(CellRect::from({0, 0}, size));
+    take(layoutTree(app.tree(), take(app.tree().root()), bounds, bounds));
+    layout = take(LayoutSnapshot::capture(app.tree(), managed.root(), LayoutSnapshotProfile::GEOMETRY));
+  }));
+  take(app.tree().consumeFrameRequest());
+
+  return std::move(*layout);
+}
+
+void queueSelectorShortcut(SelectorFixture &f) {
+  take(f.managed->input(*f.app, KeyEvent{InputKey::CHARACTER, U'k', {.control = true}}));
+  take(f.managed->input(*f.app, KeyEvent{InputKey::CHARACTER, U't', {.control = true}}));
+}
+
+struct BlurSelectorFixture {
+  ui::Ref<ThemeSelector> selector;
+  ui::Ref<Dialog> view;
+  ui::Ref<LineEdit> editor;
+  ui::Ref<Label> status;
+  ui::Ref<Button> opener;
+  ManagedScene *managed{};
+  Application *app{};
+  bool deferred;
+  std::size_t blurs{};
+  std::size_t factories{};
+  std::optional<std::expected<void, ManagedError>> opened;
+  ui::Scene scene;
+
+  explicit BlurSelectorFixture(bool deferred)
+      : deferred(deferred),
+        scene(ui::scene(
+          ui::vbox(ui::lineEdit(editor, "old", ui::LineEditConfig{.options = {.editMode = EditMode::ON_COMPLETION}}),
+                   ui::label(status, "Ready"),
+                   ui::button(opener, "Themes",
+                              [this] {
+                                opened.emplace(this->deferred ? selector.requestOpen() : selector.open());
+                              })),
+          ui::themeSelector(selector, {{"red", "Red",
+                                        [this] {
+                                          ++factories;
+                                          return theme();
+                                        }}})
+            .reference(view))) {
+    scene.configure([this](ManagedScene &owner, Application &application) {
+      managed = &owner;
+      app = &application;
+    });
+    take(scene.prepareChecked());
+    take(managed->onEditingFinished(editor.node(), [this](const EditingFinishedEvent &event) {
+      if (event.reason == EditingFinishedReason::FOCUS_LOST) {
+        ++blurs;
+        take((status.text() = "After blur").result());
+      }
+    }));
+    prepareSelector(*managed, *app, SELECTOR_VIEWPORT);
+    take(managed->focus(editor.node()));
+    prepareSelector(*managed, *app, SELECTOR_VIEWPORT);
+  }
+
+  void pressThemes() {
+    const auto geometry = take(app->tree().inspect(opener.node())).geometry;
+    const auto point = geometry.surface.intersection(geometry.clip).origin();
+    take(app->router().dispatch(MouseInputEvent{point.x, point.y, MouseButton::LEFT, MouseAction::PRESS}));
+  }
+};
+
+void ordinaryBlurOpenAndRequest() {
+  for (const bool deferred : {false, true}) {
+    for (const bool dirty : {false, true}) {
+      BlurSelectorFixture f(deferred);
+
+      if (dirty) {
+        take(f.app->router().dispatch(PasteInputEvent{"new"}));
+        prepareSelector(*f.managed, *f.app, SELECTOR_VIEWPORT);
+      }
+
+      f.pressThemes();
+      check(f.blurs == 1 && f.opened && !take(f.view.opened()) && f.factories == 0,
+            "same mouse PRESS blurs ordinary LineEdit and changes Label before Themes activation");
+
+      if (!deferred) {
+        check(!*f.opened && treeCause(f.opened->error(), TreeError::INVALID_GEOMETRY),
+              "unchanged synchronous open reproduces INVALID_GEOMETRY on the real blur-to-button path");
+        std::cerr << "PRTLS-398 ordinary LineEdit old open: INVALID_GEOMETRY; dirty=" << dirty << '\n';
+      } else {
+        check(bool(*f.opened) && take(f.app->router().focused()) == f.opener.node(),
+              "requestOpen admits without modal, focus, model or factory publication");
+        prepareSelector(*f.managed, *f.app, SELECTOR_VIEWPORT);
+        check(take(f.view.opened()) &&
+                selectorContains(f.app->tree(), f.view.node(), take(f.app->router().focused())) && f.factories == 0,
+              "fresh layout completes exactly one deferred modal opening without a theme factory");
+      }
+    }
+  }
+}
+
+void requestImmediateTinyAndCoalescedFailure() {
+  ui::ThemeSelectorRef cold;
+  check(treeCause(cold.requestOpen().error(), TreeError::CLOSED), "cold requestOpen retains checked admission");
+  SelectorFixture immediate;
+  std::optional<ManagedError> foreign;
+  std::thread worker([&] {
+    const auto result = immediate.selector.requestOpen();
+    if (!result) {
+      foreign = result.error();
+    }
+  });
+  worker.join();
+  check(foreign && treeCause(*foreign, TreeError::WRONG_THREAD) && !immediate.open(),
+        "foreign requestOpen does not inspect mutable state or queue a request");
+  take(immediate.selector.requestOpen());
+  check(immediate.open(), "fresh requestOpen preserves immediate checked opening");
+
+  SelectorFixture tiny;
+  tiny.prepare({3, 3});
+  const auto rejected = tiny.selector.requestOpen();
+  check(!rejected && treeCause(rejected.error(), TreeError::INVALID_GEOMETRY) && !tiny.open(),
+        "fresh tiny geometry is synchronous rejection rather than queued success");
+  tiny.prepare();
+  check(!tiny.open(), "fresh tiny rejection did not leave an opening request");
+
+  SelectorFixture f;
+  std::size_t reports{};
+  std::optional<ManagedError> failure;
+  take(f.managed->onError([&](const ManagedDiagnostic &diagnostic) {
+    ++reports;
+    failure = diagnostic.error;
+  }));
+  take(f.app->tree().invalidate(f.opener.node(), Invalidation::LAYOUT));
+  const auto firstOrigin = std::source_location::current();
+  take(f.selector.requestOpen(firstOrigin));
+  check(take(f.app->tree().consumeFrameRequest()) == Invalidation::LAYOUT, "admission requests a fresh layout");
+  take(f.selector.requestOpen());
+  check(take(f.app->tree().consumeFrameRequest()) == Invalidation::NONE,
+        "repeated pending requests coalesce without another invalidation");
+  auto layout = captureSelectorLayout(*f.managed, *f.app, {3, 3});
+  const auto prepared = f.managed->prepareViews(*f.app, layout);
+  check(!prepared && prepared.error() == TreeError::INVALID_GEOMETRY && reports == 1 && failure &&
+          treeCause(*failure, TreeError::INVALID_GEOMETRY) && failure->operation &&
+          std::string_view(failure->operation) == "ThemeSelector" && failure->operationOrigin &&
+          failure->operationOrigin->line() == firstOrigin.line() && !f.open() && !f.factories,
+        "deferred public tiny failure retains its first origin and reaches the preparation boundary once");
+  layout = captureSelectorLayout(*f.managed, *f.app);
+  take(f.managed->prepareViews(*f.app, layout));
+  check(reports == 1 && !f.open(), "failed deferred attempt is consumed and cannot silently retry");
+}
+
+void pendingCancellationAndSynchronousOpen() {
+  for (int action = 0; action != 3; ++action) {
+    SelectorFixture f;
+    take(f.selector.preview("red"));
+    take(f.app->tree().invalidate(f.opener.node(), Invalidation::LAYOUT));
+    take(f.selector.requestOpen());
+
+    if (action == 0) {
+      take(f.selector.closeKeepingPreview());
+    }
+    if (action == 1) {
+      take(f.selector.cancel());
+    }
+    if (action == 2) {
+      take(f.view.dismiss().result());
+    }
+
+    f.prepare();
+    check(!f.open() && take(f.selector.snapshot())->status ==
+                         (action == 1 ? ui::ThemeSelectionStatus::IDLE : ui::ThemeSelectionStatus::ACTIVE),
+          "selector keep/cancel and direct Dialog dismissal revoke a closed pending view");
+    check(!f.selector.closeKeepingPreview(), "closed no-pending selector retains its previous rejection");
+    take(f.app->tree().invalidate(f.opener.node(), Invalidation::LAYOUT));
+    take(f.selector.requestOpen());
+    f.prepare();
+    check(f.open(), "cancelled pending request can be replaced by a fresh admission");
+  }
+
+  for (const bool tiny : {false, true}) {
+    SelectorFixture f;
+    take(f.app->tree().invalidate(f.opener.node(), Invalidation::LAYOUT));
+    take(f.selector.requestOpen());
+    const auto stale = f.selector.open();
+    check(!stale && treeCause(stale.error(), TreeError::INVALID_GEOMETRY),
+          "synchronous invalid-geometry failure preserves the independently admitted request");
+    auto layout = captureSelectorLayout(*f.managed, *f.app, tiny ? CellSize{3, 3} : SELECTOR_VIEWPORT);
+    const auto opened = f.selector.open();
+    check(tiny ? (!opened && treeCause(opened.error(), TreeError::INVALID_GEOMETRY)) : bool(opened),
+          "fresh synchronous open keeps its exact minimum-size semantics");
+    if (!tiny) {
+      take(f.view.dismiss().result());
+    }
+    layout = captureSelectorLayout(*f.managed, *f.app);
+    take(f.managed->prepareViews(*f.app, layout));
+    check(!f.open(), "fresh synchronous open consumes the obsolete pending request before its attempt");
+  }
+
+  SelectorFixture restoration;
+  take(restoration.selector.preview("red"));
+  take(restoration.app->tree().invalidate(restoration.opener.node(), Invalidation::LAYOUT));
+  take(restoration.selector.requestOpen());
+  take(restoration.managed->theme(theme()));
+  const auto cancelled = restoration.selector.cancel();
+  check(!cancelled && modelCause(cancelled.error(), TreeError::INVALID_ARGUMENT),
+        "pending cancellation preserves the exact failed restoration result after a foreign theme handoff");
+  restoration.prepare();
+  check(!restoration.open(), "failed restoration cannot resurrect the already cancelled pending opening");
+
+  for (const bool host : {false, true}) {
+    SelectorFixture f;
+    take(f.app->tree().invalidate(f.opener.node(), Invalidation::LAYOUT));
+    take(f.selector.requestOpen());
+    const auto removed = host ? take(f.app->tree().inspect(f.view.node())).parent : Node<Widget>(f.view.node());
+    take(f.app->tree().remove(removed));
+    f.prepare();
+    check(!f.selector.snapshot() && f.factories == 0, "view or host removal revokes admission without resurrection");
+  }
+
+  SelectorFixture closed;
+  take(closed.app->tree().invalidate(closed.opener.node(), Invalidation::LAYOUT));
+  take(closed.selector.requestOpen());
+  take(closed.scene.close());
+  check(!closed.selector.requestOpen() && !take(closed.selector.lastApply()),
+        "scene retirement drops the pending request without fabricating Apply metadata");
+}
+
+void pendingCompletionUsesCurrentModelAndFocusGuard() {
+  SelectorFixture f;
+  take(f.app->tree().invalidate(f.opener.node(), Invalidation::LAYOUT));
+  take(f.selector.requestOpen());
+  take(f.selector.preview("other"));
+  f.prepare();
+  const auto apply = f.button(f.view.node(), "Apply");
+  const auto status = selectorLabel(f, f.view.node(), "Choose a theme to preview");
+  check(take(f.app->tree().inspect(apply)).enabled && status != Node<Widget>{} &&
+          take(f.app->tree().inspect(status)).visible,
+        "deferred completion refreshes actual Apply and current status before the first painted view");
+  take(f.selector.apply());
+  check(take(f.selector.lastApply())->committedId == "other",
+        "completion derives its selected row from the current model, rather than an admission snapshot");
+
+  SelectorFixture superseded;
+  take(superseded.selector.preview("red"));
+  take(superseded.app->tree().invalidate(superseded.opener.node(), Invalidation::LAYOUT));
+  take(superseded.selector.requestOpen());
+  take(superseded.managed->theme(theme()));
+  superseded.prepare();
+  const auto conflict = selectorLabel(superseded, superseded.view.node(),
+                                      "Theme changed elsewhere; preview again or close keeping preview");
+  check(conflict != Node<Widget>{} && take(superseded.app->tree().inspect(conflict)).visible &&
+          !take(superseded.app->tree().inspect(superseded.button(superseded.view.node(), "Apply"))).enabled,
+        "deferred presentation reflects current supersession rather than the closed view's old status");
+
+  for (const bool remove : {false, true}) {
+    BlurSelectorFixture owner(true);
+    bool blocked{};
+    take(owner.managed->onEditingFinished(owner.editor.node(), [&](const EditingFinishedEvent &event) {
+      if (event.reason == EditingFinishedReason::FOCUS_LOST) {
+        const auto reentered = owner.selector.requestOpen();
+        blocked = !reentered && treeCause(reentered.error(), TreeError::WOULD_BLOCK);
+        if (remove) {
+          take(owner.app->tree().remove(owner.view.node()));
+        }
+      }
+    }));
+    take(owner.app->tree().invalidate(owner.opener.node(), Invalidation::LAYOUT));
+    take(owner.selector.requestOpen());
+    auto consumer = std::make_shared<SelectorLayoutConsumer>();
+    consumer->sibling = owner.status.node();
+    take(ui::detail::SceneAccess::admitActivity(*owner.managed, consumer));
+    auto layout = captureSelectorLayout(*owner.managed, *owner.app);
+    consumer->forbiddenRevision = take(layout.geometryRevision());
+    take(owner.managed->prepareViews(*owner.app, layout));
+    check(consumer->calls == 0, "opening pass never delivers its pre-open snapshot to a sibling layout consumer");
+    check(blocked, "deferred focus notification cannot reenter the selector transition");
+    if (remove) {
+      prepareSelector(*owner.managed, *owner.app, SELECTOR_VIEWPORT);
+      check(!owner.selector.snapshot(), "focus callback can retire the selector without a stale completion access");
+    } else {
+      check(take(owner.app->tree().consumeFrameRequest()) == Invalidation::LAYOUT &&
+              !take(owner.app->tree().inspect(owner.status.node())).geometry.valid,
+            "consumed opening pass leaves its invalidated sibling geometry for a fresh layout");
+      prepareSelector(*owner.managed, *owner.app, SELECTOR_VIEWPORT);
+      check(take(owner.app->tree().inspect(owner.status.node())).geometry.valid && consumer->calls != 0 &&
+              !consumer->stale && consumer->valid,
+            "subsequent preparation converges and delivers only fresh sibling geometry");
+    }
+  }
+}
+
+void pendingShortcutKeepsReportOnlyPolicy() {
+  for (int order = 0; order != 3; ++order) {
+    SelectorFixture f;
+    std::size_t reports{};
+    std::optional<ManagedError> failure;
+    take(f.managed->onError([&](const ManagedDiagnostic &diagnostic) {
+      ++reports;
+      failure = diagnostic.error;
+    }));
+    take(f.app->tree().invalidate(f.opener.node(), Invalidation::LAYOUT));
+    const auto publicOrigin = std::source_location::current();
+
+    if (order == 1) {
+      take(f.selector.requestOpen(publicOrigin));
+    }
+    queueSelectorShortcut(f);
+    if (order == 2) {
+      take(f.selector.requestOpen(publicOrigin));
+    }
+
+    check(!f.open() && reports == 0, "shortcut admission publishes no early modal or diagnostic");
+    auto layout = captureSelectorLayout(*f.managed, *f.app, {3, 3});
+    const auto prepared = f.managed->prepareViews(*f.app, layout);
+    check(bool(prepared) == (order != 1) && reports == 1 && failure &&
+            treeCause(*failure, TreeError::INVALID_GEOMETRY) && bool(f.scene.checked()),
+          "coalescing preserves first public/runtime or shortcut/report-only delivery policy");
+    check(failure->operationOrigin &&
+            (order == 1 ? failure->operationOrigin->line() == publicOrigin.line()
+                        : std::string_view(failure->operationOrigin->file_name()).ends_with("theme_selector.cpp")),
+          "coalescing preserves the first request origin with its delivery policy");
+    layout = captureSelectorLayout(*f.managed, *f.app);
+    take(f.managed->prepareViews(*f.app, layout));
+    check(reports == 1 && !f.open(), "report-only completion never duplicates its diagnostic on another pass");
+    if (order != 1) {
+      take(f.selector.requestOpen());
+      check(f.open(), "recoverable deferred shortcut failure permits later normal opening");
+    }
+
+    example::ReplayTerminal terminal{{}, 5000, SELECTOR_VIEWPORT};
+    const auto completed = f.scene.run(terminal);
+    check(bool(completed) == (order != 1) && reports == 1,
+          "actual runner preserves report-only success versus public primary failure without duplicate delivery");
+    if (order == 1) {
+      check(treeCause(completed.error(), TreeError::INVALID_GEOMETRY) && completed.error().operationOrigin &&
+              completed.error().operationOrigin->line() == publicOrigin.line(),
+            "public pending failure remains the exact original primary result at the runtime boundary");
+    }
+  }
+
+  for (const bool removeHost : {false, true}) {
+    SelectorFixture f;
+    std::size_t reports{};
+    bool blocked{}, closeBlocked{};
+    take(f.managed->onError([&](const ManagedDiagnostic &) {
+      ++reports;
+      const auto reentered = f.selector.requestOpen();
+      blocked = !reentered && treeCause(reentered.error(), TreeError::WOULD_BLOCK);
+      const auto closed = f.managed->close();
+      closeBlocked = !closed && treeCause(closed.error(), TreeError::WOULD_BLOCK);
+      const auto removed = removeHost ? take(f.app->tree().inspect(f.view.node())).parent : Node<Widget>(f.view.node());
+      take(f.app->tree().remove(removed));
+    }));
+    take(f.app->tree().invalidate(f.opener.node(), Invalidation::LAYOUT));
+    queueSelectorShortcut(f);
+    const auto layout = captureSelectorLayout(*f.managed, *f.app, {3, 3});
+    take(f.managed->prepareViews(*f.app, layout));
+    check(reports == 1 && blocked && closeBlocked && bool(f.scene.checked()),
+          "report-only observer reentry/close guards survive selector or host removal");
+    f.prepare();
+    check(reports == 1 && !f.selector.snapshot(), "observer retirement cannot reopen or report abandoned work again");
+
+    example::ReplayTerminal terminal{{}, 5000, SELECTOR_VIEWPORT};
+    take(f.scene.run(terminal));
+    check(reports == 1, "observer removal leaves the actual runner healthy without duplicate reporting");
+  }
+
+  SelectorFixture nested;
+  std::size_t reports{};
+  take(nested.managed->onError([&](const ManagedDiagnostic &) {
+    ++reports;
+    take(nested.managed->reportError({ManagedPhase::INPUT, {}, TreeError::DEPTH_LIMIT, {}, {}}));
+    throw std::runtime_error("observer failed");
+  }));
+  take(nested.app->tree().invalidate(nested.opener.node(), Invalidation::LAYOUT));
+  queueSelectorShortcut(nested);
+  const auto layout = captureSelectorLayout(*nested.managed, *nested.app, {3, 3});
+  take(nested.managed->prepareViews(*nested.app, layout));
+  const auto diagnostics = take(nested.managed->diagnostics());
+  check(reports == 1 && bool(nested.scene.checked()) && diagnostics.observerFailures == 1 &&
+          diagnostics.suppressedNotifications == 1 && diagnostics.errors.size() == 2 &&
+          treeCause(diagnostics.errors.front().error, TreeError::INVALID_GEOMETRY),
+        "observer throw/nested report retain the recoverable original failure and existing suppression counters");
+
+  example::ReplayTerminal terminal{{}, 5000, SELECTOR_VIEWPORT};
+  take(nested.scene.run(terminal));
+  check(reports == 1, "observer throw/nested report leave the actual runner healthy without duplicate delivery");
+}
+
+void resumeSelectorAllocations() {
+  allocationTest::remaining = -1;
+}
+
+void failOneSelectorAllocation() {
+  allocationTest::remaining = 0;
+  allocationTest::hook = resumeSelectorAllocations;
+  allocationTest::hookAfter = 0;
+}
+
+void pendingOpenStagingAllocationFailure() {
+  constexpr std::ptrdiff_t MAX_STAGING_ALLOCATIONS = 64;
+
+  for (const bool reported : {false, true}) {
+    bool observed{};
+
+    for (std::ptrdiff_t allocation = 0; allocation < MAX_STAGING_ALLOCATIONS && !observed; ++allocation) {
+      SelectorFixture f;
+      std::size_t reports{};
+      std::optional<ManagedError> failure;
+      take(f.managed->onError([&](const ManagedDiagnostic &diagnostic) {
+        ++reports;
+        failure = diagnostic.error;
+      }));
+      take(f.app->tree().invalidate(f.opener.node(), Invalidation::LAYOUT));
+
+      if (reported) {
+        queueSelectorShortcut(f);
+      } else {
+        take(f.selector.requestOpen());
+      }
+
+      auto layout = captureSelectorLayout(*f.managed, *f.app);
+      // One failure only: diagnostics/liveness checks retain their ordinary allocation behavior afterwards.
+      allocationTest::hookAfter = allocation;
+      allocationTest::hook = failOneSelectorAllocation;
+      const auto prepared = f.managed->prepareViews(*f.app, layout);
+      allocationTest::hook = nullptr;
+      allocationTest::remaining = -1;
+
+      // A failure in prepareViews admission precedes consumption; this check targets the deferred open attempt.
+      if (!failure || !treeCause(*failure, TreeError::NO_MEMORY) || !failure->operation ||
+          std::string_view(failure->operation) != "ThemeSelector") {
+        continue;
+      }
+
+      observed = true;
+      check(bool(prepared) == reported && reports == 1 && !f.open() && f.factories == 0 &&
+              !take(f.selector.lastApply()) && take(f.selector.snapshot())->status == ui::ThemeSelectionStatus::IDLE,
+            "deferred staging allocation failure keeps exact delivery policy and unpublished view/model/outcome");
+      layout = captureSelectorLayout(*f.managed, *f.app);
+      take(f.managed->prepareViews(*f.app, layout));
+      check(reports == 1 && !f.open(), "failed staging request is consumed before its one diagnostic");
+    }
+
+    check(observed, "bounded pending-open staging check observes a typed allocation failure");
+  }
+}
+
+class SelectorReplayTerminal final : public example::ReplayTerminal {
+public:
+  using ReplayTerminal::ReplayTerminal;
+  std::function<void(TerminalRead &)> onRead;
+  std::function<void()> onFrame;
+
+  TerminalRead read(TerminalDeadline deadline, std::stop_token stop) override {
+    auto result = ReplayTerminal::read(deadline, stop);
+
+    if (!stop.stop_requested() && onRead) {
+      onRead(result);
+    }
+
+    return result;
+  }
+
+  TerminalWrite flush(TerminalDeadline deadline, std::stop_token stop) override {
+    auto result = ReplayTerminal::flush(deadline, stop);
+
+    if (result.completed && !result.pending && onFrame) {
+      onFrame();
+    }
+
+    return result;
+  }
+};
+
+MouseInputEvent selectorMousePress(Application &app, Node<Widget> node) {
+  const auto geometry = take(app.tree().inspect(node)).geometry;
+  const auto visible = geometry.surface.intersection(geometry.clip);
+
+  check(geometry.valid && !visible.empty(), "replay target has current visible mouse geometry");
+
+  const auto point = visible.origin();
+
+  return {point.x, point.y, MouseButton::LEFT, MouseAction::PRESS};
+}
+
+void ordinaryBlurOpeningThroughActualRunner() {
+  constexpr SchedulerTime REPLAY_END = 5000;
+  SelectorReplayTerminal terminal({}, REPLAY_END, SELECTOR_VIEWPORT);
+  ui::SceneOptions options;
+  ui::Ref<ThemeSelector> selector;
+  ui::Ref<Dialog> view;
+  ui::Ref<LineEdit> editor;
+  ui::Ref<Label> status;
+  ui::Ref<Button> opener;
+  Application *app{};
+  std::size_t frames{}, sentAtFrame{}, blurs{}, factories{}, reports{};
+  unsigned stage{};
+  bool admittedClosed{}, openedInFrame{}, previewInFrame{};
+  std::optional<std::expected<void, ManagedError>> opened;
+
+  options.clock = terminal.clock();
+
+  auto scene = ui::scene(
+    options,
+    ui::vbox(ui::lineEdit(editor, "old", ui::LineEditConfig{.options = {.editMode = EditMode::ON_COMPLETION}}),
+             ui::label(status, "Ready"),
+             ui::button(opener, "Themes",
+                        [&] {
+                          opened.emplace(selector.requestOpen());
+                          admittedClosed = bool(*opened) && !take(view.opened());
+                        })),
+    ui::themeSelector(selector, {{"red", "Red",
+                                  [&] {
+                                    ++factories;
+
+                                    return theme();
+                                  }}})
+      .reference(view));
+
+  scene.configure([&](ManagedScene &owner, Application &application) {
+    app = &application;
+    take(owner.onEditingFinished(editor.node(), [&](const EditingFinishedEvent &event) {
+      if (event.reason == EditingFinishedReason::FOCUS_LOST) {
+        ++blurs;
+        take((status.text() = "After blur").result());
+      }
+    }));
+    take(owner.onError([&](const ManagedDiagnostic &) {
+      ++reports;
+    }));
+    take(owner.focus(editor.node()));
+  });
+
+  terminal.onFrame = [&] {
+    ++frames;
+
+    if (stage == 2 && take(view.opened())) {
+      const auto apply = viewText(*app, view.node(), "Apply");
+      const auto message = viewText(*app, view.node(), "Choose a theme to preview");
+
+      openedInFrame = admittedClosed && blurs == 1 && factories == 0 && take(editor.text().get()) != "old" &&
+                      take(status.text().get()) == "After blur" &&
+                      selectorContains(app->tree(), view.node(), take(app->router().focused())) &&
+                      !take(app->tree().inspect(apply)).enabled && take(app->tree().inspect(message)).visible;
+    }
+
+    if (stage == 3 && take(view.opened())) {
+      const auto snapshot = take(selector.snapshot());
+      const auto apply = viewText(*app, view.node(), "Apply");
+
+      previewInFrame = snapshot->previewedId == "red" && take(app->tree().inspect(apply)).enabled &&
+                       selectorContains(app->tree(), view.node(), take(app->router().focused()));
+    }
+  };
+  terminal.onRead = [&](TerminalRead &result) {
+    if (!frames) {
+      return;
+    }
+
+    if (stage == 0) {
+      result = {};
+      result.events.emplace_back(PasteInputEvent{"new"});
+      sentAtFrame = frames;
+      stage = 1;
+    } else if (stage == 1 && frames > sentAtFrame) {
+      result = {};
+      result.events.emplace_back(selectorMousePress(*app, opener.node()));
+      stage = 2;
+    } else if (stage == 2 && openedInFrame) {
+      result = {};
+      result.events.emplace_back(selectorMousePress(*app, viewText(*app, view.node(), "Red")));
+      stage = 3;
+    } else if (stage == 3 && previewInFrame) {
+      stage = 4;
+      app->requestStop();
+    }
+  };
+
+  const auto completed = scene.run(terminal);
+
+  std::cerr << "PRTLS-398 actual blur replay: stage=" << stage << "; frames=" << frames << "; blurs=" << blurs
+            << "; factories=" << factories << "; reports=" << reports << '\n';
+  check(completed && terminal.closed && stage == 4 && openedInFrame && previewInFrame && blurs == 1 && factories == 1 &&
+          reports == 0,
+        "actual runner edits, blurs and opens a visible focused selector, then paints its enabled Apply state");
+}
+
+class SelectorDocumentExecutor final : public BackgroundExecutor {
+public:
+  std::shared_ptr<BackgroundJob> job;
+  std::size_t submissions{};
+  std::uint64_t epoch{};
+
+  std::expected<BackgroundTicket, BackgroundError> submit(std::unique_ptr<BackgroundJob> &input) override {
+    if (job) {
+      return std::unexpected(BackgroundError::WOULD_BLOCK);
+    }
+
+    ++submissions;
+    job = std::move(input);
+
+    return BackgroundTicket(job);
+  }
+
+  void service() noexcept override {
+  }
+
+  std::uint64_t capacityEpoch() const noexcept override {
+    return epoch;
+  }
+
+  void runOne() {
+    auto work = std::exchange(job, {});
+
+    if (!work) {
+      return;
+    }
+
+    std::expected<void, AsyncError> published;
+    std::thread worker([&] {
+      work->run(work->stopToken());
+      published = work->publish();
+    });
+
+    worker.join();
+    check(published || published.error() == AsyncError::CANCELLED || published.error() == AsyncError::CLOSED,
+          "controlled document worker publishes or retires its own completion");
+    ++epoch;
+  }
+};
+
+void reportOnlyFailureContinuesPendingDocumentNavigation() {
+  constexpr CellSize SMALL_VIEWPORT{20, 6};
+  constexpr SchedulerTime REPLAY_END = 5000;
+  constexpr std::size_t MAX_IDLE_TURNS = 16;
+  SelectorDocumentExecutor executor;
+  SelectorReplayTerminal terminal({}, REPLAY_END, SMALL_VIEWPORT);
+  ui::SceneOptions options;
+  ui::Ref<DocumentView> document;
+  ui::Ref<ThemeSelector> selector;
+  ui::Ref<Dialog> view;
+  Application *app{};
+  bool ready{}, queued{}, failureObserved{}, advanced{}, opened{}, pendingAtStop{};
+  std::size_t reports{}, baselineSubmissions{}, idleTurns{};
+  std::uint64_t visibleAtStop{};
+  std::optional<ManagedError> failure;
+  const auto text = std::make_shared<const std::string>(
+    "zero\none\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\neleven\ntwelve\n");
+
+  options.clock = terminal.clock();
+  options.application.backgroundExecutor = &executor;
+
+  auto scene = ui::scene(options, ui::viewer(document, ui::document(text)),
+                         ui::themeSelector(selector, {{"red", "Red", theme}}).reference(view));
+
+  scene.configure([&](ManagedScene &owner, Application &application) {
+    app = &application;
+    take(owner.onError([&](const ManagedDiagnostic &diagnostic) {
+      ++reports;
+      failure = diagnostic.error;
+    }));
+    take(owner.focus(document.node()));
+  });
+  terminal.onFrame = [&] {
+    const auto status = take(document.status());
+
+    opened = opened || take(view.opened());
+
+    if (!queued && !status.preparing && !status.error && status.visibleByteOffset == 0) {
+      ready = true;
+    }
+  };
+  terminal.onRead = [&](TerminalRead &result) {
+    executor.runOne();
+
+    if (!queued && ready) {
+      baselineSubmissions = executor.submissions;
+      check(document.scroll(1), "relative navigation is admitted on a prepared real document");
+      result = {};
+      result.events.emplace_back(KeyEvent{InputKey::CHARACTER, U'k', {.control = true}});
+      result.events.emplace_back(KeyEvent{InputKey::CHARACTER, U't', {.control = true}});
+      queued = true;
+    } else if (queued && reports) {
+      // A reported failed opening can produce no output bytes; observe the next completed runner cycle.
+      failureObserved = true;
+
+      const auto status = take(document.status());
+
+      ++idleTurns;
+      advanced = !status.preparing && !status.error && status.visibleByteOffset != 0;
+      pendingAtStop = status.preparing;
+      visibleAtStop = status.visibleByteOffset;
+
+      if (advanced || idleTurns == MAX_IDLE_TURNS) {
+        app->requestStop();
+      }
+    }
+  };
+
+  const auto completed = scene.run(terminal);
+
+  executor.runOne();
+  std::cerr << "PRTLS-398 sibling document: queued=" << queued << "; reports=" << reports
+            << "; submissions=" << baselineSubmissions << "->" << executor.submissions << "; idle turns=" << idleTurns
+            << "; pending=" << pendingAtStop << "; visible offset=" << visibleAtStop << "; advanced=" << advanced
+            << '\n';
+  check(completed && terminal.closed && queued && failureObserved && reports == 1 && failure &&
+          treeCause(*failure, TreeError::INVALID_GEOMETRY) && !opened,
+        "deferred shortcut fails once recoverably while a real document retains its positive viewport");
+  check(advanced && executor.submissions > baselineSubmissions,
+        "report-only completion resumes the pending sibling DocumentView navigation without another user event");
+}
+
+} // namespace
+
 int main() try {
+  ordinaryBlurOpeningThroughActualRunner();
+  reportOnlyFailureContinuesPendingDocumentNavigation();
+  pendingOpenStagingAllocationFailure();
+  ordinaryBlurOpenAndRequest();
+  requestImmediateTinyAndCoalescedFailure();
+  pendingCancellationAndSynchronousOpen();
+  pendingCompletionUsesCurrentModelAndFocusGuard();
+  pendingShortcutKeepsReportOnlyPolicy();
   sparseCatalogConstructionParity();
   sparseCatalogAdmissionAndClearing();
   sparseViewConstructionParity();

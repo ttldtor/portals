@@ -23,6 +23,7 @@ static_assert(std::is_aggregate_v<ManagedError>);
 static_assert(std::is_aggregate_v<ui::SceneResourceOptions>);
 static_assert(std::is_nothrow_copy_constructible_v<ManagedError>);
 static_assert(std::is_nothrow_copy_assignable_v<ManagedError>);
+static_assert(std::is_nothrow_copy_constructible_v<MaskFailure>);
 static_assert(requires(ui::Description<Label> &recipe) {
   ui::detail::Access::preparedControl(recipe);
   ui::detail::Access::preparedControl(recipe, {});
@@ -459,8 +460,14 @@ TEST_CASE("resource classes preserve absent empty and explicit factory overrides
         REQUIRE(commands < expectedClips.size());
         std::visit(
           [this](const auto &command) {
-            CHECK(command.style.foreground == RgbColor{1, 2, 3});
-            CHECK(command.style.italic);
+            if constexpr (std::same_as<std::remove_cvref_t<decltype(command)>, ShadowCommand> ||
+                          std::same_as<std::remove_cvref_t<decltype(command)>, TexturedShadowCommand>) {
+              FAIL_CHECK("class-style fixture does not request a shadow");
+            } else {
+              CHECK(command.style.foreground == RgbColor{1, 2, 3});
+              CHECK(command.style.italic);
+            }
+
             CHECK(command.clip == expectedClips[commands]);
           },
           value);
@@ -7118,7 +7125,11 @@ TEST_CASE("loaded HEX settings remain sparse and preserve Chart mode vocabulary"
       return std::nullopt;
     });
   }));
-  REQUIRE(ui::mount(**scene, ui::resource("scene { Plot { mode=CANDLES } }", chartOptions)));
+  for (const auto mode : {"CANDLES", "BARS", "OHLC"}) {
+    const auto source = "scene { Plot { mode=" + std::string(mode) + " chartGlyphSet=BLOCKS } }";
+
+    REQUIRE(ui::mount(**scene, ui::resource(source, chartOptions)));
+  }
   REQUIRE((*scene)->close());
 }
 
@@ -7366,4 +7377,23 @@ TEST_CASE("syntax resources reject unknown policy zero budget and unrelated cont
     REQUIRE(error.sceneResource);
     CHECK(error.sceneResource->code == Code::UNKNOWN_PROPERTY);
   }
+}
+
+TEST_CASE("checked mask compilation retains its typed allocation failure") {
+  std::optional<std::expected<InputMask, MaskFailure>> result;
+  bool escaped{};
+
+  allocationsBeforeFailure = 0;
+  try {
+    result.emplace(InputMask::compile("AA-9999"));
+  } catch (...) {
+    escaped = true;
+  }
+  allocationsBeforeFailure = -1;
+
+  REQUIRE_FALSE(escaped);
+  REQUIRE(result);
+  REQUIRE_FALSE(*result);
+  CHECK(result->error().code == MaskError::NO_MEMORY);
+  CHECK_FALSE(result->error().text);
 }

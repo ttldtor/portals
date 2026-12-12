@@ -466,6 +466,153 @@ void asciiOracleProperty() {
     check(snapshot(render({5, 2}, commands)) == expected, "independent ASCII oracle property");
   }
 }
+
+void shadowPreservesTextAndRespectsWholeClips() {
+  const auto text = GraphemeText::from("abcd");
+  const auto bounds = *CellRect::from({}, {4, 1});
+  const auto caster = *CellRect::from({0, 0}, {1, 1});
+  const CellStyle original{RgbColor{200, 100, 60}, RgbColor{100, 80, 40}, true};
+  const std::array<RenderCommand, 2> commands{
+    TextCommand{{}, *text, bounds, original},
+    ShadowCommand{bounds, bounds, caster, RgbColor{}, 50, ShadowMode::OVERLAY}};
+  auto result = renderFullFrame({4, 1}, commands);
+
+  check(result.has_value(), "shadow frame renders");
+
+  if (result) {
+    check(result->at({0, 0})->style == original, "caster excludes itself from its shadow");
+    check(result->at({1, 0})->glyph == "b" && result->at({3, 0})->glyph == "d",
+          "overlay shadow preserves background text");
+    const CellStyle expected{RgbColor{100, 50, 30}, RgbColor{50, 40, 20}, true};
+
+    check(result->at({1, 0})->style == expected, "shadow blends both colors and keeps text attributes");
+  }
+
+  const auto wide = GraphemeText::from(utf8(u8"界"));
+  const auto narrowClip = *CellRect::from({1, 0}, {1, 1});
+  const auto empty = *CellRect::from({}, {});
+  const std::array<RenderCommand, 2> clipped{
+    TextCommand{{}, *wide, bounds, original},
+    ShadowCommand{bounds, narrowClip, empty, RgbColor{}, 100, ShadowMode::OVERLAY}};
+  auto clippedResult = renderFullFrame({4, 1}, clipped);
+
+  check(clippedResult && clippedResult->at({0, 0})->style == original && clippedResult->at({1, 0})->style == original,
+        "partial ancestor clip never restyles either half of a wide glyph");
+
+  RenderLimits limits;
+  limits.max_work = 4;
+  const auto limited = renderFullFrame({4, 1}, commands, {}, limits);
+
+  check(!limited && limited.error().kind == RenderErrorKind::WORK_LIMIT,
+        "shadow work participates in the existing frame budget");
+}
+
+void solidShadowAndAdmission() {
+  const auto text = GraphemeText::from(utf8(u8"界z"));
+  const auto bounds = *CellRect::from({}, {4, 1});
+  const auto strip = *CellRect::from({1, 0}, {1, 1});
+  const auto empty = *CellRect::from({}, {});
+  const RgbColor color{12, 20, 30};
+  const std::array<RenderCommand, 2> commands{TextCommand{{}, *text, bounds},
+                                              ShadowCommand{strip, bounds, empty, color, 50, ShadowMode::SOLID}};
+  const auto result = renderFullFrame({4, 1}, commands);
+
+  check(result && result->at({0, 0})->glyph == " " && result->at({1, 0})->glyph == " " &&
+          result->at({0, 0})->style.background == color && result->at({2, 0})->glyph == "z",
+        "solid shadow clears a touched wide glyph completely without changing unrelated text");
+
+  const std::array<RenderCommand, 1> invalidOpacity{
+    ShadowCommand{bounds, bounds, empty, color, 101, ShadowMode::OVERLAY}};
+  const auto opacityResult = renderFullFrame({4, 1}, invalidOpacity);
+
+  check(!opacityResult && opacityResult.error().kind == RenderErrorKind::INVALID_SHADOW,
+        "owning command rejects invalid opacity before painting");
+
+  const std::array<RenderCommand, 1> invalidMode{
+    ShadowCommand{bounds, bounds, empty, color, 50, static_cast<ShadowMode>(99)}};
+  const auto modeResult = renderFullFrame({4, 1}, invalidMode);
+
+  check(!modeResult && modeResult.error().kind == RenderErrorKind::INVALID_SHADOW,
+        "owning command rejects an unrecognized shadow mode");
+}
+
+void texturedShadowContracts() {
+  const auto source = ShadowTexture::checkerboard();
+  const auto tile = source.prepare();
+  check(bool(tile), "checkerboard prepares independently of a frame");
+  if (!tile) {
+    return;
+  }
+
+  const auto paint = std::make_shared<const PreparedTexturedShadow>(
+    ShadowStyle{.mode = ShadowMode::SOLID, .color = {25, 60, 90}}, source, *tile);
+  const auto full = rect(-1, 0, 7, 2);
+  const auto clip = rect(1, 0, 4, 2);
+  const std::array<RenderCommand, 1> commands{TexturedShadowCommand{full, clip, {}, paint}};
+  const auto frame = renderFullFrame({6, 2}, commands);
+  check(bool(frame), "owning patterned command renders with a negative unclipped origin");
+  if (frame) {
+    for (int y = 0; y < 2; ++y) {
+      for (int x = 1; x < 5; ++x) {
+        const auto selected = (*tile)->graphemeIndex(static_cast<std::size_t>(x + 1) % (*tile)->size().width,
+                                                     static_cast<std::size_t>(y) % (*tile)->size().height);
+        check(frame->at({x, y})->style.foreground.has_value() == selected.has_value(),
+              "clipping does not restart the texture phase");
+      }
+    }
+  }
+
+  const auto wide = text(utf8(u8"界"));
+  const std::array<RenderCommand, 2> edge{TextCommand{{}, wide, rect(0, 0, 2, 1)},
+                                          TexturedShadowCommand{rect(1, 0, 1, 1), rect(0, 0, 2, 1), {}, paint}};
+  const auto guarded = renderFullFrame({2, 1}, edge);
+  check(guarded && guarded->at({0, 0})->glyph == utf8(u8"界"),
+        "textured area starting on a continuation cannot modify the preceding lead");
+
+  const std::array<RenderCommand, 2> mixed{TextCommand{{}, wide, rect(0, 0, 2, 1)},
+                                           TexturedShadowCommand{rect(0, 0, 2, 1), rect(0, 0, 2, 1), {}, paint}};
+  const auto mixedResult = renderFullFrame({2, 1}, mixed);
+  check(mixedResult && mixedResult->at({0, 0})->glyph == utf8(u8"界"),
+        "a hole inside a wide footprint preserves the entire grapheme");
+
+  const auto denseSource = ShadowTexture::dense();
+  const auto dense = denseSource.prepare();
+  const auto overlayPaint = std::make_shared<const PreparedTexturedShadow>(
+    ShadowStyle{.mode = ShadowMode::OVERLAY, .color = {0, 0, 0}, .opacity = 100}, denseSource, *dense);
+  const CellStyle original{.foreground = RgbColor{100, 110, 120}, .background = RgbColor{40, 50, 60}, .bold = true};
+  const std::array<RenderCommand, 2> overlay{
+    TextCommand{{}, wide, rect(0, 0, 2, 1), original},
+    TexturedShadowCommand{rect(0, 0, 2, 1), rect(0, 0, 2, 1), {}, overlayPaint}};
+  const auto overlaid = renderFullFrame({2, 1}, overlay);
+  check(overlaid && overlaid->at({0, 0})->glyph == utf8(u8"界") && overlaid->at({0, 0})->style.bold &&
+          overlaid->at({0, 0})->style.foreground == RgbColor{} && overlaid->at({0, 0})->style.background == RgbColor{},
+        "textured overlay preserves whole text and attributes while tinting known colors");
+
+  const std::array<RenderCommand, 2> solid{
+    TextCommand{{}, wide, rect(0, 0, 2, 1), original},
+    TexturedShadowCommand{rect(0, 0, 2, 1),
+                          rect(0, 0, 2, 1),
+                          {},
+                          std::make_shared<const PreparedTexturedShadow>(
+                            ShadowStyle{.mode = ShadowMode::SOLID, .color = {20, 30, 40}}, denseSource, *dense)}};
+  const auto stamped = renderFullFrame({2, 1}, solid);
+  check(stamped && stamped->at({0, 0})->style.background == original.background &&
+          stamped->at({1, 0})->style.background == original.background &&
+          stamped->at({0, 0})->style.foreground == RgbColor{20, 30, 40},
+        "solid texture paints glyph foreground while preserving the underlying background");
+
+  auto cap = RenderLimits{};
+  cap.max_text_bytes = 0;
+  const auto bounded = renderFullFrame({6, 2}, commands, {}, cap);
+  check(!bounded && bounded.error().kind == RenderErrorKind::TEXT_BYTE_LIMIT,
+        "offscreen and repeated tiles participate in the frame byte budget");
+
+  const std::array<RenderCommand, 1> invalid{TexturedShadowCommand{{}, {}, {}, nullptr}};
+  const auto rejected = renderFullFrame({1, 1}, invalid);
+  check(!rejected && rejected.error().kind == RenderErrorKind::INVALID_SHADOW,
+        "offscreen null textured payload rejects before z sorting");
+}
+
 } // namespace
 
 int main() {
@@ -477,6 +624,9 @@ int main() {
   selectedTextRanges();
   temporaryAllocationFailure();
   asciiOracleProperty();
+  shadowPreservesTextAndRespectsWholeClips();
+  solidShadowAndAdmission();
+  texturedShadowContracts();
 
   return failures == 0 ? 0 : 1;
 }

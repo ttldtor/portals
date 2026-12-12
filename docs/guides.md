@@ -16,6 +16,7 @@ The [first application](first-application.md) develops a quick-note form in four
 | Present frames from a background source | [FrameStream and Canvas-view](frame-stream.md) |
 | Read styled text with block images | [Mixed documents](mixed-document.md) |
 | Read a text document | [DocumentView](document-view.md) |
+| Edit a windowed document | [EditableDocument](editable-document.md) |
 | Choose an existing file or directory | [File dialog and path picker](file-dialog.md) |
 | Select one resident option | [Radio groups](radio-group.md) |
 | Build an application step by step | [First application](first-application.md) |
@@ -33,7 +34,9 @@ The [first application](first-application.md) develops a quick-note form in four
 | Change a control through a reference | [Control references](text-property.md) |
 | Keep text bookmarks through edits | [Text anchors](text-anchors.md) |
 | Save navigation metadata across reopen | [Navigation checkpoints](navigation-checkpoint.md) |
-| Edit text | [LineEdit](line-edit.md) |
+| Edit a single line | [LineEdit](line-edit.md) |
+| Edit a finite multiline document | [TextArea](text-area.md) |
+| Enter a required text shape | [MaskedInput](masked-input.md) |
 | Adjust a bounded numeric value | [Numeric sliders](sliders.md) |
 | Enter a bounded numeric value | [Numeric editors](spin-boxes.md) |
 | Choose a source row | [ComboBox and DropDown](choices.md) |
@@ -60,7 +63,7 @@ The [first application](first-application.md) develops a quick-note form in four
 
 ## Common interaction patterns
 
-[Dialogs](dialogs.md) · [Notifications](notifications.md) · [Keyboard help](key-help.md) · [Theme preview](theme-selection.md) · [Theme selector](theme-selector.md)
+[Tooltips](tooltips.md) · [Dialogs](dialogs.md) · [Notifications](notifications.md) · [Keyboard help](key-help.md) · [Theme preview](theme-selection.md) · [Theme selector](theme-selector.md)
 
 ## Examples
 

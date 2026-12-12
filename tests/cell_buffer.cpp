@@ -3,6 +3,7 @@
 
 #include <portals/cell_buffer.hpp>
 
+#include <cstdio>
 #include <cstdlib>
 #include <iostream>
 #include <limits>
@@ -71,6 +72,18 @@ void check(bool condition, const char *message) {
 
     ++failures;
   }
+}
+
+void checkAllocationScope(const char *name, void (*run)()) {
+  const auto before = live_allocations;
+
+  run();
+
+  if (live_allocations != before) {
+    std::fprintf(stderr, "allocation scope %s: before=%zu after=%zu\n", name, before, live_allocations);
+  }
+
+  check(live_allocations == before, "fixture scope releases its owned scalar and array storage");
 }
 
 std::string utf8(std::u8string_view text) {
@@ -684,17 +697,52 @@ void boundedProperty() {
 
   std::cout << "Checked 12000 bounded resize/clear/overwrite transitions\n";
 }
+
+void restylePreservesWholeGraphemes() {
+  auto buffer = makeBuffer({4, 1});
+  const auto text = makeText(utf8(u8"界"));
+  const CellStyle shaded{RgbColor{30, 40, 50}, RgbColor{10, 15, 20}, true};
+
+  check(buffer.put({1, 0}, text, 0).has_value(), "wide shadow fixture writes");
+  const auto before = buffer.memory();
+
+  check(buffer.restyle({2, 0}, shaded).has_value(), "restyle accepts a continuation");
+  check(buffer.at({1, 0})->glyph == utf8(u8"界") && buffer.at({2, 0})->glyph == utf8(u8"界"),
+        "restyle keeps the complete original grapheme");
+  check(buffer.at({1, 0})->style == shaded && buffer.at({2, 0})->style == shaded,
+        "restyle publishes the same style on both wide cells");
+  check(buffer.memory().glyph_bytes == before.glyph_bytes && buffer.memory().glyph_count == before.glyph_count,
+        "restyle never copies or interns glyph bytes");
+
+  auto limits = smallLimits();
+  limits.max_styles = 1;
+  auto full = makeBuffer({2, 1}, limits);
+  const auto original = snapshot(full);
+
+  const auto failed = full.restyle({0, 0}, shaded);
+
+  check(!failed && failed.error() == CellBufferError::STYLE_LIMIT, "restyle observes the existing style cap");
+  check(snapshot(full) == original, "rejected restyle preserves every cell");
+  check(!full.restyle({2, 0}, {}), "restyle rejects an outside coordinate");
+}
 } // namespace
 
 int main() {
-  overwriteAndLifetime();
-  partialOverwritePreservesStyle();
-  overlapWithFullPools();
-  failuresAreAtomic();
-  poolLimits();
-  configurationAndMoves();
-  boundedProperty();
-  check(live_allocations == 0, "all owned arrays are released at test completion");
+  const auto initialAllocations = live_allocations;
+
+  if (live_allocations != 0) {
+    std::fprintf(stderr, "allocation count before test fixtures=%zu\n", live_allocations);
+  }
+
+  checkAllocationScope("overwriteAndLifetime", overwriteAndLifetime);
+  checkAllocationScope("partialOverwritePreservesStyle", partialOverwritePreservesStyle);
+  checkAllocationScope("overlapWithFullPools", overlapWithFullPools);
+  checkAllocationScope("failuresAreAtomic", failuresAreAtomic);
+  checkAllocationScope("poolLimits", poolLimits);
+  checkAllocationScope("configurationAndMoves", configurationAndMoves);
+  checkAllocationScope("boundedProperty", boundedProperty);
+  checkAllocationScope("restylePreservesWholeGraphemes", restylePreservesWholeGraphemes);
+  check(live_allocations == initialAllocations, "all fixture-owned scalar and array storage is released");
 
   if (failures != 0) {
     std::cerr << failures << " failed cell-buffer checks\n";
