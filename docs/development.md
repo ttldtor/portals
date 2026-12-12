@@ -28,8 +28,10 @@ auditable focus order from exact contracts and a real CTest inventory. Its bound
 pilot does not qualify runtime test exclusions: C++ changes remain full plans.
 Only registered non-C++ Python fixtures may narrow task preflight. Added,
 deleted, renamed, unknown or uncovered files fall back to full. Integration and
-milestone obligations persist; unavailable checks stay NOT_RUN. The
-existing PR policy and hosted MSVC/GCC/docs gates are unchanged.
+milestone obligations persist; unavailable checks stay NOT_RUN. This local
+policy is separate from the [audited hosted native profiles](developer-tools-build.md#tool-ci),
+which permit a bounded file-dialog selection while retaining both Debug platforms,
+naming and strict documentation checks.
 
 ### Final integration qualification
 
@@ -58,6 +60,13 @@ ctest --preset linux-gcc-release
 
 Run each group on its matching host. The MSVC presets require an initialized
 Visual Studio developer environment.
+
+The bundle-script fixture uses a fresh child directory under `TMPDIR` when
+that environment variable is nonempty and names an existing directory. With
+`TMPDIR` unset or empty, it uses the build directory. This selects scratch
+storage without changing the registered timeout or contract checks. The test
+prints the selected path before staging and leaves the directory for diagnosis.
+
 Do not pass `-R`, `-E` or another selection to this final CTest run: `ctest
 --preset` runs all tests registered by that configure, including the installed
 `portals.package-install` test that relocates the SDK and builds a fresh consumer.
@@ -148,10 +157,19 @@ Markdown below `docs/`, images below `docs/images/`, `README.md`, `ReleaseNotes.
 or the documentation layout, stylesheet and Mermaid configuration. It builds
 strict Doxygen HTML and checks local links and anchors in both modes.
 
-All other changes select `full`, which also runs the naming checker and the
-Windows/Linux build, test and standalone-consumer jobs. This includes headers,
-included example sources, build scripts, CI tools and unknown paths. Deletions
-and both paths of a rename participate in selection. An empty diff selects `full`.
+All other changes select `full`, retaining naming and Windows MSVC/Linux GCC
+Debug jobs. A separate `native_profile` chooses the complete native suite or
+an audited `file-dialog` subset: only exactly modified, present paths listed in
+`hosted_profiles.file-dialog` in `tools/ci/check_contracts.json` qualify, with
+recognized documentation changes allowed alongside them. The subset builds core,
+the in-tree consumer and mapped targets, runs ten contract CTest registrations
+and then the in-tree consumer executable. Headers, shared styles, build scripts,
+workflows, vendor, unknown/new/deleted/renamed files and an empty diff retain the
+full native profile. The full profile retains the complete CTest/package matrix
+and separate standalone consumer build/run. Release qualification retains all
+four configurations. See the [selector and build measurement reference](developer-tools-build.md#tool-ci)
+for exact paths, tests and fail-closed selection. This is an implementation
+candidate; measured hosted runs must establish any timing improvement.
 
 `CI result` runs after all jobs, including when a dependency fails. It rejects
 failed selection and any selected job that fails, is cancelled or is skipped.

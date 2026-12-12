@@ -15,13 +15,17 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       mode: ${{ steps.select.outputs.mode }}
+      native_profile: ${{ steps.select.outputs.native_profile }}
+      targets: ${{ steps.select.outputs.targets }}
+      tests: ${{ steps.select.outputs.tests }}
+      ctest_regex: ${{ steps.select.outputs.ctest_regex }}
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Test check selection and result gate
-        run: python3 -m unittest discover -s tools/ci -p test_checks.py -v
+      - name: Test check selection, result gate and build measurements
+        run: python3 -m unittest discover -s tools/ci -p 'test_*.py' -v
       - name: Select checks from the complete PR diff
         id: select
         env:
@@ -54,6 +58,7 @@ jobs:
           -DPORTALS_BUILD_TESTS=ON
           -DPORTALS_BUILD_EXAMPLES=ON
           -DPORTALS_ENABLE_GZIP=ON
+          -DPORTALS_ENABLE_SIXEL=ON
       - name: Check project names
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -89,6 +94,8 @@ jobs:
             minimal_consumer_debug_info: 'ON'
             embedded_consumer_debug_info: 'OFF'
     runs-on: ${{ matrix.os }}
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: '2'
     steps:
       - uses: actions/checkout@v7
       - name: Configure MSVC environment
@@ -103,30 +110,99 @@ jobs:
           foreach ($name in @('PATH', 'INCLUDE', 'LIB', 'LIBPATH')) {
             "$name=$([Environment]::GetEnvironmentVariable($name))" >> $env:GITHUB_ENV
           }
+      - name: Request build target inventory
+        shell: python
+        env:
+          BUILD_PRESET: ${{ matrix.preset }}
+        run: |
+          import os
+          from pathlib import Path
+          query = Path('build') / os.environ['BUILD_PRESET'] / '.cmake/api/v1/query/client-portals-ci/codemodel-v2'
+          query.parent.mkdir(parents=True, exist_ok=True)
+          query.touch()
       - name: Configure
         # Package setup and runtime verification use separate fixture phases; per-consumer limits remain.
-        run: cmake --preset ${{ matrix.preset }} -DPORTALS_ENABLE_GZIP=ON -DPORTALS_PACKAGE_TEST_TIMEOUT=1200 -DPORTALS_PACKAGE_CONSUMER_MINIMAL_DEBUG_INFO=${{ matrix.minimal_consumer_debug_info }} -DPORTALS_PACKAGE_CONSUMER_EMBEDDED_DEBUG_INFO=${{ matrix.embedded_consumer_debug_info }}
-      - name: Build
-        run: cmake --build --preset ${{ matrix.preset }}
-      - name: Test
-        run: ctest --preset ${{ matrix.preset }}
+        run: cmake --preset ${{ matrix.preset }} -DPORTALS_ENABLE_GZIP=ON -DPORTALS_ENABLE_SIXEL=ON -DPORTALS_PACKAGE_TEST_TIMEOUT=1200 -DPORTALS_PACKAGE_CONSUMER_MINIMAL_DEBUG_INFO=${{ matrix.minimal_consumer_debug_info }} -DPORTALS_PACKAGE_CONSUMER_EMBEDDED_DEBUG_INFO=${{ matrix.embedded_consumer_debug_info }}
+      - name: Build library, examples and tests with separate timings
+        shell: python
+        env:
+          BUILD_PRESET: ${{ matrix.preset }}
+          SELECTED_TARGETS: ${{ needs.changes.outputs.targets }}
+        run: |
+          import json, os, subprocess, sys
+          from pathlib import Path
+          build = Path('build') / os.environ['BUILD_PRESET']
+          command = [sys.executable, 'tools/ci/build_phases.py', '--build-dir', str(build),
+                     '--output-dir', str(build / 'build-timings'), '--jobs', '2']
+          for target in json.loads(os.environ['SELECTED_TARGETS']):
+              command += ['--target', target]
+          subprocess.run(command, check=True)
+      - name: Run focused in-tree consumer
+        if: needs.changes.outputs.native_profile == 'file-dialog'
+        run: ./build/${{ matrix.preset }}/examples/consumer/portals_consumer
+      - name: Test selected contracts or complete suite
+        shell: python
+        env:
+          BUILD_PRESET: ${{ matrix.preset }}
+          NATIVE_PROFILE: ${{ needs.changes.outputs.native_profile }}
+          SELECTED_TESTS: ${{ needs.changes.outputs.tests }}
+          SELECTED_REGEX: ${{ needs.changes.outputs.ctest_regex }}
+        run: |
+          import json, os, re, subprocess
+          preset = os.environ['BUILD_PRESET']
+          command = ['ctest', '--preset', preset, '--no-tests=error']
+          if os.environ['NATIVE_PROFILE'] != 'full':
+              expected = set(json.loads(os.environ['SELECTED_TESTS']))
+              pattern = os.environ['SELECTED_REGEX']
+              inventory = json.loads(subprocess.check_output(
+                  ['ctest', '--preset', preset, '--show-only=json-v1'], text=True))
+              selected = {test['name'] for test in inventory['tests'] if re.search(pattern, test['name'])}
+              if not expected or selected != expected:
+                  raise SystemExit(f'Selected CTest registrations differ: expected={expected}, observed={selected}')
+              command += ['-R', pattern]
+          subprocess.run(command, check=True)
       - name: Configure standalone consumer
+        if: needs.changes.outputs.native_profile == 'full'
         run: cmake -S examples/consumer -B build/consumer -G Ninja -DCMAKE_BUILD_TYPE=Debug
       - name: Build standalone consumer
+        if: needs.changes.outputs.native_profile == 'full'
         run: cmake --build build/consumer
       - name: Run standalone consumer
+        if: needs.changes.outputs.native_profile == 'full'
         run: ./build/consumer/portals_consumer
-      - name: Save native failure evidence
-        if: failure()
+      - name: Summarize measured build phases
+        if: always()
+        shell: python
+        env:
+          BUILD_PRESET: ${{ matrix.preset }}
+        run: |
+          import json, os
+          from pathlib import Path
+          receipt = Path('build') / os.environ['BUILD_PRESET'] / 'build-timings/receipt.json'
+          if receipt.is_file():
+              result = json.loads(receipt.read_text(encoding='utf-8'))
+              lines = ['## Native build phases', '',
+                       'Sequential phases share one build tree; later phases reuse dependencies. Two parallel jobs.', '',
+                       '| Phase | Wall seconds | Compiled objects | Exit |', '|---|---:|---:|---:|']
+              for phase in result['phases']:
+                  objects = sum(phase.get('compiled_objects', {}).values())
+                  seconds = phase.get('wall_seconds')
+                  duration = f'{seconds:.2f}' if seconds is not None else 'not run'
+                  lines.append(f"| {phase['phase']} | {duration} | {objects} | {phase.get('exit_code', phase.get('status', 'unknown'))} |")
+              with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as output:
+                  output.write('\n'.join(lines) + '\n')
+      - name: Save native timings and failure evidence
+        if: always()
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: native-failure-${{ matrix.preset }}
+          name: native-evidence-${{ matrix.preset }}
           path: |
             build/**/Testing/Temporary/LastTest.log
             build/**/Testing/Temporary/LastTestsFailed.log
             build/**/compile_commands.json
             build/**/.ninja_log
+            build/**/build-timings/**
           include-hidden-files: true
           if-no-files-found: warn
           retention-days: 14

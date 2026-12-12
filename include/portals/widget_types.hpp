@@ -58,6 +58,8 @@ struct WidgetTreeOptions {
   std::size_t max_depth{128};  ///< Root depth is one; values above 256 are rejected.
 };
 
+class RasterPaintContext;
+
 /** @brief Borrowed synchronous command sink supplied by the frame owner.
  * submit must consume commands immediately or retain their text only until the enclosing
  * WidgetTree::frame callback returns. The frame owner must render before leaving that
@@ -72,5 +74,13 @@ public:
    * @return Success when accepted by the concrete sink, or its TreeError on failure.
    */
   virtual std::expected<void, TreeError> submit(std::span<const RenderCommand> commands) = 0;
+
+  /** @brief Query optional synchronous raster support without changing cell commands.
+   * @return Sink borrowed through the enclosing frame, or nullptr for cell-only contexts.
+   * @note The default preserves existing derived contexts; binary clients must rebuild.
+   */
+  virtual RasterPaintContext *rasterPaint() noexcept {
+    return nullptr;
+  }
 };
 } // namespace portals

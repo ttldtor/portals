@@ -363,6 +363,68 @@ constexpr const char *categoryName(RenderErrorKind value) noexcept {
   return "UNKNOWN";
 }
 
+constexpr const char *categoryName(SceneErrorKind value) noexcept {
+  switch (value) {
+  case SceneErrorKind::INVALID_ARGUMENT:
+    return "INVALID_ARGUMENT";
+  case SceneErrorKind::COMMAND_LIMIT:
+    return "COMMAND_LIMIT";
+  case SceneErrorKind::TEXT_BYTE_LIMIT:
+    return "TEXT_BYTE_LIMIT";
+  case SceneErrorKind::METADATA_LIMIT:
+    return "METADATA_LIMIT";
+  case SceneErrorKind::WORK_LIMIT:
+    return "WORK_LIMIT";
+  case SceneErrorKind::TILE_LIMIT:
+    return "TILE_LIMIT";
+  case SceneErrorKind::POLICY_MISMATCH:
+    return "POLICY_MISMATCH";
+  case SceneErrorKind::GEOMETRY_MISMATCH:
+    return "GEOMETRY_MISMATCH";
+  case SceneErrorKind::CANCELLED:
+    return "CANCELLED";
+  case SceneErrorKind::ALLOCATION_FAILURE:
+    return "ALLOCATION_FAILURE";
+  case SceneErrorKind::RENDER_ERROR:
+    return "RENDER_ERROR";
+  case SceneErrorKind::RASTER_ERROR:
+    return "RASTER_ERROR";
+  }
+
+  return "UNKNOWN";
+}
+
+constexpr const char *categoryName(SceneWriterErrorKind value) noexcept {
+  switch (value) {
+  case SceneWriterErrorKind::INVALID_ARGUMENT:
+    return "INVALID_ARGUMENT";
+  case SceneWriterErrorKind::UNSUPPORTED_PROFILE:
+    return "UNSUPPORTED_PROFILE";
+  case SceneWriterErrorKind::STALE_SCENE:
+    return "STALE_SCENE";
+  case SceneWriterErrorKind::RESOURCE_LIMIT:
+    return "RESOURCE_LIMIT";
+  case SceneWriterErrorKind::WORK_LIMIT:
+    return "WORK_LIMIT";
+  case SceneWriterErrorKind::CANCELLED:
+    return "CANCELLED";
+  case SceneWriterErrorKind::PREPARATION_FAILED:
+    return "PREPARATION_FAILED";
+  case SceneWriterErrorKind::ALLOCATION_FAILURE:
+    return "ALLOCATION_FAILURE";
+  case SceneWriterErrorKind::PENDING:
+    return "PENDING";
+  case SceneWriterErrorKind::POISONED:
+    return "POISONED";
+  case SceneWriterErrorKind::FRAME_LIMIT:
+    return "FRAME_LIMIT";
+  case SceneWriterErrorKind::OUTPUT_LIMIT:
+    return "OUTPUT_LIMIT";
+  }
+
+  return "UNKNOWN";
+}
+
 constexpr const char *categoryName(FrameError value) noexcept {
   switch (value) {
   case FrameError::PENDING:
@@ -566,6 +628,10 @@ void reportApplication(const ApplicationError &cause) noexcept {
       } else if constexpr (std::same_as<std::decay_t<decltype(value)>, RenderError>) {
         std::fprintf(stderr, "RenderError(kind=%s, buffer=%s)", categoryName(value.kind),
                      categoryName(value.buffer_error));
+      } else if constexpr (std::same_as<std::decay_t<decltype(value)>, SceneError>) {
+        std::fprintf(stderr, "SceneError(kind=%s)", categoryName(value.kind));
+      } else if constexpr (std::same_as<std::decay_t<decltype(value)>, SceneWriterError>) {
+        std::fprintf(stderr, "SceneWriterError(kind=%s)", categoryName(value.kind));
       } else if constexpr (std::same_as<std::decay_t<decltype(value)>, TreeError>) {
         std::fprintf(stderr, "TreeError(%s)", treeErrorName(value));
       } else {

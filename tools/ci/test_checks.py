@@ -1,17 +1,35 @@
 """Regression tests for PR check selection and the required result gate."""
 
+import contextlib
+import copy
+import io
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
-from checks import select_mode, validate_results
+import checks
+
+from checks import (hosted_profiles, parse_changes, profile_outputs,
+                    select_mode, select_native_profile, validate_results)
 
 
 class SelectionTests(unittest.TestCase):
+    def test_help_requires_no_git_or_working_inputs(self):
+        with patch.object(sys, "argv", ["checks.py", "select", "--help"]), \
+                patch.object(checks.subprocess, "check_output") as git, \
+                contextlib.redirect_stdout(io.StringIO()) as output:
+            with self.assertRaises(SystemExit) as result:
+                checks.main()
+        self.assertEqual(result.exception.code, 0)
+        git.assert_not_called()
+        self.assertIn("native_profile", output.getvalue())
+
     def test_documentation_paths(self):
         for path in ("README.md", "ReleaseNotes.md", "docs/index.md",
                      "docs/ru/styles.md", "docs/images/example.png",
@@ -75,7 +93,8 @@ class SelectionTests(unittest.TestCase):
             result = json.loads(output)
             self.assertEqual(result["mode"], "docs")
             self.assertEqual(len(result["paths"]), 351)
-            self.assertEqual((root / "outputs").read_text(), "mode=docs\n")
+            self.assertEqual((root / "outputs").read_text(),
+                             "mode=docs\nnative_profile=full\ntargets=[]\ntests=[]\nctest_regex=\n")
             self.assertIn("Selected checks: docs", (root / "summary").read_text())
             result = subprocess.run(
                 [sys.executable, str(script), "select", "--base", "missing-ref",
@@ -83,9 +102,188 @@ class SelectionTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
 
 
+class NativeProfileTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.root = Path(self.directory.name)
+        self.profile = hosted_profiles()["file-dialog"]
+        for path in [*self.profile["paths"], "docs/index.md", "docs/ru/file-dialog.md"]:
+            file = self.root / path
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text("fixture\n", encoding="utf-8")
+
+    def select(self, *paths, status="M"):
+        return select_native_profile([{"path": path, "status": status} for path in paths], self.root)
+
+    def test_exact_modified_files_and_mixed_documentation(self):
+        for path in self.profile["paths"]:
+            with self.subTest(path=path):
+                self.assertEqual(self.select(path), "file-dialog")
+        self.assertEqual(self.select("src/widgets/ui_file_dialog.cpp", "docs/index.md",
+                                     "docs/ru/file-dialog.md"), "file-dialog")
+        self.assertEqual(self.select("docs/index.md"), "full")
+        self.assertEqual(self.select(), "full")
+
+    def test_shared_and_unknown_paths_require_full_even_when_present(self):
+        for path in ("include/portals/file_dialog.hpp", "include/portals/ui_file_dialog.hpp",
+                     "src/styles/style.cpp", "CMakeLists.txt", ".github/workflows/ci.yml",
+                     "vendor/README.md", "new-file", "src/widgets/ui_file_dialog.cpp.extra",
+                     "src/widgets/../widgets/ui_file_dialog.cpp", "docs/run.py"):
+            with self.subTest(path=path):
+                file = self.root / path
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_text("fixture\n")
+                self.assertEqual(self.select("src/widgets/ui_file_dialog.cpp", path), "full")
+
+    def test_added_deleted_renamed_and_missing_files_require_full(self):
+        for status in ("A", "D", "R100", "C100", "T", "U", "", "typo"):
+            with self.subTest(status=status):
+                self.assertEqual(self.select("src/models/file_dialog.cpp", status=status), "full")
+        (self.root / "src/models/file_dialog.cpp").unlink()
+        self.assertEqual(self.select("src/models/file_dialog.cpp"), "full")
+        self.assertEqual(self.select("src/widgets/ui_file_dialog.cpp", "docs/missing.md"), "full")
+        self.assertEqual(self.select("src/widgets/ui_file_dialog.cpp", "docs/index.md", status="A"), "full")
+
+    def test_name_status_paths_preserve_bytes_and_malformed_input_fails(self):
+        self.assertEqual(parse_changes(b"M\0src/models/file_dialog.cpp\0D\0docs/old name.md\0"),
+                         [{"status": "M", "path": "src/models/file_dialog.cpp"},
+                          {"status": "D", "path": "docs/old name.md"}])
+        self.assertEqual(parse_changes(b""), [])
+        for malformed in (b"M\0file", b"M\0", b"M\0file\0D\0"):
+            with self.subTest(diff=malformed), self.assertRaises(ValueError):
+                parse_changes(malformed)
+
+    def test_regex_matches_only_expected_complete_ctest_names(self):
+        output = profile_outputs("file-dialog")
+        # CTest uses CMake's regex dialect, which has no noncapturing groups.
+        self.assertTrue(output["ctest_regex"].startswith("^("))
+        self.assertNotIn("(?", output["ctest_regex"])
+        pattern = re.compile(output["ctest_regex"])
+        self.assertEqual(set(output["tests"]), set(self.profile["test_targets"]))
+        self.assertEqual(set(output["targets"]),
+                         set(self.profile["required_targets"]) | set(self.profile["test_targets"].values()))
+        for name in output["tests"]:
+            self.assertIsNotNone(pattern.fullmatch(name))
+            for other in ("prefix-" + name, name + "-oom", name.replace(".", "x")):
+                self.assertIsNone(pattern.fullmatch(other))
+        with self.assertRaises(ValueError):
+            profile_outputs("unqualified")
+        self.assertEqual(profile_outputs("full"),
+                         {"native_profile": "full", "targets": [], "tests": [], "ctest_regex": ""})
+
+    def test_profile_targets_and_tests_are_registered_in_cmake(self):
+        root = Path(__file__).resolve().parents[2]
+        cmake = (root / "CMakeLists.txt").read_text(encoding="utf-8")
+        # Expand the existing literal foreach registrations, not arbitrary CMake.
+        expanded = cmake
+        for match in re.finditer(r"foreach\((\w+) IN ITEMS ([^)]+)\)(.*?)endforeach\(\)",
+                                 cmake, re.DOTALL):
+            for value in match[2].split():
+                expanded += match[3].replace("${" + match[1] + "}", value)
+        expanded += (root / "examples/consumer/CMakeLists.txt").read_text(encoding="utf-8")
+        targets = set(re.findall(r"add_(?:executable|library)\(\s*([A-Za-z0-9_]+)", expanded))
+        registrations = dict(re.findall(r"add_test\(NAME\s+([^\s)]+)\s+COMMAND\s+([^\s)]+)", expanded))
+        output = profile_outputs("file-dialog")
+        self.assertTrue(set(output["targets"]) <= targets,
+                        f"Missing target registrations: {set(output['targets']) - targets}")
+        for test, target in self.profile["test_targets"].items():
+            with self.subTest(test=test):
+                self.assertEqual(registrations.get(test), target)
+
+    def test_invalid_profile_registry_fails_closed(self):
+        matrix = json.loads(Path(__file__).with_name("check_contracts.json").read_text())
+        invalid = [dict(matrix, hosted_profiles={}), dict(matrix, schema=99)]
+        for field, value in (("paths", ["../escape.cpp"]), ("paths", ["absolute\\file"]),
+                             ("paths", []), ("required_targets", []),
+                             ("required_targets", ["bad\nmode=docs"]),
+                             ("test_targets", {}), ("test_targets", {"test": "--target"})):
+            item = copy.deepcopy(matrix)
+            item["hosted_profiles"]["file-dialog"][field] = value
+            invalid.append(item)
+        for item in invalid:
+            with self.subTest(registry=item), patch.object(Path, "read_text", return_value=json.dumps(item)):
+                with self.assertRaises(ValueError):
+                    profile_outputs("file-dialog")
+                with self.assertRaises(ValueError):
+                    validate_results(results("full", naming="success", smoke="success"))
+
+    def test_git_path_cannot_inject_github_output_lines(self):
+        # Git permits control characters on POSIX; this fixture also runs on Windows.
+        diff = "M\0docs/guide\nnative_profile=file-dialog=spoof.md\0".encode()
+        output = self.root / "outputs"
+        environment = {"GITHUB_OUTPUT": str(output), "GITHUB_STEP_SUMMARY": ""}
+        with patch.object(sys, "argv", ["checks.py", "select", "--base", "base", "--head", "head"]), \
+                patch.object(checks.subprocess, "check_output", return_value=diff) as git, \
+                patch.object(checks.os, "environ", dict(os.environ, **environment)), contextlib.redirect_stdout(io.StringIO()) as stdout:
+            checks.main()
+        self.assertIn("--name-status", git.call_args.args[0])
+        self.assertIn("--no-renames", git.call_args.args[0])
+        self.assertIn("-z", git.call_args.args[0])
+        self.assertEqual(json.loads(stdout.getvalue())["paths"],
+                         ["docs/guide\nnative_profile=file-dialog=spoof.md"])
+        self.assertEqual(output.read_text(),
+                         "mode=docs\nnative_profile=full\ntargets=[]\ntests=[]\nctest_regex=\n")
+
+    def test_cli_focus_and_output_escaping_use_complete_git_diff(self):
+        script = Path(__file__).with_name("checks.py").resolve()
+
+        def git(*args):
+            return subprocess.check_output(["git", *args], cwd=self.root, text=True).strip()
+
+        git("init", "-q")
+        git("config", "user.name", "CI tests")
+        git("config", "user.email", "ci@example.invalid")
+        git("add", ".")
+        git("commit", "-qm", "base")
+        base = git("rev-parse", "HEAD")
+        (self.root / "src/widgets/ui_file_dialog.cpp").write_text("modified\n")
+        # More paths than a hosted API page, including workflow-looking content.
+        for index in range(351):
+            (self.root / "docs" / f"guide {index}.md").write_text("guide\n")
+        git("add", ".")
+        git("commit", "-qm", "modified UI and added docs")
+        environment = dict(os.environ, GITHUB_OUTPUT=str(self.root / "outputs"))
+
+        def select():
+            return json.loads(subprocess.check_output(
+                [sys.executable, str(script), "select", "--base", base, "--head", "HEAD"],
+                cwd=self.root, env=environment, text=True))
+
+        # Additions are deliberately not qualified for a focused profile.
+        self.assertEqual(select()["native_profile"], "full")
+        base = git("rev-parse", "HEAD")
+        for index in range(351):
+            (self.root / "docs" / f"guide {index}.md").write_text("modified docs\n")
+        (self.root / "src/widgets/ui_file_dialog.cpp").write_text("modified again\n")
+        git("add", "-u")
+        git("commit", "-qm", "modify UI and 351 docs")
+        (self.root / "outputs").write_text("previous=value\n")
+        output = select()
+        self.assertEqual(output["mode"], "full")
+        self.assertEqual(output["native_profile"], "file-dialog")
+        self.assertEqual(len(output["paths"]), 352)
+        lines = (self.root / "outputs").read_text().splitlines()
+        self.assertEqual(lines[0], "previous=value")
+        emitted = dict(line.split("=", 1) for line in lines[1:])
+        self.assertEqual(json.loads(emitted["tests"]), output["tests"])
+        self.assertEqual(json.loads(emitted["targets"]), output["targets"])
+        self.assertEqual(emitted["ctest_regex"], output["ctest_regex"])
+        self.assertEqual(set(emitted), {"mode", "native_profile", "targets", "tests", "ctest_regex"})
+        # A rename into a documentation-looking path must expose its old code path.
+        base = git("rev-parse", "HEAD")
+        git("mv", "src/widgets/ui_file_dialog.cpp", "docs/output=spoof.md")
+        git("commit", "-qm", "rename source")
+        output = select()
+        self.assertEqual(output["native_profile"], "full")
+        self.assertEqual(output["mode"], "full")
+        self.assertEqual(set(output["paths"]),
+                         {"src/widgets/ui_file_dialog.cpp", "docs/output=spoof.md"})
+
+
 def results(mode="docs", changes="success", docs="success",
             naming="skipped", smoke="skipped"):
-    return {"changes": {"result": changes, "outputs": {"mode": mode}},
+    return {"changes": {"result": changes, "outputs": {"mode": mode, "native_profile": "full"}},
             "docs": {"result": docs}, "naming": {"result": naming},
             "smoke": {"result": smoke}}
 
@@ -94,6 +292,32 @@ class GateTests(unittest.TestCase):
     def test_successful_modes(self):
         validate_results(results())
         validate_results(results("full", naming="success", smoke="success"))
+
+    def test_profile_required_and_qualified_for_full_mode_only(self):
+        for profile in ("full", "file-dialog"):
+            data = results("full", naming="success", smoke="success")
+            data["changes"]["outputs"]["native_profile"] = profile
+            validate_results(data)
+        for profile in (None, "", "typo", [], "file-dialog\nmode=docs"):
+            data = results("full", naming="success", smoke="success")
+            data["changes"]["outputs"]["native_profile"] = profile
+            with self.subTest(profile=profile), self.assertRaises(ValueError):
+                validate_results(data)
+        data = results("full", naming="success", smoke="success")
+        del data["changes"]["outputs"]["native_profile"]
+        with self.assertRaises(ValueError):
+            validate_results(data)
+        data = results()
+        del data["changes"]["outputs"]["native_profile"]
+        validate_results(data)
+
+    def test_focused_profile_still_requires_all_full_mode_jobs(self):
+        for job in ("docs", "naming", "smoke"):
+            data = results("full", naming="success", smoke="success")
+            data["changes"]["outputs"]["native_profile"] = "file-dialog"
+            data[job]["result"] = "skipped"
+            with self.subTest(job=job), self.assertRaises(ValueError):
+                validate_results(data)
 
     def test_selected_job_must_succeed(self):
         for state in ("failure", "cancelled", "skipped", ""):

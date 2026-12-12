@@ -1,8 +1,35 @@
 {
   "schema": 1,
-  "policy": "Bounded local preflight only. Runtime exclusion is not qualified. Existing hosted selection and required checks remain authoritative.",
+  "policy": "Local preflight contracts do not qualify runtime exclusions. Hosted profiles are separately qualified exact-path policies; all other native changes require full checks.",
   "integration": ["windows-msvc-debug", "windows-msvc-release", "linux-gcc-debug", "linux-gcc-release", "full configured CTest including relocated package consumers", "standalone consumer", "naming/static checks", "strict EN/RU documentation and links", "applicable sanitizer and lifetime checks"],
   "milestone_additions": ["native terminal smoke on supported platforms", "comparable benchmark provenance and limitations", "installed/relocated SDK qualification", "delivered documentation artifact and browser review", "bounded independent contract review"],
+  "hosted_profiles": {
+    "file-dialog": {
+      "paths": [
+        "src/models/file_dialog.cpp",
+        "src/widgets/ui_file_dialog.cpp",
+        "tests/file_dialog.cpp",
+        "tests/ui_file_dialog.cpp",
+        "docs/examples/guide_file_dialog.cpp"
+      ],
+      "required_targets": [
+        "portals_core",
+        "portals_consumer"
+      ],
+      "test_targets": {
+        "portals.file-dialog": "portals_file_dialog",
+        "portals.ui-file-dialog": "portals_ui_file_dialog",
+        "portals.ui-ref": "portals_ui_ref",
+        "portals.ui-layout": "portals_ui_layout",
+        "portals.ui-click": "portals_ui_click",
+        "portals.ui-scene": "portals_ui_scene",
+        "portals.focus-layout": "portals_focus_layout",
+        "portals.style": "portals_style",
+        "portals.raster_paint": "portals_raster_paint",
+        "portals.docs-file-dialog-help": "portals_docs_file_dialog"
+      }
+    }
+  },
   "contracts": {
     "selector": {
       "kind": "python",

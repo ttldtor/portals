@@ -141,6 +141,16 @@ struct SceneActivity {
 
   virtual void cancel() noexcept = 0;
 
+  // An activity can need layout snapshots without mounting a model-backed row host.
+  virtual bool requiresPreparedLayout() const noexcept {
+    return false;
+  }
+
+  // Capture-driven activities opt into the existing native pointer-motion profile.
+  virtual bool requiresPointerMotion() const noexcept {
+    return false;
+  }
+
   virtual void layoutPrepared(const LayoutSnapshot &) noexcept {
   }
 
@@ -1929,7 +1939,7 @@ public:
                                                      SpinnerLabelResolver resolver = {});
 
   bool usesPreparedLayout() const noexcept override;
-  /** @return True only while this scene owns ordinary scroll areas needing copied geometry. */
+  /** @return True while mounted scroll areas or active prepared-layout activities need copied geometry. */
   bool usesGeometrySnapshot() const noexcept override;
   /** @return True while any mounted scroll registration requires the session input profile,
    * including hidden, disabled or read-only controls; ordinary scenes return false without a walk.
@@ -2012,6 +2022,17 @@ public:
    * @return Runner statistics or complete managed, runner/restoration and cleanup error.
    */
   std::expected<ApplicationStats, ManagedError> run(ApplicationTerminal &terminal, std::stop_token stop = {});
+
+  /** @param delegate Borrowed decorator for this scene's existing Application; it must forward the managed
+   * lifecycle/input/preparation hooks and capability queries. Both owners must survive this synchronous call.
+   * @param terminal Borrowed existing transport, required to outlive run.
+   * @param stop Optional cooperative cancellation.
+   * @return Runner statistics or complete managed, runner/restoration and cleanup error.
+   * Uses the same runtime/input/writer and owner, reentry and active-session guards as run(terminal, stop).
+   * A decorator must use this entry point to retain managed callback failures that stop the runtime.
+   */
+  std::expected<ApplicationStats, ManagedError> run(ApplicationScene &delegate, ApplicationTerminal &terminal,
+                                                    std::stop_token stop = {});
 
   /** @param terminal Ready-only transport borrowed until terminal step or destruction.
    * @param stop Cooperative cancellation sampled by each ready operation.

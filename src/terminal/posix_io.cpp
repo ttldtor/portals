@@ -121,13 +121,17 @@ TerminalRead readPosix(int descriptor, std::size_t limit, TerminalDeadline deadl
 }
 
 TerminalWrite flushPosix(int descriptor, const std::string &bytes, std::size_t &offset, TerminalDeadline deadline,
-                         std::stop_token stop, std::chrono::milliseconds cadence, const PosixIo &io) {
+                         std::stop_token stop, std::chrono::milliseconds cadence, const PosixIo &io, bool readyOnly) {
   TerminalWrite result;
   const auto initial = offset;
 
   while (offset < bytes.size()) {
     if (stop.stop_requested() || io.now() >= deadline) {
       result.status = stop.stop_requested() ? TerminalStatus::STOPPED : TerminalStatus::DEADLINE;
+
+      if (readyOnly && result.status == TerminalStatus::DEADLINE) {
+        result.error = TerminalError{TerminalErrorKind::OUTPUT_TIMEOUT};
+      }
 
       break;
     }
@@ -137,18 +141,36 @@ TerminalWrite flushPosix(int descriptor, const std::string &bytes, std::size_t &
     if (count > 0) {
       offset += static_cast<std::size_t>(count);
 
+      if (readyOnly) {
+        result.status = offset == bytes.size() ? TerminalStatus::PROGRESS : TerminalStatus::PENDING;
+
+        break;
+      }
+
       continue;
     }
 
     const int error = count == 0 ? EIO : errno;
 
     if (error == EINTR) {
+      if (readyOnly) {
+        result.status = TerminalStatus::PENDING;
+
+        break;
+      }
+
       continue;
     }
 
     if (error != EAGAIN && error != EWOULDBLOCK) {
       result.status = TerminalStatus::FAILED;
       result.error = systemError(error);
+
+      break;
+    }
+
+    if (readyOnly) {
+      result.status = TerminalStatus::PENDING;
 
       break;
     }

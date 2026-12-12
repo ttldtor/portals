@@ -62,6 +62,10 @@ inline int report(const std::expected<portals::ApplicationStats, portals::Applic
                   << " rollback=" << cause.restoration_code;
       } else if constexpr (std::same_as<T, portals::RenderError>) {
         std::cerr << "RenderError=" << static_cast<int>(cause.kind);
+      } else if constexpr (std::same_as<T, portals::SceneError>) {
+        std::cerr << "SceneError=" << static_cast<int>(cause.kind);
+      } else if constexpr (std::same_as<T, portals::SceneWriterError>) {
+        std::cerr << "SceneWriterError=" << static_cast<int>(cause.kind);
       } else if constexpr (std::same_as<T, portals::ApplicationFailure>) {
         std::cerr << "ApplicationFailure=" << static_cast<int>(cause);
       } else if constexpr (std::same_as<T, portals::TreeError>) {

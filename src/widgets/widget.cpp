@@ -22,6 +22,10 @@ public:
       : sink_(sink), paint_(std::move(paint)) {
   }
 
+  RasterPaintContext *rasterPaint() noexcept override {
+    return sink_.rasterPaint();
+  }
+
   std::expected<void, TreeError> submit(std::span<const RenderCommand> commands) override {
     if (!paint_) {
       return sink_.submit(commands);

@@ -52,6 +52,13 @@ public:
     return CellSize{12, 3};
   }
 
+  std::expected<void, TerminalError> protocol(const InputProtocolEvent &report) override {
+    reports.push_back(report);
+    reportEventCounts.push_back(observedEvents ? observedEvents->size() : 0);
+
+    return {};
+  }
+
   std::expected<void, TerminalError> submit(std::string bytes) override {
     check(pending.empty());
     ++submissions;
@@ -94,6 +101,9 @@ public:
 
   SchedulerTime time{};
   std::deque<TerminalRead> input;
+  std::vector<InputProtocolEvent> reports;
+  std::vector<std::size_t> reportEventCounts;
+  const std::vector<InputEvent> *observedEvents{};
   std::string output, pending;
   std::size_t chunk{std::numeric_limits<std::size_t>::max()}, polls{}, flushes{}, submissions{}, closes{};
   bool failFlush{}, failClose{};
@@ -298,6 +308,36 @@ void nativeTraceEquivalence() {
   check(result.stats.bytes == nativeStats.bytes && ready.output == legacy.output);
   check(nativeScene.events == steppedScene.events && nativeScene.stops == steppedScene.stops);
 }
+
+void nativeProtocolBoundary() {
+  ReadyTerminal terminal;
+  auto app = take(Application::create({}, terminal.clock()));
+  Scene scene;
+
+  terminal.observedEvents = &scene.events;
+
+  TerminalRead batch;
+
+  batch.events.emplace_back(TextInputEvent{U'a'});
+  batch.protocol = InputCellSizeReport{20, 10};
+  batch.bytes = "b";
+  terminal.input.push_back(std::move(batch));
+  terminal.eof();
+
+  take(app->start(scene, terminal));
+
+  for (std::size_t steps = 0; steps < 20; ++steps) {
+    if (take(app->step()).finished) {
+      break;
+    }
+  }
+
+  check(scene.events == std::vector<InputEvent>{TextInputEvent{U'a'}, TextInputEvent{U'b'}});
+  check(terminal.reports == std::vector<InputProtocolEvent>{InputCellSizeReport{20, 10}});
+  // Admission can queue earlier input before dispatch, but never reports it after later raw input.
+  check(terminal.reportEventCounts.size() == 1 && terminal.reportEventCounts.front() <= 1);
+  check(terminal.closes == 1);
+}
 } // namespace
 
 int main() {
@@ -307,4 +347,5 @@ int main() {
   partialAndFailures();
   cancellationAndDestruction();
   nativeTraceEquivalence();
+  nativeProtocolBoundary();
 }

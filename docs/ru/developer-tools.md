@@ -8,10 +8,15 @@
 
 | Задача | Точка запуска | Справка |
 | --- | --- | --- |
+| Проверить смешанный текст и графику | `portals_mixed_graphics --seconds 10` | [Пример SIXEL и контракт хоста](sixel.md) |
+| Проверить передачу последних кадров | `portals_frame_stream_example --seconds 5` | [Источник FrameStream, Canvas-view и завершение](frame-stream.md) |
+| Проверить прокрутку иллюстрированного документа | `portals_mixed_document_example --seconds 30` | [Смешанный источник, якоря и viewport](mixed-document.md) |
+| Попробовать выбор файла и каталога | `portals_docs_file_dialog --help` | [Общий файловый диалог](file-dialog.md) |
 | Проверить память LogView из файла | `tests/probes/log_view_memory.py` | [Измерение памяти LogView](developer-tools-measure.md#tool-log-memory-ru) |
 | Проверить просмотр больших документов | `portals_document_ui_probe`, `portals_document_oracle_probe` | [Проверки DocumentView](developer-tools-measure.md#tool-document-probes-ru) |
 | Создать файлы для проверки или проверить контракты probe | `tests/probes/document_corpus.py`, `test_document_probes.py` | [Справка по проверкам документов](document-probe-reference.md) |
 | Собрать библиотеку и запустить тесты | CMake и CTest | [Сборка и проверки](developer-tools-build.md) |
+| Измерить категории сборки | `python tools/ci/build_phases.py` | [Время последовательных фаз](developer-tools-build.md#tool-build-phases-ru) |
 | Проверить имена | `python tools/check_naming.py` | [Именование](developer-tools-build.md#tool-naming-ru) |
 | Выбрать и проверить набор CI | `python tools/ci/checks.py` | [Выбор CI](developer-tools-build.md#tool-ci-ru) |
 | Собрать и проверить HTML-справку | `portals_docs`, затем `check_links.py` | [Документация](developer-tools-build.md#tool-documentation-ru) |
@@ -50,6 +55,7 @@
 ```powershell
 python tools/docs/finalize_html.py --help
 python tools/ci/checks.py select --help
+python tools/ci/build_phases.py --help
 Get-Help ./tools/native_windows.ps1 -Full
 cmake -DHELP=ON -P tools/quality/performance.cmake
 ./build/tools/portals_mvp_benchmark.exe --help
@@ -70,6 +76,8 @@ cmake -DHELP=ON -P tools/quality/performance.cmake
 | [tools/benchmarks/check_managed.cmake](../../tools/benchmarks/check_managed.cmake) | [Измерения](developer-tools-measure.md) |
 | [tools/check_naming.py](../../tools/check_naming.py) | [Сборка и проверки](developer-tools-build.md) |
 | [tools/test_check_naming.py](../../tools/test_check_naming.py) | [Регрессионные тесты запуска naming](developer-tools-build.md#tool-naming-ru) |
+| [tools/ci/build_phases.py](../../tools/ci/build_phases.py) | [Время последовательных фаз](developer-tools-build.md#tool-build-phases-ru) |
+| [tools/ci/test_build_phases.py](../../tools/ci/test_build_phases.py) | [Регрессионные тесты измерений сборки](developer-tools-build.md#tool-build-phases-ru) |
 | [tools/ci/checks.py](../../tools/ci/checks.py) | [Сборка и проверки](developer-tools-build.md) |
 | [tools/ci/check_plan.py](../../tools/ci/check_plan.py) | [Локальный contract check plan](developer-tools-build.md#tool-check-plan-ru) |
 | [tools/ci/test_check_plan.py](../../tools/ci/test_check_plan.py) | [Регрессионная проверка](developer-tools-build.md#tool-check-plan-ru) |

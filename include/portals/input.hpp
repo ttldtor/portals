@@ -412,8 +412,72 @@ struct InputModeReport {
   bool operator==(const InputModeReport &other) const = default;
 };
 
+/** @brief Owning CSI 6 report in the terminal's graphics coordinate units.
+ * Windows Terminal reports its SIXEL grid units, which need not be physical font pixels.
+ */
+struct InputCellSizeReport {
+  std::uint32_t height_units{}; ///< Positive graphics units per terminal row.
+  std::uint32_t width_units{};  ///< Positive graphics units per terminal column.
+  /** @brief Compare both reported dimensions.
+   * @param other Independently owned report.
+   * @return Whether the dimensions match.
+   */
+  bool operator==(const InputCellSizeReport &other) const = default;
+};
+
+/** @brief Owning primary device-attributes support declaration; not host authentication. */
+struct InputDeviceAttributesReport {
+  bool sixel{}; ///< The bounded DA1 parameter list contains SIXEL capability 4 after its device class.
+  /** @brief Compare the retained capability declaration.
+   * @param other Independently owned report.
+   * @return Whether SIXEL support matches.
+   */
+  bool operator==(const InputDeviceAttributesReport &other) const = default;
+};
+
+/** @brief Owning RGB8 value independent of rendering, palette state and cell-buffer types. */
+struct InputRgbColor {
+  std::uint8_t red{};   ///< Red component, 0..255.
+  std::uint8_t green{}; ///< Green component, 0..255.
+  std::uint8_t blue{};  ///< Blue component, 0..255.
+  /** @brief Compare the three independently owned components.
+   * @param other RGB8 value to compare.
+   * @return Whether all components match.
+   */
+  bool operator==(const InputRgbColor &other) const = default;
+};
+
+/** @brief Owning OSC10/11 default-color reply; not host authentication or a freshness guarantee. */
+struct InputDefaultColorReport {
+  /** @brief Dynamic color selected by the report. */
+  enum class Target {
+    FG, ///< Default foreground (OSC10).
+    BG  ///< Default background (OSC11).
+  };
+
+  Target target{};     ///< Reported foreground/background selector.
+  InputRgbColor value; ///< Parsed rgb: components, normalized with nearest-integer rounding to RGB8.
+  /** @brief Compare selector and normalized RGB8 value.
+   * @param other Independently owned report.
+   * @return Whether selector and all components match.
+   */
+  bool operator==(const InputDefaultColorReport &other) const = default;
+};
+
 /** @brief Terminal protocol data kept separate from user input and single-use probe windows. */
-using InputProtocolEvent = std::variant<InputSizeReport, InputModeReport>;
+using InputProtocolEvent = std::variant<InputSizeReport, InputModeReport, InputCellSizeReport,
+                                        InputDeviceAttributesReport, InputDefaultColorReport>;
+
+/** @brief Exact parser-owned wire extent of one completed protocol report. */
+struct InputProtocolExtent {
+  std::uint64_t begin{}; ///< Inclusive session byte offset of the escape introducer.
+  std::uint64_t end{};   ///< Exclusive session offset, including the final byte or complete BEL/ST terminator.
+  /** @brief Compare the complete wire interval.
+   * @param other Session-relative interval to compare.
+   * @return Whether both boundaries match.
+   */
+  bool operator==(const InputProtocolExtent &other) const = default;
+};
 
 /** @brief Why a pull stopped; deliver its event or report before calling again. */
 enum class InputStatus {
@@ -431,11 +495,15 @@ struct InputStep {
   std::optional<InputEvent> event;              ///< At most one independent owning event.
   InputStatus status{};                         ///< Stop reason.
   std::optional<InputProtocolEvent> protocol{}; ///< Owning report, present only for PROTOCOL; excludes event.
+  std::optional<InputProtocolExtent> protocol_extent{}; ///< Exact report bytes, present only for PROTOCOL.
 };
 
 /** @brief Explicit resource and timing policy, independent of terminal capabilities. */
 struct InputOptions {
-  std::size_t max_sequence_bytes{64};       ///< CSI/SS3 cap including ESC, introducer and final; 3..64.
+  /** @brief CSI/SS3 and OSC10/11 candidate capture cap, including introducer and final/BEL/ST; 3..64.
+   * Oversized color candidates discard through their terminator without a color report.
+   */
+  std::size_t max_sequence_bytes{64};
   std::size_t max_parameters{16};           ///< Numeric fields/empty CSI 48 colon slots per sequence; 1..16.
   std::size_t max_digits{10};               ///< Decimal digits per field; 1..10, with checked uint32 arithmetic.
   std::size_t max_paste_bytes{1024 * 1024}; ///< Maximum complete payload; zero permits empty paste.
@@ -445,7 +513,7 @@ struct InputOptions {
   InputTime paste_timeout{30000};           ///< Whole paste interval from begin delimiter; positive.
   bool sgr_mouse{true};                     ///< Decode SGR cell mouse reports.
   bool bracketed_paste{true};               ///< Decode bracketed paste delimiters.
-  bool terminal_reports{false};             ///< Decode CSI 48 and DEC private mode reports outside paste.
+  bool terminal_reports{false};             ///< Decode CSI 48/6, DA1, DEC mode and OSC10/11 reports outside paste.
   // CSI 48 requires four primary dimensions; ignored colon slots retain all resource bounds.
 };
 
@@ -530,6 +598,7 @@ private:
     CSI,
     SS3,
     DISCARD_CSI,
+    OSC_REPORT,
     STRING,
     PASTE,
     DISCARD_PASTE,
@@ -545,6 +614,7 @@ private:
   std::optional<InputEvent> ground(unsigned char value, bool alt, InputTime now);
   std::optional<InputEvent> control(unsigned char value, InputTime now, std::optional<InputProtocolEvent> &protocol);
   std::optional<InputEvent> sequence(InputTime now, std::optional<InputProtocolEvent> &protocol);
+  std::optional<InputEvent> osc(unsigned char value, std::optional<InputProtocolEvent> &protocol);
   std::optional<InputEvent> paste(unsigned char value);
   std::optional<InputEvent> expire(InputTime now);
   InputIssue issue(InputIssueKind kind) const noexcept;
@@ -566,6 +636,8 @@ private:
   bool intermediate_{};
   bool string_osc_{};
   bool string_escape_{};
+  bool osc_overflow_{};
+  unsigned osc_selector_bytes_{};
   char32_t scalar_{};
   char32_t minimum_scalar_{};
   unsigned remaining_{};

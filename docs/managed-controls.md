@@ -56,6 +56,15 @@ The `Application` still supplies options, width policy and the injected clock.
 The terminal overload supports the same deterministic replay contract as
 `Application::run`; no native terminal is required for tests.
 
+Run an external `ApplicationScene` decorator through
+`scene.run(delegate, terminal, stop)` to retain the managed result. The decorator
+must use the same `Application` and forward this managed scene's lifecycle,
+input, preparation hooks and capability queries. Keep the decorator, scene,
+application and terminal alive until the synchronous call returns. The overload
+retains the primary managed failure and independent runner/restoration/cleanup
+errors, using the existing runtime, input and writer. Owner, reentry and active
+session guards are the same as for `run(terminal)`.
+
 Normal stop disconnects scene registrations, removes its subtree and destroys
 owned models. The scene retains properties until destruction so the caller can
 read final property snapshots. Model handles instead report `CLOSED` after stop.

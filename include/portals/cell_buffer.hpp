@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <portals/detail/budgeted_array.hpp>
+
 #include <portals/geometry.hpp>
 #include <portals/text.hpp>
 
@@ -15,6 +17,10 @@
 #include <string_view>
 
 namespace portals {
+
+namespace detail {
+struct SceneCellAccess;
+}
 
 /** @brief Owning RGB color; terminal encoding belongs to the output adapter. */
 struct RgbColor {
@@ -285,6 +291,18 @@ public:
   [[nodiscard]] CellBufferMemory memory() const noexcept;
 
 private:
+  friend struct detail::SceneCellAccess;
+  [[nodiscard]] static std::expected<CellBuffer, CellBufferError> fromWithBudget(CellSize size, WidthPolicy policy,
+                                                                                 CellBufferLimits limits,
+                                                                                 void (*spend)(void *, std::size_t),
+                                                                                 void *budget);
+  // The scene collector has already validated and measured these display bytes.
+  // Its budget callback may reject preparation before any observable cell change.
+  [[nodiscard]] std::expected<void, CellBufferError> putDisplay(CellPoint position, std::string_view glyph_bytes,
+                                                                std::uint8_t columns, CellStyle style,
+                                                                void (*spend)(void *, std::size_t) = nullptr,
+                                                                void *budget = nullptr);
+
   struct GlyphRecord {
     std::size_t offset{};
     std::size_t bytes{};
@@ -300,10 +318,10 @@ private:
   CellSize size_{};
   WidthPolicy policy_{};
   CellBufferLimits limits_{};
-  std::unique_ptr<Cell[]> cells_;
-  std::unique_ptr<GlyphRecord[]> glyphs_;
-  std::unique_ptr<char[]> bytes_;
-  std::unique_ptr<CellStyle[]> styles_;
+  detail::BudgetedArray<Cell> cells_;
+  detail::BudgetedArray<GlyphRecord> glyphs_;
+  detail::BudgetedArray<char> bytes_;
+  detail::BudgetedArray<CellStyle> styles_;
   std::size_t cell_count_{};
   std::size_t glyph_count_{};
   std::size_t byte_count_{};

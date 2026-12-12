@@ -31,6 +31,8 @@ constexpr DWORD SLOW_DRAIN_PAUSE_MS = 3500;
 constexpr auto RESUMED_OUTPUT_TIMEOUT = std::chrono::seconds{10};
 constexpr auto SCREEN_MODE_TIMEOUT = std::chrono::seconds{2};
 constexpr DWORD PRESSURE_BYTES = 1024 * 1024;
+constexpr DWORD HOST_OUTPUT_PIPE_BUFFER_BYTES = 64 * 1024;
+static_assert(HOST_OUTPUT_PIPE_BUFFER_BYTES < PRESSURE_BYTES);
 constexpr DWORD WATCHDOG_EXIT = 75;
 constexpr COORD FRAME_VIEWPORT{240, 160};
 constexpr std::size_t FRAME_OUTPUT_LIMIT = 2 * 1024 * 1024;
@@ -42,6 +44,11 @@ constexpr DWORD MINIMUM_FRAME_WAIT_MS = 500;
 constexpr DWORD MAXIMUM_FRAME_CANCELLATION_MS = 1200;
 constexpr DWORD SLOW_FRAME_PREPARATION_MS = 1000;
 constexpr DWORD PRESSURE_OBSERVE_POLL_MS = 1;
+constexpr std::size_t PENDING_INPUT_BYTES = 8 * PRESSURE_BYTES;
+constexpr auto PENDING_INPUT_RETURN_TIMEOUT = std::chrono::milliseconds{300};
+constexpr auto PENDING_INPUT_SLICE = std::chrono::milliseconds{5};
+constexpr std::size_t PENDING_INPUT_POLL_COUNT = 32;
+constexpr ULONGLONG DIAGNOSTIC_HEARTBEAT_MS = 1000;
 
 struct Handle {
   HANDLE value = nullptr;
@@ -158,8 +165,61 @@ enum Stage : DWORD {
   FRAME_PRESSURE_OBSERVED,
   SCREEN_RESIZE_READY,
   SCREEN_RESET_READY,
-  SCREEN_MODES_RESTORED
+  SCREEN_MODES_RESTORED,
+  PENDING_INPUT_CHECKED,
+  OUTPUT_RESUME_BEGIN,
+  OUTPUT_PROGRESS,
+  OUTPUT_RESULT,
+  INPUT_BEGIN,
+  INPUT_END,
+  CLOSE_BEGIN,
+  CLOSE_END,
+  RESTORE_BEGIN,
+  RESTORE_END,
+  GEOMETRY_BEGIN,
+  GEOMETRY_END
 };
+
+/** @brief Name the pending-output boundaries without changing existing wire stage identities.
+ * @param stage Owning stage number copied from the child's fixed-size report.
+ * @return Static phase name, or OTHER for an unrelated terminal case.
+ */
+const char *stageName(DWORD stage) {
+  switch (stage) {
+  case PRESSURE_READY:
+    return "PRESSURE_READY";
+  case PRESSURE_DONE:
+    return "PRESSURE_DONE";
+  case CHILD_FAILURE:
+    return "CHILD_FAILURE";
+  case PENDING_INPUT_CHECKED:
+    return "PENDING_INPUT_CHECKED";
+  case OUTPUT_RESUME_BEGIN:
+    return "OUTPUT_RESUME_BEGIN";
+  case OUTPUT_PROGRESS:
+    return "OUTPUT_PROGRESS";
+  case OUTPUT_RESULT:
+    return "OUTPUT_RESULT";
+  case INPUT_BEGIN:
+    return "INPUT_BEGIN";
+  case INPUT_END:
+    return "INPUT_END";
+  case CLOSE_BEGIN:
+    return "CLOSE_BEGIN";
+  case CLOSE_END:
+    return "CLOSE_END";
+  case RESTORE_BEGIN:
+    return "RESTORE_BEGIN";
+  case RESTORE_END:
+    return "RESTORE_END";
+  case GEOMETRY_BEGIN:
+    return "GEOMETRY_BEGIN";
+  case GEOMETRY_END:
+    return "GEOMETRY_END";
+  default:
+    return "OTHER";
+  }
+}
 
 enum Flag : DWORD {
   BLOCKED = 1,
@@ -287,6 +347,7 @@ DWORD inputCase(HANDLE resultPipe) {
 
   options.max_input_events = 2;
   options.windows_input.max_paste_bytes = 64;
+  options.high_resolution_input_wait = true;
 
   auto opened = TerminalSession::open(native.handles(), options);
 
@@ -584,7 +645,47 @@ DWORD inputCase(HANDLE resultPipe) {
 
   require(output.status == TerminalStatus::PROGRESS && output.completed == 18 && output.pending == 0,
           "actual output completion");
+  require(session.progressOutput(std::chrono::steady_clock::now(), stopped.get_token()).status ==
+            TerminalStatus::PROGRESS,
+          "ready-only empty output completes immediately");
+  require(session.submit("ready-only output\r\n").has_value(), "ready-only public submit");
+
+  const auto readyStopped = session.progressOutput(std::chrono::steady_clock::now(), stopped.get_token());
+
+  require(readyStopped.status == TerminalStatus::STOPPED && !readyStopped.error && readyStopped.pending == 19,
+          "ready-only unissued stop precedes deadline and remains retryable");
+
+  const auto readyExpired = session.progressOutput(std::chrono::steady_clock::now());
+
+  require(readyExpired.status == TerminalStatus::DEADLINE && readyExpired.error &&
+            readyExpired.error->kind == TerminalErrorKind::OUTPUT_TIMEOUT && readyExpired.pending == 19,
+          "ready-only unissued deadline has typed timeout");
+
+  TerminalWrite ready;
+  std::size_t readyCompleted{};
+  const auto readyDeadline = std::chrono::steady_clock::now() + 1s;
+
+  do {
+    ready = session.progressOutput(readyDeadline);
+    readyCompleted += ready.completed;
+
+    if (ready.status == TerminalStatus::PENDING) {
+      require(!ready.error && ready.pending > 0, "ready-only pending retains nonempty output without error");
+      require(!session.submit("replacement"), "ready-only pending prevents second submission");
+      std::this_thread::yield();
+    }
+  } while (ready.status == TerminalStatus::PENDING);
+
+  require(ready.status == TerminalStatus::PROGRESS && readyCompleted == 19 && ready.pending == 0,
+          "ready-only output confirms exact batch once");
+
+  auto movedSession = std::move(session);
+
+  require(session.progressOutput(readyDeadline).status == TerminalStatus::FAILED,
+          "ready-only moved-from session fails");
+  session = std::move(movedSession);
   require(session.close().has_value() && session.close().has_value(), "explicit close idempotence");
+  require(session.progressOutput(readyDeadline).status == TerminalStatus::FAILED, "ready-only closed session fails");
   native.checkRestored();
 
   auto adapter = openNativeApplicationTerminal(native.handles(), {}, 1s, true, NativeScreenMode::MAIN_SCREEN, true);
@@ -595,12 +696,53 @@ DWORD inputCase(HANDLE resultPipe) {
 
   require(capability.motion && capability.release && capability.motionButtonIdentity,
           "Windows native adapter declares its tested motion/button/release contract");
+
+  const auto adapterDeadline = std::chrono::steady_clock::now() + 1s;
+  auto adapterProgress = (*adapter)->progressOutput(adapterDeadline, {});
+
+  require(adapterProgress && adapterProgress->status == TerminalStatus::PROGRESS && adapterProgress->completed == 0 &&
+            adapterProgress->pending == 0 && !adapterProgress->error,
+          "native adapter opts into empty ready-only progress");
+
+  constexpr std::string_view ADAPTER_OUTPUT = "adapter ready output\r\n";
+
+  require((*adapter)->submit(std::string(ADAPTER_OUTPUT)).has_value(), "native adapter submits one ready-only batch");
+
+  std::size_t adapterCompleted{};
+
+  do {
+    adapterProgress = (*adapter)->progressOutput(adapterDeadline, {});
+    require(adapterProgress.has_value(), "native adapter retains ready-only support throughout ordinary output");
+    adapterCompleted += adapterProgress->completed;
+
+    if (adapterProgress->status == TerminalStatus::PENDING) {
+      require(!adapterProgress->error && adapterProgress->pending > 0,
+              "native adapter ready-only pending retains nonempty suffix");
+      std::this_thread::yield();
+    }
+  } while (adapterProgress->status == TerminalStatus::PENDING && std::chrono::steady_clock::now() < adapterDeadline);
+
+  require(adapterProgress->status == TerminalStatus::PROGRESS && adapterCompleted == ADAPTER_OUTPUT.size() &&
+            adapterProgress->pending == 0 && !adapterProgress->error,
+          "native adapter confirms its single ready-only batch exactly once");
+  adapterProgress = (*adapter)->progressOutput(adapterDeadline, {});
+  require(adapterProgress && adapterProgress->status == TerminalStatus::PROGRESS && adapterProgress->completed == 0 &&
+            adapterProgress->pending == 0 && !adapterProgress->error,
+          "native adapter completed batch has no repeated confirmation");
   require((*adapter)->close().has_value() && !(*adapter)->pointerCaptureCapabilities().motion,
           "Windows native close revokes capability");
+  adapterProgress = (*adapter)->progressOutput(adapterDeadline, {});
+  require(adapterProgress && adapterProgress->status == TerminalStatus::FAILED && adapterProgress->error &&
+            adapterProgress->error->kind == TerminalErrorKind::CLOSED,
+          "closed native adapter ready-only progress reports CLOSED");
   native.checkRestored();
 
   try {
-    auto exceptional = TerminalSession::open(native.handles());
+    TerminalOptions precise;
+
+    precise.high_resolution_input_wait = true;
+
+    auto exceptional = TerminalSession::open(native.handles(), precise);
 
     require(exceptional.has_value(), "exception path open");
     throw std::runtime_error("caught fixture error");
@@ -717,6 +859,70 @@ DWORD pressureCase(HANDLE resultPipe, const wchar_t *kind) {
 
 bool isFrameCase(const wchar_t *kind) {
   return wcscmp(kind, L"frame-resume") == 0 || wcscmp(kind, L"frame-cancel") == 0 || wcscmp(kind, L"frame-stop") == 0;
+}
+
+bool isPendingInputCase(const wchar_t *kind) {
+  return wcscmp(kind, L"pending-frame-input") == 0 || wcscmp(kind, L"pending-frame-resize") == 0;
+}
+
+DWORD outputProgressCase(HANDLE resultPipe, const wchar_t *kind) {
+  NativeConsole native;
+  auto opened = TerminalSession::open(native.handles());
+
+  require(opened.has_value(), "ready-only pressure open");
+  require(opened->submit(std::string(PRESSURE_BYTES, 'x')).has_value(), "ready-only pressure submit");
+  report(resultPipe, PRESSURE_READY);
+
+  const auto deadline = std::chrono::steady_clock::now() + RESUMED_OUTPUT_TIMEOUT;
+  auto written = opened->progressOutput(deadline);
+
+  require(written.status == TerminalStatus::PENDING && !written.error && written.completed == 0 &&
+            written.pending == PRESSURE_BYTES,
+          "ready-only paused worker is pending, not complete or uncertain");
+  require(!opened->submit("replacement"), "ready-only worker owns batch and rejects another submit");
+  written = opened->progressOutput(deadline);
+  require(written.status == TerminalStatus::PENDING && !written.error && written.completed == 0 &&
+            written.pending == PRESSURE_BYTES,
+          "ready-only second observation does not resubmit or read unfinished worker result");
+
+  std::size_t completed{};
+
+  if (wcscmp(kind, L"progress-resume") == 0) {
+    do {
+      written = opened->progressOutput(deadline);
+      completed += written.completed;
+
+      if (written.status == TerminalStatus::PENDING) {
+        require(!written.error && written.pending > 0, "ready-only pressure remains retryable while paused");
+        Sleep(1);
+      }
+    } while (written.status == TerminalStatus::PENDING);
+
+    require(written.status == TerminalStatus::PROGRESS && written.pending == 0 && completed == PRESSURE_BYTES,
+            "ready-only resumed worker confirms exact output once");
+  } else if (wcscmp(kind, L"progress-close") != 0) {
+    std::stop_source stopped;
+
+    if (wcscmp(kind, L"progress-stop") == 0) {
+      stopped.request_stop();
+    }
+
+    written = opened->progressOutput(stopped.stop_requested() ? deadline : std::chrono::steady_clock::now(),
+                                     stopped.get_token());
+    require(written.status == (stopped.stop_requested() ? TerminalStatus::STOPPED : TerminalStatus::DEADLINE) &&
+              written.error && written.error->kind == TerminalErrorKind::OUTPUT_UNCERTAIN &&
+              written.pending == PRESSURE_BYTES,
+            "ready-only actual deadline or stop after issue retains uncertain owned worker");
+    require(!opened->submit("must not replay") && opened->progressOutput(deadline).status == TerminalStatus::FAILED,
+            "ready-only uncertain output cannot be replayed");
+  }
+
+  report(resultPipe, WRITER_COMPLETE, 0, BLOCKED, 0, completed);
+  require(opened->close().has_value(), "ready-only close joins worker before restoring owned storage");
+  native.checkRestored();
+  report(resultPipe, PRESSURE_DONE, 0, BLOCKED | RESTORED, 0, completed);
+
+  return 0;
 }
 
 CellBuffer makeFrame(bool recovery, bool alternate = false) {
@@ -1024,6 +1230,208 @@ DWORD frameCase(HANDLE resultPipe, const wchar_t *kind) {
   return 0;
 }
 
+int rasterProbeCase(HANDLE resultPipe) {
+  NativeConsole native;
+  std::vector<INPUT_RECORD> startup;
+
+  for (const wchar_t ch : std::wstring_view(L"a\x1b]10;rgb:11/22/33\x1b\\\x1b[6;20;10t"
+                                            L"\x1b]11;rgb:eeee/dddd/cccc\ab")) {
+    startup.push_back(key(ch));
+  }
+
+  // Inject independent native records; the host's own geometry response may arrive later.
+  native.inject(startup);
+
+  NativeRasterProbeOptions probe;
+
+  probe.sixel_override = true;
+  probe.display_mode_override = true;
+  probe.query_default_colors = true;
+
+  auto opened =
+    openNativeRasterApplicationTerminal(native.handles(), {}, probe, 1s, false, NativeScreenMode::MAIN_SCREEN);
+
+  require(opened.has_value(), "native raster geometry acquisition");
+  require(opened->capabilities.status == TerminalStatus::PROGRESS && opened->capabilities.sixel &&
+            opened->capabilities.screen_origin && !opened->capabilities.geometry_overridden &&
+            opened->capabilities.units_per_cell == TerminalGraphicsCellSize{10, 20},
+          "native records report independent SIXEL geometry");
+  require(opened->capabilities.default_colors == TerminalDefaultColors{{17, 34, 51}, {238, 221, 204}},
+          "native startup collects both owning colors without occupying the single deferred protocol slot");
+
+  std::vector<InputEvent> retained;
+  const auto deadline = std::chrono::steady_clock::now() + 1s;
+
+  while (retained.size() < 2 && std::chrono::steady_clock::now() < deadline) {
+    auto batch = opened->terminal->read(deadline, {});
+
+    require(!batch.error, "native raster retained input read");
+    retained.insert(retained.end(), batch.events.begin(), batch.events.end());
+  }
+
+  require(retained == std::vector<InputEvent>{TextInputEvent{U'a'}, TextInputEvent{U'b'}},
+          "native startup retains user records around geometry replies");
+
+  std::vector<INPUT_RECORD> replies;
+
+  for (const wchar_t ch : std::wstring_view(L"x\x1b[6;20;10ty\x1b[?62;1;4c\x1b[Z")) {
+    replies.push_back(key(ch));
+  }
+
+  native.inject(replies);
+
+  std::vector<InputProtocolEvent> protocols;
+  std::vector<InputEvent> events;
+
+  while ((protocols.size() < 2 || events.size() < 3) && std::chrono::steady_clock::now() < deadline) {
+    auto batch = opened->terminal->read(deadline, {});
+
+    require(!batch.error, "native raster ordered protocol read");
+    events.insert(events.end(), batch.events.begin(), batch.events.end());
+
+    if (batch.protocol) {
+      protocols.push_back(*batch.protocol);
+    }
+  }
+
+  require(protocols.size() >= 2 &&
+            std::ranges::find(protocols, InputProtocolEvent{InputCellSizeReport{20, 10}}) != protocols.end() &&
+            std::ranges::find(protocols, InputProtocolEvent{InputDeviceAttributesReport{true}}) != protocols.end(),
+          "Windows native decoder returns owning geometry and capability reports");
+  require(events == std::vector<InputEvent>{TextInputEvent{U'x'}, TextInputEvent{U'y'},
+                                            KeyEvent{InputKey::TAB, 0, {true, false, false, false}}},
+          "native geometry replies do not consume adjacent user keys");
+
+  const auto invalidated = opened->terminal->protocol(InputCellSizeReport{21, 10});
+
+  require(!invalidated && invalidated.error().protocol_issue == TerminalProtocolIssue::RASTER_GEOMETRY_CHANGED &&
+            !opened->terminal->submit("must-not-write"),
+          "native raster conflicting grid remains invalidated");
+  require(opened->terminal->close().has_value(), "native raster close");
+  native.checkRestored();
+  report(resultPipe, INPUT_DONE, 0, RESTORED);
+
+  return 0;
+}
+
+int colorPartialCase(HANDLE resultPipe) {
+  NativeConsole native;
+
+  require(!IsWindowVisible(GetConsoleWindow()), "headless partial-color console");
+  require(FlushConsoleInputBuffer(native.input.value), "clear partial-color fixture input");
+
+  TerminalOptions options;
+
+  options.windows_input.terminal_reports = true;
+
+  auto session = TerminalSession::open(native.handles(), options);
+
+  require(session.has_value(), "native partial-color session open");
+
+  std::vector<INPUT_RECORD> prefix;
+
+  // No query is sent: the test controls every report byte instead of relying on host replies.
+  for (const wchar_t ch : std::wstring_view(L"\x1b]10;rgb:11/22/33\x1b")) {
+    prefix.push_back(key(ch));
+  }
+
+  native.inject(prefix);
+
+  const auto partial = session->read(std::chrono::steady_clock::now() + 20ms);
+
+  require(!partial.error && partial.events.empty() && partial.bytes.empty() && !partial.protocol,
+          "partial OSC and split ST remain in the native session decoder");
+
+  auto wheel = INPUT_RECORD{};
+
+  wheel.EventType = MOUSE_EVENT;
+  wheel.Event.MouseEvent.dwMousePosition = {4, 7};
+  wheel.Event.MouseEvent.dwButtonState = static_cast<DWORD>(WHEEL_DELTA) << 16;
+  wheel.Event.MouseEvent.dwEventFlags = MOUSE_WHEELED;
+  native.inject({key(L'\\'), key(L'q'), wheel});
+
+  std::vector<InputProtocolEvent> protocols;
+  std::vector<InputEvent> events;
+  const auto deadline = std::chrono::steady_clock::now() + 1s;
+
+  while ((protocols.empty() || events.size() < 2) && std::chrono::steady_clock::now() < deadline) {
+    const auto batch = session->read(deadline);
+
+    require(!batch.error && batch.bytes.empty(), "native partial-color completion read");
+    events.insert(events.end(), batch.events.begin(), batch.events.end());
+
+    if (batch.protocol) {
+      protocols.push_back(*batch.protocol);
+    }
+  }
+
+  require(protocols ==
+            std::vector<InputProtocolEvent>{InputDefaultColorReport{InputDefaultColorReport::Target::FG, {17, 34, 51}}},
+          "split native color report is completed exactly once by the retained decoder");
+  require(events ==
+            std::vector<InputEvent>{TextInputEvent{U'q'},
+                                    MouseInputEvent{4, 7, MouseButton::WHEEL_UP, MouseAction::SCROLL, {}, {}, 1}},
+          "color completion preserves adjacent native key and wheel order and magnitude");
+
+  const auto empty = session->read(std::chrono::steady_clock::now() + 20ms);
+
+  require(!empty.error && empty.events.empty() && empty.bytes.empty() && !empty.protocol,
+          "completed color, key and wheel are not replayed");
+  require(session->close().has_value(), "native partial-color close");
+  native.checkRestored();
+  report(resultPipe, INPUT_DONE, 0, RESTORED);
+
+  return 0;
+}
+
+int colorGeometryCase(HANDLE resultPipe, bool mismatch) {
+  NativeConsole native;
+
+  require(!IsWindowVisible(GetConsoleWindow()), "headless color-geometry console");
+  require(FlushConsoleInputBuffer(native.input.value), "clear color-geometry fixture input");
+
+  const std::array<std::wstring_view, 3> replies{
+    L"\x1b]10;rgb:11/22/33\x1b\\", mismatch ? L"\x1b[6;21;10t" : L"\x1b[6;20;10t", L"\x1b]11;rgb:eeee/dddd/cccc\a"};
+  std::vector<INPUT_RECORD> records;
+
+  for (const auto reply : replies) {
+    for (const auto character : reply) {
+      records.push_back(key(character));
+    }
+  }
+
+  native.inject(records);
+
+  NativeRasterProbeOptions probe;
+
+  // All graphics observations are explicit, so queued reports reach only the color phase.
+  probe.units_per_cell_override = TerminalGraphicsCellSize{10, 20};
+  probe.sixel_override = true;
+  probe.display_mode_override = true;
+  probe.query_default_colors = true;
+
+  auto opened =
+    openNativeRasterApplicationTerminal(native.handles(), {}, probe, 1s, false, NativeScreenMode::MAIN_SCREEN);
+
+  if (mismatch) {
+    require(!opened && opened.error().kind == TerminalErrorKind::INPUT_PROTOCOL &&
+              opened.error().protocol_issue == TerminalProtocolIssue::RASTER_GEOMETRY_CHANGED,
+            "color-only startup must reject a cell report that changes the frozen graphics grid");
+  } else {
+    require(opened.has_value(), "matching color-only geometry acquisition");
+    require(opened->capabilities.status == TerminalStatus::PROGRESS && opened->capabilities.geometry_overridden &&
+              opened->capabilities.units_per_cell == TerminalGraphicsCellSize{10, 20} &&
+              opened->capabilities.default_colors == TerminalDefaultColors{{17, 34, 51}, {238, 221, 204}},
+            "matching color-only cell report preserves the frozen grid and complete color pair");
+    require(opened->terminal->close().has_value(), "matching color-geometry close");
+  }
+
+  native.checkRestored();
+  report(resultPipe, INPUT_DONE, 0, RESTORED);
+
+  return 0;
+}
+
 int nativeSmoke(const wchar_t *reportPath) {
   Handle outputReport(
     CreateFileW(reportPath, GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
@@ -1082,12 +1490,22 @@ int nativeSmoke(const wchar_t *reportPath) {
   return status;
 }
 
+/** @brief Session-owned observations; only the drain thread writes, and the host takes relaxed snapshots. */
+struct DrainMetrics {
+  std::atomic<std::uint64_t> reads{0};      ///< Successful ReadFile calls, independent of byte count.
+  std::atomic<std::uint64_t> emptyPolls{0}; ///< Enabled PeekNamedPipe calls with no bytes; intentional pauses excluded.
+  std::atomic<std::uint64_t> emptyWaitUs{0};        ///< Aggregate elapsed microseconds in empty-poll Sleep(1).
+  std::atomic<std::uint64_t> maximumEmptyWaitUs{0}; ///< Largest observed empty-poll Sleep(1), in microseconds.
+};
+
 // Only fixture-owned pipe bytes are polled. The thread never blocks in ReadFile.
-void drain(HANDLE output, std::atomic<bool> &enabled, std::atomic<bool> &stop, std::atomic<std::uint64_t> &total) {
+void drain(HANDLE output, std::atomic<bool> &enabled, std::atomic<bool> &stop, std::atomic<std::uint64_t> &total,
+           DrainMetrics &metrics) {
   char buffer[16384];
 
   while (!stop.load()) {
     DWORD available = 0;
+    bool emptyPoll{};
 
     if (enabled.load()) {
       if (!PeekNamedPipe(output, nullptr, 0, nullptr, &available, nullptr)) {
@@ -1103,12 +1521,32 @@ void drain(HANDLE output, std::atomic<bool> &enabled, std::atomic<bool> &stop, s
         }
 
         total.fetch_add(count);
+        metrics.reads.fetch_add(1, std::memory_order_relaxed);
 
         continue;
       }
+
+      emptyPoll = true;
     }
 
-    Sleep(1);
+    if (emptyPoll) {
+      const auto started = std::chrono::steady_clock::now();
+
+      Sleep(1);
+
+      const auto waited = static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - started).count());
+
+      metrics.emptyPolls.fetch_add(1, std::memory_order_relaxed);
+      metrics.emptyWaitUs.fetch_add(waited, std::memory_order_relaxed);
+
+      // This reader is the sole writer; the host never modifies the maximum.
+      if (waited > metrics.maximumEmptyWaitUs.load(std::memory_order_relaxed)) {
+        metrics.maximumEmptyWaitUs.store(waited, std::memory_order_relaxed);
+      }
+    } else {
+      Sleep(1);
+    }
   }
 }
 
@@ -1119,6 +1557,7 @@ struct Session {
   std::atomic<bool> enabled{true};
   std::atomic<bool> stop{false};
   std::atomic<std::uint64_t> drained{0};
+  DrainMetrics drainMetrics; ///< Joined reader borrows these counters only while this Session remains alive.
   std::thread reader;
 
   ~Session() {
@@ -1468,6 +1907,189 @@ int screenRestoreCase(HANDLE resultPipe, const wchar_t *kind) {
   return 0;
 }
 
+DWORD pendingFrameInputCase(HANDLE resultPipe, const wchar_t *kind) {
+  const ULONGLONG caseStarted = GetTickCount64();
+  NativeConsole native;
+  const bool resize = wcscmp(kind, L"pending-frame-resize") == 0;
+  const auto elapsed = [&] {
+    return static_cast<DWORD>(GetTickCount64() - caseStarted);
+  };
+
+  require(!IsWindowVisible(GetConsoleWindow()), "headless pending-input console");
+
+  TerminalOptions options;
+  NativeRasterProbeOptions probe;
+
+  options.max_output_bytes = PENDING_INPUT_BYTES;
+  options.high_resolution_input_wait = !resize;
+  probe.units_per_cell_override = TerminalGraphicsCellSize{8, 16};
+  probe.sixel_override = true;
+  probe.display_mode_override = true;
+
+  auto opened = openNativeRasterApplicationTerminal(native.handles(), options, probe, SCREEN_MODE_TIMEOUT, false,
+                                                    NativeScreenMode::MAIN_SCREEN);
+
+  require(opened.has_value(), "pending-input actual native raster adapter opens");
+  require(FlushConsoleInputBuffer(native.input.value), "clear pending-input startup records");
+  native.inject({key(L'q')});
+
+  auto &terminal = *opened->terminal;
+  const auto outputDeadline = std::chrono::steady_clock::now() + RESUMED_OUTPUT_TIMEOUT;
+
+  // One batch exceeds ConPTY's initial viewport buffering. The host keeps its
+  // output pipe paused until this child proves that input waits are independent.
+  require(terminal.submit(std::string(PENDING_INPUT_BYTES, 'x')).has_value(), "pending-input submits one owning frame");
+  report(resultPipe, PRESSURE_READY, 0, HIDDEN_WINDOW, 0, PENDING_INPUT_BYTES);
+
+  const auto issued = terminal.progressOutput(outputDeadline, {});
+
+  require(issued && issued->status == TerminalStatus::PENDING && !issued->error && issued->completed == 0 &&
+            issued->pending == PENDING_INPUT_BYTES,
+          "pending-input frame starts one unfinished native writer");
+  Sleep(WRITER_OBSERVE_MS);
+
+  const auto checkDeferred = [&](std::chrono::milliseconds slice, std::stop_token stop = {}) {
+    const auto start = std::chrono::steady_clock::now();
+    const auto input = terminal.read(start + slice, stop);
+    const auto elapsed = std::chrono::steady_clock::now() - start;
+
+    require(elapsed < PENDING_INPUT_RETURN_TIMEOUT,
+            "pending-frame input returns before the paused host rescue, without console geometry I/O");
+    require(input.status == (stop.stop_requested() ? TerminalStatus::STOPPED : TerminalStatus::DEADLINE) &&
+              !input.error && input.bytes.empty() && input.events.empty() && !input.resized && !input.protocol &&
+              !input.coordinate_mode,
+            "pending-frame input deadline/stop neither translates queued input nor reports output uncertainty");
+
+    return elapsed;
+  };
+
+  checkDeferred(-1ms);
+
+  for (const auto slice : {1ms, 5ms, 10ms}) {
+    checkDeferred(slice);
+  }
+
+  const auto waited = std::chrono::steady_clock::now();
+
+  for (std::size_t poll = 0; poll < PENDING_INPUT_POLL_COUNT; ++poll) {
+    checkDeferred(PENDING_INPUT_SLICE);
+  }
+
+  require(std::chrono::steady_clock::now() - waited >= PENDING_INPUT_SLICE * PENDING_INPUT_POLL_COUNT / 2,
+          "queued key does not turn pending-frame input waits into immediate spinning polls");
+
+  std::stop_source stopped;
+
+  stopped.request_stop();
+  checkDeferred(10ms, stopped.get_token());
+
+  const auto retained = terminal.progressOutput(outputDeadline, {});
+
+  require(retained && retained->status == TerminalStatus::PENDING && !retained->error && retained->completed == 0 &&
+            retained->pending == PENDING_INPUT_BYTES,
+          "input deadline/stop leave the same native output batch retryable and unconfirmed");
+  report(resultPipe, PENDING_INPUT_CHECKED, 0, BLOCKED, 0, retained->pending);
+
+  if (resize) {
+    // After the parent resumes draining, establish the new viewport before
+    // observing completion. This does not query the busy console in the tested
+    // input-wait phase, and makes the post-completion geometry check deterministic.
+    report(resultPipe, GEOMETRY_BEGIN, 0, 0, elapsed(), 0, "waitViewport 95x31 after pending input checks");
+    waitViewport(native.output.value, {95, 31});
+    report(resultPipe, GEOMETRY_END, 0, 0, elapsed());
+  }
+
+  std::size_t completed{};
+  TerminalWrite output;
+  auto nextHeartbeat = GetTickCount64() + DIAGNOSTIC_HEARTBEAT_MS;
+  const auto reportOutput = [&](Stage stage) {
+    char detail[sizeof(Message::detail)]{};
+
+    std::snprintf(
+      detail, sizeof(detail), "status=%u completed=%zu total=%zu pending=%zu error_kind=%d native=%d protocol=%u",
+      static_cast<unsigned>(output.status), output.completed, completed, output.pending,
+      output.error ? static_cast<int>(output.error->kind) : -1, output.error ? output.error->native_code : 0,
+      output.error ? static_cast<unsigned>(output.error->protocol_issue) : 0);
+    report(resultPipe, stage, output.error ? static_cast<DWORD>(output.error->native_code) : 0, 0, elapsed(), completed,
+           detail);
+  };
+
+  report(resultPipe, OUTPUT_RESUME_BEGIN, 0, 0, elapsed(), retained->pending, "progressOutput loop");
+
+  do {
+    const auto progress = terminal.progressOutput(outputDeadline, {});
+
+    if (!progress) {
+      report(resultPipe, OUTPUT_RESULT, 0, 0, elapsed(), completed, "progressOutput unavailable");
+    }
+
+    require(progress.has_value(), "pending-input normal frame keeps native progress support");
+    output = *progress;
+    completed += output.completed;
+
+    if (output.status == TerminalStatus::PENDING) {
+      const auto now = GetTickCount64();
+
+      if (now >= nextHeartbeat) {
+        reportOutput(OUTPUT_PROGRESS);
+        nextHeartbeat = now + DIAGNOSTIC_HEARTBEAT_MS;
+      }
+
+      if (output.error || output.pending == 0) {
+        reportOutput(OUTPUT_RESULT);
+      }
+
+      require(!output.error && output.pending > 0, "pending-input resumed output remains bounded and retryable");
+      Sleep(1);
+    }
+  } while (output.status == TerminalStatus::PENDING);
+
+  // Publish returned accounting before an assertion can unwind into a joining destructor.
+  reportOutput(OUTPUT_RESULT);
+  require(completed == PENDING_INPUT_BYTES && output.pending == 0,
+          "pending-input resumed output confirms the original bytes exactly once");
+
+  if (resize) {
+    require(output.status == TerminalStatus::FAILED && output.error &&
+              output.error->kind == TerminalErrorKind::INPUT_PROTOCOL &&
+              output.error->protocol_issue == TerminalProtocolIssue::RASTER_GEOMETRY_CHANGED,
+            "completed native output retains byte accounting when frozen raster geometry changes");
+  } else {
+    require(output.status == TerminalStatus::PROGRESS && !output.error,
+            "input deadline/stop did not cancel or poison the writer");
+
+    const auto inputDeadline = std::chrono::steady_clock::now() + 1s;
+
+    report(resultPipe, INPUT_BEGIN, 0, 0, elapsed(), completed, "queued key and duplicate check");
+
+    auto input = terminal.read(inputDeadline, {});
+
+    require(!input.error && input.events.size() == 1 && std::holds_alternative<TextInputEvent>(input.events[0]) &&
+              std::get<TextInputEvent>(input.events[0]).scalar == U'q',
+            "queued native key is translated exactly once after the writer becomes safe");
+    input = terminal.read(std::chrono::steady_clock::now() + 10ms, {});
+    require(!input.error && input.events.empty() && input.bytes.empty(), "queued key was not duplicated after resume");
+    report(resultPipe, INPUT_END, 0, 0, elapsed(), completed);
+  }
+
+  report(resultPipe, CLOSE_BEGIN, 0, 0, elapsed(), completed);
+
+  const auto closed = terminal.close();
+  char closeDetail[sizeof(Message::detail)]{};
+
+  std::snprintf(closeDetail, sizeof(closeDetail), "success=%u error_kind=%d native=%d", closed ? 1u : 0u,
+                closed ? -1 : static_cast<int>(closed.error().kind), closed ? 0 : closed.error().native_code);
+  report(resultPipe, CLOSE_END, closed ? 0 : static_cast<DWORD>(closed.error().native_code), 0, elapsed(), completed,
+         closeDetail);
+  require(closed.has_value(), "pending-input close joins and restores without output uncertainty");
+  report(resultPipe, RESTORE_BEGIN, 0, 0, elapsed(), completed);
+  native.checkRestored();
+  report(resultPipe, RESTORE_END, 0, 0, elapsed(), completed);
+  report(resultPipe, PRESSURE_DONE, 0, BLOCKED | RESTORED, 0, completed);
+
+  return 0;
+}
+
 void launch(Session &session, const wchar_t *kind) {
   HANDLE read = nullptr;
   HANDLE write = nullptr;
@@ -1475,7 +2097,9 @@ void launch(Session &session, const wchar_t *kind) {
   require(CreatePipe(&read, &write, nullptr, 4096), "input pipe");
   session.inputRead.reset(read);
   session.inputWrite.reset(write);
-  require(CreatePipe(&read, &write, nullptr, 4096), "output pipe");
+  // Batch producer bursts across coarse Sleep(1) ticks on older ConPTY hosts.
+  // Paused-host assertions still require PENDING before the reader is enabled.
+  require(CreatePipe(&read, &write, nullptr, HOST_OUTPUT_PIPE_BUFFER_BYTES), "output pipe");
   session.outputRead.reset(read);
   session.outputWrite.reset(write);
 
@@ -1490,10 +2114,11 @@ void launch(Session &session, const wchar_t *kind) {
                                               session.inputRead.value, session.outputWrite.value, 0, &session.console);
 
   require(SUCCEEDED(created), "CreatePseudoConsole");
-  session.enabled.store(wcscmp(kind, L"input") == 0 ||
+  session.enabled.store(wcscmp(kind, L"input") == 0 || wcscmp(kind, L"raster-probe") == 0 ||
+                        wcscmp(kind, L"color-partial") == 0 || wcsncmp(kind, L"color-geometry-", 15) == 0 ||
                         (wcsncmp(kind, L"screen-", 7) == 0 && wcsncmp(kind, L"screen-uncertain", 16) != 0));
   session.reader = std::thread(drain, session.outputRead.value, std::ref(session.enabled), std::ref(session.stop),
-                               std::ref(session.drained));
+                               std::ref(session.drained), std::ref(session.drainMetrics));
   session.job.reset(CreateJobObjectW(nullptr, nullptr));
   require(session.job.value != nullptr, "CreateJobObjectW");
 
@@ -1555,6 +2180,7 @@ void launch(Session &session, const wchar_t *kind) {
 }
 
 bool hostCase(const wchar_t *kind) {
+  const ULONGLONG caseStarted = GetTickCount64();
   Session session;
 
   launch(session, kind);
@@ -1568,6 +2194,10 @@ bool hostCase(const wchar_t *kind) {
   bool pressureBlocked = false;
   bool framePressureSeen = false;
   DWORD childExit = STILL_ACTIVE;
+  DWORD lastStage{};
+  ULONGLONG lastStageAt = caseStarted;
+  ULONGLONG nextHeartbeat = caseStarted + DIAGNOSTIC_HEARTBEAT_MS;
+  std::uint64_t previousDrained{};
 
   while (GetTickCount64() < deadline) {
     DWORD available = 0;
@@ -1580,9 +2210,13 @@ bool hostCase(const wchar_t *kind) {
       require(ReadFile(session.resultRead.value, &message, sizeof(message), &count, nullptr) &&
                 count == sizeof(message),
               "host result read");
-      std::printf("case=%ls stage=%lu error=%lu flags=%lu elapsed_ms=%lu amount=%llu detail=%s\n", kind, message.stage,
-                  message.error, message.flags, message.elapsedMs, static_cast<unsigned long long>(message.amount),
-                  message.detail);
+      lastStage = message.stage;
+      lastStageAt = GetTickCount64();
+      std::printf("case=%ls stage=%lu error=%lu flags=%lu elapsed_ms=%lu amount=%llu detail=%s "
+                  "host_elapsed_ms=%llu phase=%s\n",
+                  kind, message.stage, message.error, message.flags, message.elapsedMs,
+                  static_cast<unsigned long long>(message.amount), message.detail,
+                  static_cast<unsigned long long>(lastStageAt - caseStarted), stageName(lastStage));
       std::fflush(stdout);
 
       if (message.stage == SCREEN_RESIZE_READY) {
@@ -1619,6 +2253,21 @@ bool hostCase(const wchar_t *kind) {
 
       if (message.stage == PRESSURE_READY && !isFrameCase(kind)) {
         pressureStarted = GetTickCount64();
+      }
+
+      if (message.stage == PENDING_INPUT_CHECKED) {
+        require(isPendingInputCase(kind) && (message.flags & BLOCKED) != 0 && !session.enabled.load(),
+                "host observes pending input checks before resuming output");
+
+        if (wcscmp(kind, L"pending-frame-resize") == 0) {
+          require(SUCCEEDED(ResizePseudoConsole(session.console, {95, 31})), "pending-frame completion resize");
+        }
+
+        session.enabled.store(true);
+        std::printf("case=%ls host_elapsed_ms=%llu event=DRAIN_ENABLED drained=%llu\n", kind,
+                    static_cast<unsigned long long>(GetTickCount64() - caseStarted),
+                    static_cast<unsigned long long>(session.drained.load()));
+        std::fflush(stdout);
       }
 
       if (message.stage == FRAME_POISONED) {
@@ -1668,12 +2317,48 @@ bool hostCase(const wchar_t *kind) {
       }
     }
 
+    const auto now = GetTickCount64();
+
+    if (isPendingInputCase(kind) && now >= nextHeartbeat) {
+      const auto drained = session.drained.load();
+
+      std::printf(
+        "case=%ls host_elapsed_ms=%llu event=DRAIN_PROGRESS last_stage=%lu phase=%s stage_age_ms=%llu "
+        "drained=%llu delta=%llu reads=%llu empty_polls=%llu empty_wait_us=%llu max_empty_wait_us=%llu\n",
+        kind, static_cast<unsigned long long>(now - caseStarted), lastStage, stageName(lastStage),
+        static_cast<unsigned long long>(now - lastStageAt), static_cast<unsigned long long>(drained),
+        static_cast<unsigned long long>(drained - previousDrained),
+        static_cast<unsigned long long>(session.drainMetrics.reads.load(std::memory_order_relaxed)),
+        static_cast<unsigned long long>(session.drainMetrics.emptyPolls.load(std::memory_order_relaxed)),
+        static_cast<unsigned long long>(session.drainMetrics.emptyWaitUs.load(std::memory_order_relaxed)),
+        static_cast<unsigned long long>(session.drainMetrics.maximumEmptyWaitUs.load(std::memory_order_relaxed)));
+      std::fflush(stdout);
+      previousDrained = drained;
+      nextHeartbeat = now + DIAGNOSTIC_HEARTBEAT_MS;
+    }
+
     Sleep(5);
   }
 
   session.enabled.store(true);
-  std::printf("case=%ls child_exit=%lu final_seen=%d pressure_blocked=%d drained=%llu\n", kind, childExit, finalSeen,
-              pressureBlocked, static_cast<unsigned long long>(session.drained.load()));
+
+  const auto ended = GetTickCount64();
+  const bool watchdogExpired = ended >= deadline && WaitForSingleObject(session.process.value, 0) == WAIT_TIMEOUT;
+  DWORD observedExit = STILL_ACTIVE;
+  const bool exitObserved = GetExitCodeProcess(session.process.value, &observedExit) != FALSE;
+
+  // Keep the original result decision; these observations must precede owned-child cleanup/join.
+  std::printf("case=%ls child_exit=%lu final_seen=%d pressure_blocked=%d drained=%llu host_elapsed_ms=%llu "
+              "last_stage=%lu phase=%s stage_age_ms=%llu watchdog_expired=%d exit_observed=%d observed_child_exit=%lu "
+              "reads=%llu empty_polls=%llu empty_wait_us=%llu max_empty_wait_us=%llu\n",
+              kind, childExit, finalSeen, pressureBlocked, static_cast<unsigned long long>(session.drained.load()),
+              static_cast<unsigned long long>(ended - caseStarted), lastStage, stageName(lastStage),
+              static_cast<unsigned long long>(ended - lastStageAt), watchdogExpired, exitObserved, observedExit,
+              static_cast<unsigned long long>(session.drainMetrics.reads.load(std::memory_order_relaxed)),
+              static_cast<unsigned long long>(session.drainMetrics.emptyPolls.load(std::memory_order_relaxed)),
+              static_cast<unsigned long long>(session.drainMetrics.emptyWaitUs.load(std::memory_order_relaxed)),
+              static_cast<unsigned long long>(session.drainMetrics.maximumEmptyWaitUs.load(std::memory_order_relaxed)));
+  std::fflush(stdout);
 
   return childExit == 0 && finalSeen && (!frameResume || framePressureSeen);
 }
@@ -1712,6 +2397,26 @@ int wmain(int argc, wchar_t **argv) {
         return frameCase(result, argv[2]);
       }
 
+      if (isPendingInputCase(argv[2])) {
+        return pendingFrameInputCase(result, argv[2]);
+      }
+
+      if (wcscmp(argv[2], L"raster-probe") == 0) {
+        return rasterProbeCase(result);
+      }
+
+      if (wcscmp(argv[2], L"color-partial") == 0) {
+        return colorPartialCase(result);
+      }
+
+      if (wcsncmp(argv[2], L"color-geometry-", 15) == 0) {
+        return colorGeometryCase(result, wcscmp(argv[2], L"color-geometry-change") == 0);
+      }
+
+      if (wcsncmp(argv[2], L"progress-", 9) == 0) {
+        return outputProgressCase(result, argv[2]);
+      }
+
       return wcscmp(argv[2], L"input") == 0 ? inputCase(result) : pressureCase(result, argv[2]);
     } catch (const std::exception &error) {
       report(result, CHILD_FAILURE, GetLastError(), 0, 0, 0, error.what());
@@ -1721,8 +2426,33 @@ int wmain(int argc, wchar_t **argv) {
   }
 
   try {
+    if (argc == 2 && wcscmp(argv[1], L"--pending-frame-input") == 0) {
+      const bool retained = hostCase(L"pending-frame-input");
+      const bool resized = hostCase(L"pending-frame-resize");
+
+      return retained && resized ? 0 : 1;
+    }
+
+    if (argc == 2 && wcscmp(argv[1], L"--output-progress") == 0) {
+      const bool resumed = hostCase(L"progress-resume");
+      const bool expired = hostCase(L"progress-deadline");
+      const bool stopped = hostCase(L"progress-stop");
+      const bool joined = hostCase(L"progress-close");
+
+      return resumed && expired && stopped && joined ? 0 : 1;
+    }
+
     if (argc == 2 && wcscmp(argv[1], L"--input-only") == 0) {
       return hostCase(L"input") ? 0 : 1;
+    }
+
+    if (argc == 2 && wcscmp(argv[1], L"--raster-probe") == 0) {
+      const bool pair = hostCase(L"raster-probe");
+      const bool partial = hostCase(L"color-partial");
+      const bool same = hostCase(L"color-geometry-same");
+      const bool changed = hostCase(L"color-geometry-change");
+
+      return pair && partial && same && changed ? 0 : 1;
     }
 
     if (argc == 2 && wcscmp(argv[1], L"--screen-uncertain-slow-drain") == 0) {
@@ -1775,11 +2505,17 @@ int wmain(int argc, wchar_t **argv) {
     const bool frameResume = hostCase(L"frame-resume");
     const bool frameCancel = hostCase(L"frame-cancel");
     const bool frameStop = hostCase(L"frame-stop");
+    const bool outputProgress = hostCase(L"progress-resume") && hostCase(L"progress-deadline") &&
+                                hostCase(L"progress-stop") && hostCase(L"progress-close");
+    const bool pendingInput = hostCase(L"pending-frame-input") && hostCase(L"pending-frame-resize");
 
     std::printf("summary input=%d cancel=%d resume=%d stopped=%d frame_resume=%d frame_cancel=%d frame_stop=%d\n",
                 input, cancel, resume, stopped, frameResume, frameCancel, frameStop);
 
-    return screen && input && cancel && resume && stopped && frameResume && frameCancel && frameStop ? 0 : 1;
+    return screen && input && cancel && resume && stopped && frameResume && frameCancel && frameStop &&
+               outputProgress && pendingInput
+             ? 0
+             : 1;
   } catch (const std::exception &error) {
     std::fprintf(stderr, "host failure: %s\n", error.what());
 
