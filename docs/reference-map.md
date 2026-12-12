@@ -3,6 +3,10 @@
 [Русская версия](ru/reference-map.md) · [Short guide](index.md) · [Task guides](guides.md) · [Glossary](glossary.md)
 
 [Widget gallery](widget-gallery.md) — previews, examples and control guides.
+
+[Text and SIXEL graphics](sixel.md) — optional renderer, terminal geometry and a complete illustrated page.
+[FrameStream and Canvas-view](frame-stream.md) — bounded frame delivery, background preparation and source/presentation outcomes.
+[Mixed documents](mixed-document.md) — bounded styled source fragments, typed text/image anchors and worker-prepared viewports.
 Follow the [first application](first-application.md) to build a note form in four
 steps. For a particular change, choose a [task guide](guides.md). The sections
 below collect the detailed guides and API contracts.
@@ -109,3 +113,5 @@ for source revisions and update rules.
 
 - [Text anchors, document selection and savepoints](text-anchors.md).
 - [Portable navigation metadata and provider codecs](navigation-checkpoint.md).
+
+- [RGB resources and Canvas image commands](raster-resources.md).

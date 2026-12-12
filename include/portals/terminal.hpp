@@ -53,6 +53,18 @@ struct TerminalOptions {
   std::size_t max_output_bytes{1024 * 1024};  ///< Positive maximum size of one owned output batch.
   std::chrono::milliseconds wait_cadence{10}; ///< Positive maximum individual poll interval.
   InputOptions windows_input{};               ///< Windows VT decoder limits/timeouts; unused on POSIX.
+  /** @brief Opt into precise Windows input deadlines using an owned high-resolution timer.
+   * Requires Windows 10 version 1803 or later; creation failures are explicit.
+   * Ignored on POSIX. Does not change system timer resolution or promise real-time scheduling.
+   */
+  bool high_resolution_input_wait{};
+  /** @brief Own DEC2026 recovery for a synchronized-output writer on a native application terminal.
+   * Does not enable or wrap output. The exclusive caller owns mode2026 for this session;
+   * close joins pending output, cancels an incomplete escape sequence, then resets the mode
+   * before restoring screen/mouse state. Initially enabled mode2026 is not restored.
+   * False preserves existing cleanup bytes. Raw TerminalSession does not manage this mode.
+   */
+  bool own_synchronized_output{};
 };
 
 /** @brief Terminal failure classification; native_code provides platform detail. */
@@ -66,13 +78,15 @@ enum class TerminalErrorKind {
   INPUT_DECODE,     ///< Windows input decoder failed; close and reopen the session.
   OUTPUT_UNCERTAIN, ///< Windows output was cancelled/failed; close before further submission.
   INPUT_LIMIT,      ///< Retained managed startup input exceeds max_input_bytes.
-  INPUT_PROTOCOL    ///< A correlated wire-coordinate transition failed; close restores owned modes.
+  INPUT_PROTOCOL,   ///< A correlated wire-coordinate transition failed; close restores owned modes.
+  OUTPUT_TIMEOUT ///< Overall output budget expired; keep pending storage until close; no native completion is implied.
 };
 
 /** @brief Concrete protocol context failures, independent of native errno values. */
 enum class TerminalProtocolIssue {
-  NONE,                         ///< No additional protocol context classification.
-  INITIAL_PIXEL_CONTEXT_UNKNOWN ///< Input predates managed cell setup while 1016 is already active.
+  NONE,                          ///< No additional protocol context classification.
+  INITIAL_PIXEL_CONTEXT_UNKNOWN, ///< Input predates managed cell setup while 1016 is already active.
+  RASTER_GEOMETRY_CHANGED        ///< A frozen raster viewport or graphics-unit snapshot no longer matches.
 };
 
 /** @brief Owning error value, independent of session lifetime. */
@@ -89,7 +103,8 @@ enum class TerminalStatus {
   DEADLINE,     ///< Absolute deadline reached; inspect error for Windows output uncertainty.
   STOPPED,      ///< Stop requested; inspect error for Windows output uncertainty.
   END_OF_INPUT, ///< Input ended after previously readable bytes were delivered.
-  FAILED        ///< Inspect the accompanying error; no hidden output retry occurs.
+  FAILED,       ///< Inspect the accompanying error; no hidden output retry occurs.
+  PENDING       ///< Ready-only output progress yielded with a nonempty owned suffix and no error.
 };
 
 /** @brief Bounded owning transport result; earlier results are never invalidated. */
@@ -100,10 +115,63 @@ struct TerminalRead {
   std::optional<CellSize> resized;                 ///< Newly observed dimensions, if changed.
   std::optional<TerminalError> error;              ///< Present exactly when status is error.
   std::optional<InputCoordinateMode>
-    coordinate_mode{}; ///< Proven units before this batch; preserve partial decoder state.
+    coordinate_mode{};                          ///< Proven units before this batch; preserve partial decoder state.
+  std::optional<InputProtocolEvent> protocol{}; ///< One native-decoded report after events; later input is retained.
 };
 
-/** @brief Owning output progress for this flush call, not a rendered-frame commit. */
+/** @brief Graphics-coordinate extent of one terminal cell; not guessed physical font pixels. */
+struct TerminalGraphicsCellSize {
+  std::uint32_t width{};  ///< Positive horizontal graphics units per column.
+  std::uint32_t height{}; ///< Positive vertical graphics units per row.
+  /** @brief Compare both dimensions.
+   * @param other Owning extent to compare.
+   * @return Whether the dimensions match.
+   */
+  bool operator==(const TerminalGraphicsCellSize &other) const = default;
+};
+
+/** @brief Explicit opt-in startup queries; none are enabled by ordinary native factories. */
+struct NativeRasterProbeOptions {
+  std::optional<TerminalGraphicsCellSize> units_per_cell_override{}; ///< Explicit graphics grid; skips CSI 16 t.
+  std::optional<bool> sixel_override{};          ///< Explicit support declaration; skips primary device attributes.
+  std::optional<bool> display_mode_override{};   ///< Declared initial DECSDM state; skips DECRPM 80.
+  std::chrono::milliseconds query_timeout{1000}; ///< Positive bounded query/write/read budget in milliseconds.
+  bool query_default_colors{}; ///< Opt into OSC10/11 observations; false preserves the original query bytes.
+  /** @brief Independent optional color-observation budget; positive when query_default_colors is true.
+   * Missing, malformed or incomplete color pairs do not change successful graphics status.
+   * No palette writes, retry or freshness nonce is implied.
+   */
+  std::chrono::milliseconds default_color_timeout{100};
+};
+
+/** @brief Complete owning foreground/background observation, with no palette or rendering dependency. */
+struct TerminalDefaultColors {
+  InputRgbColor foreground; ///< First valid default foreground observed within the optional startup window.
+  InputRgbColor background; ///< First valid default background observed within the optional startup window.
+  /** @brief Compare both observed RGB8 values.
+   * @param other Independently owned complete pair.
+   * @return Whether foreground and background both match.
+   */
+  bool operator==(const TerminalDefaultColors &other) const = default;
+};
+
+/** @brief Owning startup observations; support alone does not qualify compositing/erasure behavior. */
+struct TerminalRasterCapabilities {
+  CellSize viewport{};                                      ///< Cell viewport for the frozen graphics snapshot.
+  std::optional<TerminalGraphicsCellSize> units_per_cell{}; ///< Exact reported or explicitly supplied graphics grid.
+  bool geometry_overridden{};                               ///< True when grid units came from explicit configuration.
+  bool sixel{};            ///< DA1 or explicit support declaration, independent of erase/transparency semantics.
+  bool sixel_overridden{}; ///< True when support came from explicit configuration.
+  bool screen_origin{};    ///< DECSDM is set, so SIXEL is anchored to the screen origin without scrolling.
+  TerminalStatus status{TerminalStatus::PROGRESS}; ///< Graphics observations completed; optional colors may be absent.
+  /** @brief Complete optional pair captured once during startup; never updated by late reports.
+   * Empty on disabled queries, missing/malformed replies or expiration of the independent color budget.
+   * Replies have no nonce: this snapshot is an observation, not authenticated fresh terminal state.
+   */
+  std::optional<TerminalDefaultColors> default_colors{};
+};
+
+/** @brief Owning output progress for this call, not a rendered-frame commit. */
 struct TerminalWrite {
   TerminalStatus status{TerminalStatus::PROGRESS}; ///< Completion reason.
   std::size_t completed{};                         ///< Bytes successfully written in this call only.
@@ -189,6 +257,22 @@ public:
    * @return Bytes completed in this call, remaining owned bytes, completion status and optional error.
    */
   [[nodiscard]] TerminalWrite flush(TerminalDeadline deadline, std::stop_token stop = {});
+  /** @brief Advance pending output once without waiting for I/O, a timer or callbacks.
+   * POSIX attempts at most one nonblocking write. Windows starts at most one owned
+   * worker and observes at most one completion with a zero-time wait. PENDING has
+   * no error and retains a nonempty suffix; only confirmed bytes count as completed.
+   * An expired overall deadline before issuing I/O returns DEADLINE/OUTPUT_TIMEOUT.
+   * With no outstanding write, stop or timeout preserves retryability with a new deadline.
+   * Windows deadline/stop after issuing I/O
+   * returns OUTPUT_UNCERTAIN and retains the worker and immutable bytes until close.
+   * Stop and deadline are checked before observing worker completion, as in flush().
+   * OS calls and worker creation have no hard wall-clock bound; close may wait to join.
+   * Completion confirms transport only, not terminal interpretation or rendering.
+   * @param overallBatchDeadline Absolute deadline for the entire currently owned batch.
+   * @param stop Cooperative cancellation, checked before the overall deadline.
+   * @return Confirmed prefix, owned suffix, status and optional error; empty output completes immediately.
+   */
+  [[nodiscard]] TerminalWrite progressOutput(TerminalDeadline overallBatchDeadline, std::stop_token stop = {});
   /** @brief Number of pending owned bytes; zero for a closed/moved-from session.
    * @return Bytes whose successful transmission has not been confirmed; uncertain bytes must not be replayed.
    */
@@ -207,6 +291,16 @@ public:
 
 private:
   friend class detail::NativeTerminal;
+  TerminalWrite flushImpl(TerminalDeadline deadline, std::stop_token stop, bool readyOnly);
+  /** @brief Yield native-adapter input while a Windows output worker is still active.
+   * No console queries or input records are consumed. A read deadline does not cancel,
+   * acknowledge or make output uncertain; ordinary output progress still owns that state.
+   * POSIX and an absent/completed Windows worker return no deferred read result.
+   * @param deadline Input-service deadline, bounded additionally by the polling cadence.
+   * @param stop Cooperative input cancellation, independent of the output batch deadline.
+   * @return Empty when ordinary input can resume, otherwise a stopped/deadline/error batch.
+   */
+  [[nodiscard]] std::optional<TerminalRead> waitForOutput(TerminalDeadline deadline, std::stop_token stop);
   /** @brief Snapshot Windows cursor visibility for the native application; POSIX saves it through VT.
    * @return Success or original snapshot error; the ordinary raw-session close contract remains unchanged.
    */

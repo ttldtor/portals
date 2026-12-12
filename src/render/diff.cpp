@@ -1,13 +1,16 @@
 // Copyright (c) 2026 ttldtor.
 // SPDX-License-Identifier: BSL-1.0
+#include "diff_internal.hpp"
 #include <portals/diff.hpp>
 
+#include <algorithm>
 #include <array>
 #include <charconv>
 #include <iterator>
 #include <limits>
 #include <new>
 #include <stdexcept>
+#include <utility>
 
 namespace portals {
 namespace {
@@ -25,21 +28,43 @@ constexpr std::string_view SGR_UNDERLINE = ";4";
 constexpr std::string_view SGR_RGB_FOREGROUND = ";38;2;";
 constexpr std::string_view SGR_RGB_BACKGROUND = ";48;2;";
 
+void spend(std::size_t *remaining, std::size_t units) {
+  if (!remaining) {
+    return;
+  }
+
+  if (units > *remaining) {
+    throw detail::SceneDiffError::WORK_LIMIT;
+  }
+
+  *remaining -= units;
+}
+
 // Count before allocating: oversized frames never build an oversized temporary.
 class Encoding {
 public:
-  explicit Encoding(std::size_t limit, std::string *bytes = nullptr) : limit_(limit), bytes_(bytes) {
+  explicit Encoding(std::size_t limit, std::string *bytes = nullptr, std::size_t *work = nullptr)
+      : limit_(limit), bytes_(bytes), work_(work) {
+  }
+
+  Encoding(std::span<char> output, std::size_t *work)
+      : limit_(output.size()), bytes_(nullptr), work_(work), target_(output) {
   }
 
   void append(std::string_view value) {
     if (value.size() > limit_ - size_) {
-      throw DiffError::OUTPUT_LIMIT;
+      throw detail::SceneDiffError::OUTPUT_LIMIT;
     }
 
+    const auto offset = size_;
+
+    spend(work_, value.size());
     size_ += value.size();
 
     if (bytes_) {
       bytes_->append(value);
+    } else if (!target_.empty()) {
+      std::ranges::copy(value, target_.begin() + static_cast<std::ptrdiff_t>(offset));
     }
   }
 
@@ -55,11 +80,17 @@ public:
     return size_;
   }
 
+  void visit(std::size_t units) {
+    spend(work_, units);
+  }
+
 private:
   std::size_t limit_;
   std::size_t size_{};
 
   std::string *bytes_;
+  std::size_t *work_;
+  std::span<char> target_;
 };
 
 // Intern IDs belong to different buffers and cannot establish semantic equality.
@@ -69,9 +100,16 @@ bool equalCell(const CellView &left, const CellView &right) noexcept {
          (left.cell.kind == CellKind::CONTINUATION) == (right.cell.kind == CellKind::CONTINUATION);
 }
 
-bool equalRow(const CellBuffer &previous, const CellBuffer &next, std::int32_t y) noexcept {
+bool equalRow(const CellBuffer &previous, const CellBuffer &next, std::int32_t y, Encoding &out) {
   for (std::int32_t x = 0; x < next.size().width; ++x) {
-    if (!equalCell(*previous.at({x, y}), *next.at({x, y}))) {
+    const auto left = *previous.at({x, y});
+    const auto right = *next.at({x, y});
+
+    out.visit(1);
+    out.visit(left.glyph.size());
+    out.visit(right.glyph.size());
+
+    if (!equalCell(left, right)) {
       return false;
     }
   }
@@ -164,7 +202,8 @@ void style(Encoding &out, const CellStyle &value, ColorMode colorMode) {
   out.append("m");
 }
 
-void encode(Encoding &out, const CellBuffer *previous, const CellBuffer &next, ColorMode colorMode) {
+void encode(Encoding &out, const CellBuffer *previous, const CellBuffer &next, ColorMode colorMode,
+            std::span<const std::uint8_t> damaged_rows) {
   const bool full = !previous || previous->size() != next.size() || previous->policy() != next.policy();
   bool started = false;
   CellStyle current;
@@ -190,7 +229,9 @@ void encode(Encoding &out, const CellBuffer *previous, const CellBuffer &next, C
   // A changed row is emitted completely, with wrapping disabled, so overwriting a
   // wide glyph also clears its previous footprint without splitting grapheme bytes.
   for (std::int32_t y = 0; y < next.size().height; ++y) {
-    if (!full && equalRow(*previous, next, y)) {
+    const bool damaged = static_cast<std::size_t>(y) < damaged_rows.size() && damaged_rows[y] != 0;
+
+    if (!full && !damaged && equalRow(*previous, next, y, out)) {
       continue;
     }
 
@@ -203,6 +244,8 @@ void encode(Encoding &out, const CellBuffer *previous, const CellBuffer &next, C
     out.append(";1H");
 
     for (std::int32_t x = 0; x < next.size().width; ++x) {
+      out.visit(1);
+
       const auto cell = *next.at({x, y});
 
       if (cell.cell.kind == CellKind::CONTINUATION) {
@@ -224,12 +267,54 @@ void encode(Encoding &out, const CellBuffer *previous, const CellBuffer &next, C
 }
 } // namespace
 
+std::expected<std::size_t, detail::SceneDiffError>
+detail::measureSceneDiff(const CellBuffer *previous, const CellBuffer &next, std::span<const std::uint8_t> damaged_rows,
+                         std::size_t max_bytes, ColorMode colorMode, std::size_t *work_remaining) {
+  try {
+    Encoding measure(max_bytes, nullptr, work_remaining);
+
+    encode(measure, previous, next, colorMode, damaged_rows);
+
+    return measure.size();
+  } catch (SceneDiffError failure) {
+    return std::unexpected(failure);
+  }
+}
+
+std::expected<std::size_t, detail::SceneDiffError>
+detail::encodeSceneDiffTo(std::span<char> output, const CellBuffer *previous, const CellBuffer &next,
+                          std::span<const std::uint8_t> damaged_rows, ColorMode colorMode,
+                          std::size_t *work_remaining) {
+  try {
+    Encoding encoding(output, work_remaining);
+
+    encode(encoding, previous, next, colorMode, damaged_rows);
+
+    return encoding.size();
+  } catch (SceneDiffError failure) {
+    return std::unexpected(failure);
+  }
+}
+
 std::expected<std::string, DiffError> encodeDiff(const CellBuffer *previous, const CellBuffer &next,
                                                  std::size_t max_bytes, ColorMode colorMode) {
-  try {
-    Encoding measure(max_bytes);
+  auto result = detail::encodeSceneDiff(previous, next, {}, max_bytes, colorMode);
 
-    encode(measure, previous, next, colorMode);
+  if (!result) {
+    return std::unexpected(result.error() == detail::SceneDiffError::ALLOCATION_FAILURE ? DiffError::ALLOCATION_FAILURE
+                                                                                        : DiffError::OUTPUT_LIMIT);
+  }
+
+  return std::move(*result);
+}
+
+std::expected<std::string, detail::SceneDiffError>
+detail::encodeSceneDiff(const CellBuffer *previous, const CellBuffer &next, std::span<const std::uint8_t> damaged_rows,
+                        std::size_t max_bytes, ColorMode colorMode, std::size_t *work_remaining) {
+  try {
+    Encoding measure(max_bytes, nullptr, work_remaining);
+
+    encode(measure, previous, next, colorMode, damaged_rows);
 
     // MSVC Debug allocates a proxy even for empty strings. The pointer constructor
     // can propagate that failure; the default constructor is noexcept.
@@ -237,17 +322,17 @@ std::expected<std::string, DiffError> encodeDiff(const CellBuffer *previous, con
 
     bytes.reserve(measure.size());
 
-    Encoding output(max_bytes, &bytes);
+    Encoding output(max_bytes, &bytes, work_remaining);
 
-    encode(output, previous, next, colorMode);
+    encode(output, previous, next, colorMode, damaged_rows);
 
     return bytes;
-  } catch (DiffError error) {
+  } catch (SceneDiffError error) {
     return std::unexpected(error);
   } catch (const std::bad_alloc &) {
-    return std::unexpected(DiffError::ALLOCATION_FAILURE);
+    return std::unexpected(SceneDiffError::ALLOCATION_FAILURE);
   } catch (const std::length_error &) {
-    return std::unexpected(DiffError::ALLOCATION_FAILURE);
+    return std::unexpected(SceneDiffError::ALLOCATION_FAILURE);
   }
 }
 } // namespace portals

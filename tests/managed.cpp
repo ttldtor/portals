@@ -3,6 +3,7 @@
 #include "support/examples/replay/terminal.hpp"
 #include "support/vt_oracle.hpp"
 #include <portals/managed.hpp>
+#include <portals/ui.hpp>
 
 #include <iostream>
 #include <source_location>
@@ -83,6 +84,62 @@ struct Lifetime {
 
   ~Lifetime() {
     ++destroyed;
+  }
+};
+
+class SceneDecorator final : public ApplicationScene {
+public:
+  explicit SceneDecorator(ManagedScene &owner) : managed(owner) {
+  }
+
+  ManagedScene &managed;
+  unsigned preparations{};
+  unsigned stops{};
+
+  std::expected<void, TreeError> prepare(Application &app, CellSize size) override {
+    ++preparations;
+    return managed.prepare(app, size);
+  }
+
+  std::expected<bool, TreeError> input(Application &app, const InputEvent &event) override {
+    return managed.input(app, event);
+  }
+
+  void stop(Application &app) override {
+    ++stops;
+    managed.stop(app);
+  }
+
+  bool usesPreparedLayout() const noexcept override {
+    return managed.usesPreparedLayout();
+  }
+
+  bool usesGeometrySnapshot() const noexcept override {
+    return managed.usesGeometrySnapshot();
+  }
+
+  bool requiresPointerMotion() const noexcept override {
+    return managed.requiresPointerMotion();
+  }
+
+  bool requiresBackgroundExecutor() const noexcept override {
+    return managed.requiresBackgroundExecutor();
+  }
+
+  std::expected<void, TreeError> prepareViews(Application &app, const LayoutSnapshot &snapshot) override {
+    return managed.prepareViews(app, snapshot);
+  }
+
+  std::expected<void, TreeError> completedLayout(Application &app) override {
+    return managed.completedLayout(app);
+  }
+
+  std::expected<void, TreeError> afterDispatch(Application &app) override {
+    return managed.afterDispatch(app);
+  }
+
+  bool hasPendingLayout() const noexcept override {
+    return managed.hasPendingLayout();
   }
 };
 
@@ -496,7 +553,27 @@ public:
   static constexpr int RESTORE_ERROR = 71;
 };
 
-void typedCallbackFailureRestorationAndCleanup() {
+void decoratedCallbackFailureCannotBecomeSuccess() {
+  Fixture fixture(8, {{50, "\r", {}}});
+  const auto button = take(fixture.scene->emplace<Button>(fixture.scene->root(), text("Fail")));
+
+  take(fixture.scene->onClick(button, []() -> std::expected<void, TreeError> {
+    return std::unexpected(TreeError::NODE_LIMIT);
+  }));
+  take(fixture.app->router().setFocus(button));
+  SceneDecorator delegate(*fixture.scene);
+
+  const auto result = fixture.scene->run(delegate, fixture.terminal);
+
+  check(!result, "external decorator lost its managed callback failure and returned success");
+  check(result.error().phase == ManagedPhase::INPUT && result.error().node == button.id() &&
+          treeCause(result.error(), TreeError::NODE_LIMIT),
+        "decorator bridge preserves exact managed callback phase, node and cause");
+  check(!result.error().application && !result.error().cleanup && fixture.terminal.closed && delegate.stops == 1,
+        "decorated managed failure still closes the sole transport and managed subtree once");
+}
+
+void typedCallbackFailureRestorationAndCleanup(bool decorated = false) {
   RestoreFailureTerminal terminal;
   auto app = take(Application::create({}, terminal.clock()));
   auto scene = take(ManagedScene::create(*app));
@@ -514,7 +591,8 @@ void typedCallbackFailureRestorationAndCleanup() {
   lifetime.reset();
   take(app->router().setFocus(button));
 
-  const auto result = scene->run(terminal);
+  SceneDecorator delegate(*scene);
+  const auto result = decorated ? scene->run(delegate, terminal) : scene->run(terminal);
 
   check(!result && result.error().phase == ManagedPhase::INPUT && result.error().node == button.id() &&
           treeCause(result.error(), TreeError::NODE_LIMIT),
@@ -527,6 +605,76 @@ void typedCallbackFailureRestorationAndCleanup() {
   scene.reset();
   take(app->router().focused());
   check(observer.expired() && destroyed == 1, "error shutdown releases callback capture");
+}
+
+void decoratedShutdownPreservesAllFailures() {
+  RestoreFailureTerminal terminal;
+  ui::SceneOptions options;
+
+  options.clock = terminal.clock();
+  Application *application{};
+  ui::Ref<Button> button;
+  unsigned stopped{};
+  auto facade = ui::scene(
+    [&](ManagedScene &, Application &app) {
+      application = &app;
+      return ui::button(button, "Fail");
+    },
+    options);
+
+  facade.onStop([&]() -> std::expected<void, ManagedError> {
+    ++stopped;
+    return std::unexpected(ManagedError{ManagedPhase::CLEANUP, {}, TreeError::DEPTH_LIMIT, {}, {}});
+  });
+  take(facade.prepareChecked());
+  auto &scene = take(facade.managed()).get();
+  const auto root = scene.root();
+
+  take(scene.onClick(button.node(), []() -> std::expected<void, TreeError> {
+    return std::unexpected(TreeError::NODE_LIMIT);
+  }));
+  take(application->router().setFocus(button.node()));
+  SceneDecorator delegate(scene);
+  const auto result = scene.run(delegate, terminal);
+
+  check(!result && result.error().phase == ManagedPhase::INPUT && result.error().node == button.node().id() &&
+          treeCause(result.error(), TreeError::NODE_LIMIT),
+        "decorated callback remains primary when both restoration and shutdown fail");
+  check(result.error().application && result.error().application->restoration &&
+          result.error().application->restoration->native_code == RestoreFailureTerminal::RESTORE_ERROR,
+        "decorator bridge retains the independent native restoration failure");
+  check(result.error().cleanup == TreeError::DEPTH_LIMIT && stopped == 1 && delegate.stops == 1 && terminal.closed &&
+          !application->tree().inspect(root),
+        "decorator bridge retains shutdown failure while completing subtree retirement exactly once");
+}
+
+void decoratedRunPreservesOwnerAndReentryGuards() {
+  Fixture fixture(8, {{50, "x", {}}});
+
+  take(fixture.scene->emplace<Label>(fixture.scene->root(), text("Guarded")));
+  SceneDecorator delegate(*fixture.scene);
+  bool wrongOwner{}, blocked{};
+  std::thread worker([&] {
+    const auto rejected = fixture.scene->run(delegate, fixture.terminal);
+
+    wrongOwner =
+      !rejected && rejected.error().phase == ManagedPhase::RUN && treeCause(rejected.error(), TreeError::WRONG_THREAD);
+  });
+
+  worker.join();
+  check(wrongOwner && delegate.preparations == 0 && delegate.stops == 0 && !fixture.terminal.closed &&
+          fixture.terminal.output.empty(),
+        "foreign decorated run rejects before entering the delegate or terminal");
+  take(fixture.scene->onInput([&](const InputEvent &) -> std::expected<bool, ManagedError> {
+    const auto nested = fixture.scene->run(delegate, fixture.terminal);
+
+    blocked = !nested && nested.error().phase == ManagedPhase::RUN && treeCause(nested.error(), TreeError::WOULD_BLOCK);
+    return false;
+  }));
+  const auto result = take(fixture.scene->run(delegate, fixture.terminal));
+
+  check(blocked && result.frames == 1 && delegate.stops == 1 && fixture.terminal.closed,
+        "nested decorated run preserves the active runtime and does not latch a managed failure");
 }
 
 void sceneInterceptorPreservesTypedError() {
@@ -689,6 +837,10 @@ int main() {
     removedPreparationPreservesFailure();
     customPreparationThemeAndIdle();
     typedCallbackFailureRestorationAndCleanup();
+    decoratedCallbackFailureCannotBecomeSuccess();
+    typedCallbackFailureRestorationAndCleanup(true);
+    decoratedShutdownPreservesAllFailures();
+    decoratedRunPreservesOwnerAndReentryGuards();
     sceneInterceptorPreservesTypedError();
     sceneInterceptorStateAndReplacement();
     sceneInterceptorPreventsActivation();

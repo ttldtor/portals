@@ -8,6 +8,10 @@
 
 | Задача | Точка запуска | Справка |
 | --- | --- | --- |
+| Проверить смешанный текст и графику | `portals_mixed_graphics --seconds 10` | [Пример SIXEL и контракт хоста](sixel.md) |
+| Проверить передачу последних кадров | `portals_frame_stream_example --seconds 5` | [Источник FrameStream, Canvas-view и завершение](frame-stream.md) |
+| Проверить прокрутку иллюстрированного документа | `portals_mixed_document_example --seconds 30` | [Смешанный источник, якоря и viewport](mixed-document.md) |
+| Попробовать выбор файла и каталога | `portals_docs_file_dialog --help` | [Общий файловый диалог](file-dialog.md) |
 | Проверить память LogView из файла | `tests/probes/log_view_memory.py` | [Измерение памяти LogView](developer-tools-measure.md#tool-log-memory-ru) |
 | Проверить просмотр больших документов | `portals_document_ui_probe`, `portals_document_oracle_probe` | [Проверки DocumentView](developer-tools-measure.md#tool-document-probes-ru) |
 | Создать файлы для проверки или проверить контракты probe | `tests/probes/document_corpus.py`, `test_document_probes.py` | [Справка по проверкам документов](document-probe-reference.md) |

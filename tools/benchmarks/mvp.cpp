@@ -526,6 +526,8 @@ int writeResult(std::ostream &out, const Options &options, const Measurements &m
         } else if constexpr (std::same_as<T, RenderError>) {
           out << "{\"kind\":" << static_cast<int>(cause.kind)
               << ",\"buffer_error\":" << static_cast<int>(cause.buffer_error) << '}';
+        } else if constexpr (std::same_as<T, SceneError> || std::same_as<T, SceneWriterError>) {
+          out << "{\"kind\":" << static_cast<int>(cause.kind) << '}';
         } else {
           out << static_cast<int>(cause);
         }

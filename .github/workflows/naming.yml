@@ -32,6 +32,7 @@ jobs:
           -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
           -DPORTALS_BUILD_TESTS=ON
           -DPORTALS_BUILD_EXAMPLES=ON
+          -DPORTALS_ENABLE_SIXEL=ON
       - name: Check all project names
         run: python3 tools/check_naming.py build/naming --clang-tidy clang-tidy-20 --jobs 2 --timings build/naming/timings.json
       - name: Save naming timings

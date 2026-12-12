@@ -136,6 +136,48 @@ has one bounded dispatch and at most one frame submission/flush. Dirty state sta
 in the tree while output is pending. The next frame deadline is measured from
 actual submission/output completion; late work never causes frame catch-up bursts.
 
+For attached frame streams, the cap uses actual submission time. Completing that
+output does not add another frame interval; the existing single preparation slot
+still waits for the submission deadline before capturing the next scene. A slow
+write therefore consumes the interval rather than restarting it. Output ownership,
+commit acknowledgement and the cell-only completion-based deadline are unchanged.
+
+`ApplicationRasterOptions::nonblocking_output` defaults to false. Attached streams
+may enable it to use `ApplicationTerminal::progressOutput` when supported. The
+native adapter advances the existing owned output worker/suffix without waiting
+for completion. `PENDING` retains a nonempty suffix; it is neither a timeout nor a
+frame acknowledgement. Input reads still use `inputSlice`, so readiness is serviced
+at that cadence rather than through a new event loop or an interruptible read.
+
+On Windows, input service waits on the active writer and the input-service timer
+without querying the busy console host. Console input stays queued until the
+worker completes; it is then translated with current validated geometry. Token
+cancellation still yields at the input deadline, but a queued quit key can be
+delayed until output completion or failure. No hard wall-clock bound is promised
+for stalled native hosts. The input deadline neither cancels output nor marks it
+uncertain. Geometry is validated before accepting a frame and after successful
+write completion, before acknowledgement; a changed viewport fails the frame
+without replaying its bytes. Protocol/control fallback keeps its ordered path.
+
+The first supported progress call fixes the whole batch's `outputSlice` deadline.
+Partial writes and temporary protocol fallback keep that deadline. Unsupported
+adapters return `nullopt` without output I/O and retain ordinary legacy flush
+behavior. Native protocol/control transitions may temporarily use the existing
+deadline path, preserving byte order. A budget expiry fails the frame and still
+requires the owning close/join boundary; `OUTPUT_TIMEOUT` does not promise that no
+native operation was issued. Windows stop/expiry with an outstanding write can
+report `OUTPUT_UNCERTAIN`. An expired deadline must never be used as a safe poll.
+
+After input EOF, the synchronous host waits between pending progress attempts,
+bounded by `inputSlice` and the remaining batch budget. Ready-only sessions keep
+their existing host-driven scheduling. Output completion still acknowledges only
+transport acceptance, with one pending batch and one independent preparation.
+
+This option and the optional virtual operation require rebuilding the SDK and its
+consumers together, including custom derived terminal adapters. Existing aggregate
+initializers and adapters implementing the ordinary interface remain usable with
+matching headers; binary compatibility with an older SDK is not promised.
+
 EOF is a transport cutoff: the decoder finishes, admitted CONTROL is delivered,
 and already submitted output is flushed before cleanup. It does not wait for a
 future frame deadline, timer or DATA publication. An accepted edit may therefore

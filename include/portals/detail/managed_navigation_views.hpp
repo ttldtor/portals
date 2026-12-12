@@ -824,8 +824,8 @@ ManagedScene::retryCanonicalRestore(const std::shared_ptr<detail::ManagedNavigat
     }
     auto cancellation = std::move(record->cancellation);
     record->cancellation = std::stop_source(std::nostopstate);
-    auto request = std::move(record->request);
-    record->request.reset();
+    std::optional<PositionRequest> request;
+    request.swap(record->request);
     record->bookmark = resolved->current;
     record->readingBookmark = resolved->reading;
     history->commit(std::move(*staged));

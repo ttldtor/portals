@@ -137,6 +137,7 @@ struct TerminalSession::Impl {
   std::string output_bytes;
   std::size_t output_offset{};
   HANDLE writer{};
+  HANDLE input_timer{};
   DWORD written{};
   DWORD write_error{};
 
@@ -147,6 +148,35 @@ struct TerminalSession::Impl {
 
   ~Impl() {
     (void)restore();
+  }
+
+  DWORD waitReady(HANDLE ready, TerminalDeadline deadline) noexcept {
+    if (!input_timer) {
+      return WaitForSingleObject(ready, waitTime(deadline, options.wait_cadence));
+    }
+
+    const auto now = std::chrono::steady_clock::now();
+    const auto due = std::min(deadline, now + options.wait_cadence);
+
+    if (due <= now) {
+      return WAIT_TIMEOUT;
+    }
+
+    // A relative timer uses 100-nanosecond units. Both the caller deadline and
+    // cancellation polling cadence bound this wait; input can wake it sooner.
+    using TimerTick = std::chrono::duration<LONGLONG, std::ratio<1, 10000000>>;
+    LARGE_INTEGER relative;
+
+    relative.QuadPart = -std::max<LONGLONG>(1, std::chrono::ceil<TimerTick>(due - now).count());
+
+    if (!SetWaitableTimer(input_timer, &relative, 0, nullptr, nullptr, FALSE)) {
+      return WAIT_FAILED;
+    }
+
+    const HANDLE handles[]{ready, input_timer};
+    const auto result = WaitForMultipleObjects(2, handles, FALSE, INFINITE);
+
+    return result == WAIT_OBJECT_0 + 1 ? WAIT_TIMEOUT : result;
   }
 
   // The worker borrows Impl and its immutable batch until its thread handle signals.
@@ -213,6 +243,11 @@ struct TerminalSession::Impl {
 
     if (input != INVALID_HANDLE_VALUE) {
       remember(CloseHandle(input));
+    }
+
+    if (input_timer) {
+      remember(CloseHandle(input_timer));
+      input_timer = nullptr;
     }
 
     page_changed = output_changed = input_changed = false;
@@ -377,6 +412,15 @@ std::expected<TerminalSession, TerminalError> TerminalSession::open(NativeTermin
     return rollback(systemError());
   }
 
+  if (options.high_resolution_input_wait) {
+    state->input_timer =
+      CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_MODIFY_STATE | SYNCHRONIZE);
+
+    if (!state->input_timer) {
+      return rollback(systemError());
+    }
+  }
+
   const DWORD input_mode = (state->input_mode | ENABLE_EXTENDED_FLAGS | ENABLE_WINDOW_INPUT | ENABLE_MOUSE_INPUT |
                             ENABLE_VIRTUAL_TERMINAL_INPUT) &
                            ~(ENABLE_PROCESSED_INPUT | ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT | ENABLE_QUICK_EDIT_MODE);
@@ -416,6 +460,64 @@ std::expected<CellSize, TerminalError> TerminalSession::size() const noexcept {
   }
 
   return impl_->dimensions();
+}
+
+std::optional<TerminalRead> TerminalSession::waitForOutput(TerminalDeadline deadline, std::stop_token stop) {
+  if (!impl_ || !impl_->writer) {
+    return std::nullopt;
+  }
+
+  auto &state = *impl_;
+  TerminalRead result;
+  const auto fail = [&]() -> std::optional<TerminalRead> {
+    result.status = TerminalStatus::FAILED;
+    result.error = systemError();
+
+    return std::move(result);
+  };
+  const auto observed = WaitForSingleObject(state.writer, 0);
+
+  if (observed == WAIT_OBJECT_0) {
+    return std::nullopt;
+  }
+
+  if (observed != WAIT_TIMEOUT) {
+    return fail();
+  }
+
+  if (stop.stop_requested()) {
+    result.status = TerminalStatus::STOPPED;
+
+    return result;
+  }
+
+  if (std::chrono::steady_clock::now() >= deadline) {
+    result.status = TerminalStatus::DEADLINE;
+
+    return result;
+  }
+
+  // Queued input stays untouched: waiting on its signaled handle would make
+  // every retry immediately ready while translating it still needs the busy host.
+  const auto waited = state.waitReady(state.writer, deadline);
+
+  if (stop.stop_requested()) {
+    result.status = TerminalStatus::STOPPED;
+
+    return result;
+  }
+
+  if (waited == WAIT_OBJECT_0) {
+    return std::nullopt;
+  }
+
+  if (waited != WAIT_TIMEOUT) {
+    return fail();
+  }
+
+  result.status = TerminalStatus::DEADLINE;
+
+  return result;
 }
 
 TerminalRead TerminalSession::read(TerminalDeadline deadline, std::stop_token stop) {
@@ -508,6 +610,12 @@ TerminalRead TerminalSession::read(TerminalDeadline deadline, std::stop_token st
       state.input_offset = 0;
     }
 
+    if (decoded->protocol) {
+      result.protocol = std::move(decoded->protocol);
+
+      return result;
+    }
+
     if (result.events.size() >= state.options.max_input_events) {
       return result;
     }
@@ -560,7 +668,7 @@ TerminalRead TerminalSession::read(TerminalDeadline deadline, std::stop_token st
 
       sample_dimensions = true;
 
-      const DWORD waited = WaitForSingleObject(state.input, waitTime(deadline, state.options.wait_cadence));
+      const DWORD waited = state.waitReady(state.input, deadline);
 
       if (waited == WAIT_FAILED) {
         return fail(systemError());
@@ -624,6 +732,14 @@ std::expected<void, TerminalError> TerminalSession::submit(std::string bytes) {
 }
 
 TerminalWrite TerminalSession::flush(TerminalDeadline deadline, std::stop_token stop) {
+  return flushImpl(deadline, stop, false);
+}
+
+TerminalWrite TerminalSession::progressOutput(TerminalDeadline overallBatchDeadline, std::stop_token stop) {
+  return flushImpl(overallBatchDeadline, stop, true);
+}
+
+TerminalWrite TerminalSession::flushImpl(TerminalDeadline deadline, std::stop_token stop, bool readyOnly) {
   TerminalWrite result;
   const auto fail = [&result](TerminalError error) {
     result.status = TerminalStatus::FAILED;
@@ -659,6 +775,10 @@ TerminalWrite TerminalSession::flush(TerminalDeadline deadline, std::stop_token 
 
       result.status = stopped ? TerminalStatus::STOPPED : TerminalStatus::DEADLINE;
 
+      if (readyOnly && !stopped && !state.writer) {
+        result.error = contractError(TerminalErrorKind::OUTPUT_TIMEOUT);
+      }
+
       return result;
     }
 
@@ -671,9 +791,16 @@ TerminalWrite TerminalSession::flush(TerminalDeadline deadline, std::stop_token 
       }
     }
 
-    const DWORD waited = WaitForSingleObject(state.writer, waitTime(deadline, state.options.wait_cadence));
+    const DWORD waited =
+      WaitForSingleObject(state.writer, readyOnly ? 0 : waitTime(deadline, state.options.wait_cadence));
 
     if (waited == WAIT_TIMEOUT) {
+      if (readyOnly) {
+        result.status = TerminalStatus::PENDING;
+
+        return result;
+      }
+
       continue;
     }
 
@@ -697,6 +824,12 @@ TerminalWrite TerminalSession::flush(TerminalDeadline deadline, std::stop_token 
     state.output_offset += state.written;
     result.completed += state.written;
     result.pending = pendingBytes();
+
+    if (readyOnly && result.pending != 0) {
+      result.status = TerminalStatus::PENDING;
+
+      return result;
+    }
   }
 
   state.output_bytes.clear();

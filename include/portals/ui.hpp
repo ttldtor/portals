@@ -3,16 +3,19 @@
 #pragma once
 
 #include <portals/ui_async.hpp>
+#include <portals/ui_canvas_view.hpp>
 #include <portals/ui_combo_box.hpp>
 #include <portals/ui_controls.hpp>
 #include <portals/ui_dialogs.hpp>
 #include <portals/ui_document_view.hpp>
 #include <portals/ui_find_bar.hpp>
 #include <portals/ui_form_field.hpp>
+#include <portals/ui_image_viewport.hpp>
 #include <portals/ui_layout.hpp>
 #include <portals/ui_log_view.hpp>
 #include <portals/ui_masked_input.hpp>
 #include <portals/ui_menu.hpp>
+#include <portals/ui_mixed_document.hpp>
 #include <portals/ui_model.hpp>
 #include <portals/ui_modifiers.hpp>
 #include <portals/ui_mount.hpp>

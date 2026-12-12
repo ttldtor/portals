@@ -4,10 +4,12 @@
 
 #include <portals/action.hpp>
 #include <portals/background_options.hpp>
+#include <portals/canvas_view.hpp>
 #include <portals/diff.hpp>
 #include <portals/layout.hpp>
 #include <portals/layout_snapshot.hpp>
 #include <portals/render.hpp>
+#include <portals/scene_writer.hpp>
 
 namespace portals {
 
@@ -39,8 +41,8 @@ enum class ApplicationFailure {
 };
 
 /** @brief Original component error; no formatted text or borrowed exception is retained. */
-using ApplicationCause =
-  std::variant<ApplicationFailure, TerminalError, SchedulerError, TreeError, InputError, RenderError, FrameError>;
+using ApplicationCause = std::variant<ApplicationFailure, TerminalError, SchedulerError, TreeError, InputError,
+                                      RenderError, FrameError, SceneError, SceneWriterError>;
 
 /** @brief Failure after orderly shutdown, including a separate restoration failure. */
 struct ApplicationError {
@@ -72,6 +74,28 @@ enum class NativeScreenMode {
   ALTERNATE_SCREEN ///< Own an alternate screen and return to the caller's main screen on close.
 };
 
+/** @brief Opt-in mixed scene configuration, frozen before opening a session.
+ * The host supplies qualified graphics metrics and renderer; the runtime never guesses
+ * font dimensions. Static scenes prepare synchronously; attached stream views enable bounded
+ * background composition and encoding through the session's existing BackgroundExecutor.
+ */
+struct ApplicationRasterOptions {
+  std::shared_ptr<RasterRenderer> renderer; ///< Owning immutable provider registration, retained through output.
+  SceneFrameWriterOptions writer{};         ///< Explicit profile, geometry, byte limits and host output capacity.
+  SceneLimits scene{};                      ///< Paint snapshot and opaque composition limits.
+  std::size_t max_stream_views{64};         ///< Maximum simultaneously registered stream views; positive.
+  std::size_t max_stream_metadata_bytes{64 * 1024}; ///< App registry, captures and active-job bookkeeping cap.
+  /** @brief Opt into nonblocking output progress for attached streams when the terminal supports it.
+   * One output batch and one preparation remain bounded. The first supported progress call fixes
+   * that batch's outputSlice deadline; unsupported terminals retain legacy flush behavior.
+   * Native protocol transitions may temporarily fall back to deadline I/O with the same batch deadline.
+   * Input reads retain inputSlice; this option does not interrupt a host read or qualify video FPS.
+   * Windows queues console input while the output worker is active, then translates it using
+   * validated geometry. Token cancellation is still serviced at each input deadline.
+   */
+  bool nonblocking_output{};
+};
+
 /** @brief Finite runner and component policies; one owner services all I/O. */
 struct ApplicationOptions {
   SchedulerOptions scheduler{}; ///< Bounded existing scheduler queues and optional diagnostics.
@@ -93,6 +117,7 @@ struct ApplicationOptions {
   BackgroundOptions background{}; ///< Default synchronous-session worker limits; used only by opt-in scenes.
   NativePointerOptions
     nativePointer{}; ///< Advanced AUTO/OFF and declared host-ordering contract; defaults to cell fallback.
+  std::optional<ApplicationRasterOptions> raster{}; ///< Explicit mixed mode; empty preserves the cell-only path.
 };
 
 /** @brief Owning cumulative totals from a run or session, without samples or terminal data. */
@@ -111,6 +136,17 @@ struct ApplicationStats {
  */
 class ApplicationTerminal : public FrameOutput {
 public:
+  /** @brief Optionally advance output without waiting for I/O completion, a timer or another callback.
+   * @param deadline Absolute deadline for the whole pending batch, not a polling timeout.
+   * @param stop Cooperative cancellation; issued Windows output can become uncertain on stop/expiry.
+   * @return Exact confirmed bytes and retained suffix; PENDING means not ready, not timeout.
+   * nullopt declares unsupported progress and must perform no output I/O; the runner then uses flush.
+   * The default returns nullopt. A supporting adapter retains immutable in-flight storage until
+   * completion or its close/join boundary. Successful progress does not acknowledge physical display.
+   * The runner can report OUTPUT_TIMEOUT when this budget expires; that error does not imply
+   * that no native operation was issued. The adapter must still close/join its pending operation.
+   */
+  virtual std::optional<TerminalWrite> progressOutput(TerminalDeadline deadline, std::stop_token stop);
   /** @return Host motion/release guarantees for this session; default is no pointer capture.
    * This declaration enables no terminal modes. The host must explicitly cancel lost sequences;
    * an unsignalled OS focus loss cannot be detected by the runner. UI-thread only.
@@ -300,6 +336,38 @@ openNativeApplicationTerminal(NativeTerminalHandles handles, TerminalOptions opt
                               std::chrono::milliseconds modeTimeout, bool mouseReporting, NativeScreenMode screen,
                               bool buttonMotion, NativePointerOptions pointer, bool hoverMotion);
 
+/** @brief One exclusive native owner and independently owned startup raster observations. */
+struct NativeRasterTerminal {
+  std::unique_ptr<ApplicationTerminal> terminal; ///< Sole input/output and restoration owner.
+  TerminalRasterCapabilities capabilities;       ///< Observations captured before application construction.
+};
+
+/** @brief Open once and negotiate bounded SIXEL geometry through the existing input owner.
+ * Unrelated raw input, native events and paste are retained for subsequent reads. Valid late replies remain
+ * protocol data, never keys. DA1 reports support, not physical-host compositing qualification. Incomplete replies
+ * return DEADLINE/STOPPED capabilities and do not enable screen-origin graphics. Output failures remain errors.
+ * Reported dimensions are graphics units (the Windows Terminal SIXEL grid), not console font metrics.
+ * The successful raster snapshot is frozen: observed viewport or later conflicting grid changes fail closed;
+ * reopen after resizing/zooming. Unreported host changes cannot be detected. This owner sets reset DECSDM and
+ * restores its prior state on close; unsupported/permanently reset mode 80 cannot qualify screen-origin graphics.
+ * @param handles Exclusively borrowed terminal handles; duplicated exactly once.
+ * @param options Existing bounded I/O/storage policy.
+ * @param raster Query timeout and explicit overrides; no terminal type is inferred from environment variables.
+ * @param modeTimeout Independent managed screen/mouse setup and restoration budget.
+ * @param mouseReporting Whether to enable managed mouse reporting.
+ * @param screen Managed main/alternate screen policy.
+ * @param buttonMotion Whether held-button motion/release is required.
+ * @param pointer Independent existing precise-pointer options.
+ * @param stop Cooperative cancellation, checked before acquisition and between bounded query operations.
+ * @return Sole native adapter and owning observations, or typed acquisition/output/restoration error.
+ * @throws std::bad_alloc If allocation fails; acquired state receives best-effort cleanup.
+ */
+[[nodiscard]] std::expected<NativeRasterTerminal, TerminalError> openNativeRasterApplicationTerminal(
+  NativeTerminalHandles handles, TerminalOptions options = {}, NativeRasterProbeOptions raster = {},
+  std::chrono::milliseconds modeTimeout = std::chrono::milliseconds{2000}, bool mouseReporting = true,
+  NativeScreenMode screen = NativeScreenMode::ALTERNATE_SCREEN, bool buttonMotion = false,
+  NativePointerOptions pointer = NativePointerOptions{NativePointerPolicy::OFF}, std::stop_token stop = {});
+
 class Application;
 
 /** @brief Borrowed scene extension; bindings/models/providers belong to the caller.
@@ -416,11 +484,24 @@ public:
   SchedulerTime now() const noexcept;
   /** @return Shared width policy for text created by the scene. */
   WidthPolicy widthPolicy() const noexcept;
+  /** @brief Observe configured graphics metrics without negotiation, input or allocation.
+   * @return Owning configured snapshot, or null for a cell-only application. UI-only;
+   * this value does not independently revalidate the terminal or promise physical presentation.
+   */
+  std::optional<RasterPaintGeometry> rasterGeometry() const noexcept;
   /** @return Borrowed executor for this session, or null when no background service was requested.
    * UI-only. Never own or join the returned executor in a scene or callback. A borrowed host executor
    * outlives cleanup; a default executor is available only during a synchronous run.
    */
   BackgroundExecutor *background() noexcept;
+  /** @brief Attach a stream to a ready aspect-preserving widget on UI.
+   * @param parent Live parent receiving the new widget.
+   * @param consumer Single consumer, moved only after successful attachment.
+   * @param options Fitting and optional UI terminal observer.
+   * @return Typed widget or owning rejection preserving consumer ownership.
+   */
+  std::expected<Node<CanvasView>, CanvasViewError> canvasView(Node<Widget> parent, FrameConsumer &&consumer,
+                                                              CanvasViewOptions options = {});
   /** @brief Worker-safe while this owner lives; wakes scheduler and cancels terminal waits. */
   void requestStop() noexcept;
   /** @brief Start the single permitted ready-only session, without waiting or running a frame.
@@ -435,7 +516,8 @@ public:
   /** @brief Service one bounded input/dispatch/render/output cycle without waiting.
    * Uses existing input/scheduler/preparation budgets and at most one frame and one flush.
    * User callbacks and ready transport operations must themselves return in bounded time.
-   * EOF preserves run's cutoff: it drains admitted input/output, without waiting for a frame deadline.
+   * Transport EOF drains admitted input/output. Attached streams additionally retain the session
+   * until source terminal outcomes and their final output complete; each step still never waits.
    * @return Owning cumulative progress and completion, or the retained first failure after cleanup.
    * NOT_STARTED, WRONG_THREAD and REENTRANT_OPERATION reject without stopping a session.
    */
@@ -444,8 +526,10 @@ public:
   ApplicationStats stats() const noexcept;
   /** @brief Open standard input/output and restore them before returning.
    * Requires the default steady clock; an injected clock returns INVALID_OPTIONS before opening.
-   * EOF finishes decoding, delivers admitted CONTROL and flushes submitted output. It does not
-   * wait for future frame deadlines or promise a final repaint of accepted changes.
+   * Transport EOF finishes decoding, delivers admitted CONTROL and flushes submitted output.
+   * Cell-only/static scenes do not wait for future frame deadlines or promise a final repaint.
+   * Attached streams additionally drain source terminal outcomes, preparation and final output;
+   * an open source keeps the session alive independently of transport input EOF.
    * @param scene Borrowed scene which must outlive this call.
    * @param stop Optional caller cancellation signal.
    * @return Owning totals or detailed first failure and separate restoration error.
@@ -454,8 +538,9 @@ public:
    */
   std::expected<ApplicationStats, ApplicationError> run(ApplicationScene &scene, std::stop_token stop = {});
   /** @brief Run against a borrowed custom terminal; always close before returning once accepted.
-   * EOF has the same cutoff as the native overload: no final repaint or frame-cap exception.
-   * Finite replay must leave time before EOF when it needs a final visible frame.
+   * Transport EOF follows the native overload's cutoff and attached-stream drain policy.
+   * A replay clock must keep advancing while an attached stream has pending work. Static scenes
+   * need time before transport EOF when they require a final visible repaint.
    * @param scene Borrowed scene which must outlive this call.
    * @param terminal Exclusive transport borrowed through cleanup; no ownership transfer.
    * @param stop Optional caller cancellation signal.

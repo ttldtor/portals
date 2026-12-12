@@ -58,6 +58,13 @@ ctest --preset linux-gcc-release
 
 Run each group on its matching host. The MSVC presets require an initialized
 Visual Studio developer environment.
+
+The bundle-script fixture uses a fresh child directory under `TMPDIR` when
+that environment variable is nonempty and names an existing directory. With
+`TMPDIR` unset or empty, it uses the build directory. This selects scratch
+storage without changing the registered timeout or contract checks. The test
+prints the selected path before staging and leaves the directory for diagnosis.
+
 Do not pass `-R`, `-E` or another selection to this final CTest run: `ctest
 --preset` runs all tests registered by that configure, including the installed
 `portals.package-install` test that relocates the SDK and builds a fresh consumer.

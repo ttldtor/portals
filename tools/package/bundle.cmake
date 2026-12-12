@@ -8,6 +8,7 @@ if(HELP)
   message([=[Usage: cmake -DHELP=ON -P tools/package/bundle.cmake
        cmake -DSOURCE_DIR=<checkout> -DWORK_DIR=<new-dir> -DOUTPUT_ARCHIVE=<new-file> [options] -P tools/package/bundle.cmake
 Build and verify a runnable x64 Release SDK bundle from committed source.
+The SDK includes the optional SIXEL provider; ordinary source builds remain opt-in.
 Required:
   SOURCE_DIR       Absolute existing committed Git checkout.
   WORK_DIR         New absolute staging directory outside SOURCE_DIR.
@@ -116,7 +117,8 @@ foreach(required IN ITEMS CMakeLists.txt LICENSE.txt docs/limitations.md
 endforeach()
 set(configureArgs -S "${source}" -B "${build}" -G "${GENERATOR}"
   -DCMAKE_BUILD_TYPE=Release -DPORTALS_BUILD_TESTS=ON -DPORTALS_BUILD_EXAMPLES=ON
-  -DPORTALS_BUILD_TOOLS=OFF -DPORTALS_BUILD_DOCS=ON -DPORTALS_BUILD_FUZZERS=OFF)
+  -DPORTALS_BUILD_TOOLS=OFF -DPORTALS_BUILD_DOCS=ON -DPORTALS_BUILD_FUZZERS=OFF
+  -DPORTALS_ENABLE_SIXEL=ON)
 if(CMAKE_HOST_WIN32)
   list(APPEND configureArgs "-DCMAKE_MSVC_RUNTIME_LIBRARY=${MSVC_RUNTIME_LIBRARY}")
 endif()

@@ -48,6 +48,27 @@ planned work is not included. An **Unreleased** heading has no publication date.
   geometry and popup cascade paint order remain explicit. Native frame owners
   must support the owning `ShadowCommand` alternative and decoration clip; native
   consumers need rebuilding after the new paint hook.
+- Mixed scenes capture owning text, fills and RGB image placements, resolve opaque
+  clipping and overlap, and prepare bounded visible tiles. The opt-in scene writer
+  combines cell and graphics damage in one retryable transaction, with shared
+  preparation quotas and explicit terminal qualification. Application can use a
+  supplied renderer and graphics geometry; the default cell-only path remains.
+  The optional SIXEL provider connects this path to native terminal output;
+  FrameStream and Canvas-view provide source delivery on top of this output path.
+
+- Optional `portals::sixel` encodes bounded RGB332 image payloads for mixed scenes.
+  Native graphics startup queries support and graphics-cell geometry through the
+  existing input owner, preserves unrelated input, and owns/restores DECSDM for
+  screen-origin output without scrolling partial bottom bands. An illustrated
+  page example targets Windows Terminal on Windows and WSL. Graphics snapshots
+  require reopening after resize or zoom.
+
+- FrameStream adds bounded immutable frame delivery with one waiting latest image,
+  first-wins source closure and separate presentation outcomes. Application can
+  attach a ready Canvas-view, prepare owning scenes on its background executor,
+  retain cancelling work until worker exit and acknowledge the final source
+  sequence after writer flush. A generated-source example shows a 60 FPS source
+  with output capped at 25 FPS.
 
 - SpinBox adds standard, compact and arrow button skins through the fluent API and
   loaded scenes. The existing editor and step-button classes remain independently

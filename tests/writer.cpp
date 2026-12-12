@@ -97,7 +97,7 @@ public:
       return {TerminalStatus::PROGRESS, count + 1, bytes.size(), {}};
     }
 
-    return {bytes.empty() ? TerminalStatus::PROGRESS : TerminalStatus::DEADLINE, count, bytes.size(), {}};
+    return {bytes.empty() ? completed_status : pending_status, count, bytes.size(), {}};
   }
 
   void close() {
@@ -106,6 +106,8 @@ public:
 
   test_support::VtOracle &terminal;
   std::size_t limit{std::numeric_limits<std::size_t>::max()};
+  TerminalStatus pending_status{TerminalStatus::DEADLINE};
+  TerminalStatus completed_status{TerminalStatus::PROGRESS};
   int submissions{};
   int flushes{};
   bool error{};
@@ -256,7 +258,7 @@ void limitsAndErrors() {
 
   check(memory.submit(std::move(preserved)).error() == FrameError::FRAME_LIMIT && !memory.pending(),
         "frame storage cap bounds owned snapshots");
-  for (int fault = 0; fault < 4; ++fault) {
+  for (int fault = 0; fault < 5; ++fault) {
     TestOutput broken(terminal);
     FrameWriter writer(broken);
 
@@ -264,6 +266,10 @@ void limitsAndErrors() {
     broken.lie = fault == 1;
     broken.throw_error = fault == 2;
     broken.uncertain_deadline = fault == 3;
+
+    if (fault == 4) {
+      broken.completed_status = TerminalStatus::PENDING;
+    }
     check(writer.submit(frame(false)).has_value(), "fault fixture accepts frame");
 
     bool caught = false;
@@ -282,6 +288,29 @@ void limitsAndErrors() {
     check(writer.poisoned() && !writer.committedFrame(), "rejection/inconsistent accounting/exception fail closed");
     check(caught == (fault == 2), "transport exception propagates after poisoning");
   }
+}
+
+void pendingProgressRetainsFrame() {
+  test_support::VtOracle terminal(8, 2);
+  TestOutput output(terminal);
+  FrameWriter writer(output);
+
+  output.limit = 1;
+  output.pending_status = TerminalStatus::PENDING;
+  check(writer.submit(frame(false)).has_value(), "progress fixture accepts one owning frame");
+
+  const auto progress = writer.flush(TerminalDeadline::max());
+
+  check(progress.status == TerminalStatus::PENDING && progress.pending != 0 && writer.pending() &&
+          !writer.committedFrame() && !writer.poisoned(),
+        "PENDING promoted or discarded an incomplete frame");
+  output.limit = std::numeric_limits<std::size_t>::max();
+
+  const auto complete = writer.flush(TerminalDeadline::max());
+
+  check(complete.status == TerminalStatus::PROGRESS && !writer.pending() && writer.committedFrame() &&
+          output.submissions == 1,
+        "completed progress replayed or failed to acknowledge the exact suffix");
 }
 #ifdef __unix__
 class Fd {
@@ -424,6 +453,7 @@ int main() {
   allSplits();
   initialFrameSplits();
   limitsAndErrors();
+  pendingProgressRetainsFrame();
 #ifdef __unix__
   nativePty();
 #endif

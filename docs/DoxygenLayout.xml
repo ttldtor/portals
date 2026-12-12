@@ -28,6 +28,7 @@
           <tab type="user" title="VirtualTable" url="@ref docs/virtual-table.md" />
           <tab type="user" title="VirtualRows" url="@ref docs/virtual-rows.md" />
           <tab type="user" title="Chart" url="@ref docs/chart.md" />
+          <tab type="user" title="Raster resources" url="@ref docs/raster-resources.md" />
           <tab type="user" title="LogView" url="@ref docs/log-view.md" />
           <tab type="user" title="DocumentView" url="@ref docs/document-view.md" />
           <tab type="user" title="DataStateView" url="@ref docs/data-presentation.md" />
@@ -192,6 +193,7 @@
           <tab type="user" title="VirtualTable" url="@ref docs/ru/virtual-table.md" />
           <tab type="user" title="VirtualRows" url="@ref docs/ru/virtual-rows.md" />
           <tab type="user" title="Chart" url="@ref docs/ru/chart.md" />
+          <tab type="user" title="Растровые ресурсы" url="@ref docs/ru/raster-resources.md" />
           <tab type="user" title="LogView" url="@ref docs/ru/log-view.md" />
           <tab type="user" title="DocumentView" url="@ref docs/ru/document-view.md" />
           <tab type="user" title="DataStateView" url="@ref docs/ru/data-presentation.md" />

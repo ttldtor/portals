@@ -165,3 +165,9 @@ References: [CMake importing/exporting](https://cmake.org/cmake/help/latest/guid
 [build configurations](https://cmake.org/cmake/help/latest/manual/cmake-buildsystem.7.html#build-configurations),
 [GNUInstallDirs](https://cmake.org/cmake/help/latest/module/GNUInstallDirs.html),
 [MSVC runtime selection](https://cmake.org/cmake/help/latest/prop_tgt/MSVC_RUNTIME_LIBRARY.html).
+
+## Optional SIXEL renderer
+
+Build the SDK with `PORTALS_ENABLE_SIXEL=ON`, request `COMPONENTS sixel` in
+`find_package`, and link `portals::sixel`. Core-only consumers keep their normal
+link graph. See [the complete graphics example and host contract](sixel.md).

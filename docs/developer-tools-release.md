@@ -11,6 +11,10 @@ create branches, upload assets or publish a release require release authorizatio
 file writes. For PowerShell use `Get-Help <script-path> -Full`; Python supports
 `--help` and `-h`.
 
+
+Runnable SDK bundles include the optional `portals::sixel` library. Release validation
+and the offline source consumer also enable `PORTALS_ENABLE_SIXEL=ON`; the default
+for an ordinary source build stays `OFF`.
 ## Choose an entry point
 
 | Task | Entry point | Result / effects |

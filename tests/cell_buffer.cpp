@@ -3,6 +3,7 @@
 
 #include <portals/cell_buffer.hpp>
 
+#include <cstdio>
 #include <cstdlib>
 #include <iostream>
 #include <limits>
@@ -12,24 +13,24 @@
 #include <vector>
 
 namespace {
-int array_failure_countdown = -1;
-std::size_t live_arrays = 0;
+int allocation_failure_countdown = -1;
+std::size_t live_allocations = 0;
 int failures = 0;
 } // namespace
 
-// Exercise allocation failure without requesting enormous or platform-specific allocations.
-void *operator new[](std::size_t bytes) {
-  if (array_failure_countdown == 0) {
-    array_failure_countdown = -1;
+// Cover both allocator-backed scalar storage and ordinary arrays without oversized allocations.
+void *operator new(std::size_t bytes) {
+  if (allocation_failure_countdown == 0) {
+    allocation_failure_countdown = -1;
     throw std::bad_alloc();
   }
 
-  if (array_failure_countdown > 0) {
-    --array_failure_countdown;
+  if (allocation_failure_countdown > 0) {
+    --allocation_failure_countdown;
   }
 
   if (auto *memory = std::malloc(bytes == 0 ? 1 : bytes)) {
-    ++live_arrays;
+    ++live_allocations;
 
     return memory;
   }
@@ -37,15 +38,27 @@ void *operator new[](std::size_t bytes) {
   throw std::bad_alloc();
 }
 
-void operator delete[](void *memory) noexcept {
+void operator delete(void *memory) noexcept {
   if (memory) {
-    --live_arrays;
+    --live_allocations;
     std::free(memory);
   }
 }
 
+void operator delete(void *memory, std::size_t) noexcept {
+  ::operator delete(memory);
+}
+
+void *operator new[](std::size_t bytes) {
+  return ::operator new(bytes);
+}
+
+void operator delete[](void *memory) noexcept {
+  ::operator delete(memory);
+}
+
 void operator delete[](void *memory, std::size_t) noexcept {
-  ::operator delete[](memory);
+  ::operator delete(memory);
 }
 
 namespace {
@@ -59,6 +72,18 @@ void check(bool condition, const char *message) {
 
     ++failures;
   }
+}
+
+void checkAllocationScope(const char *name, void (*run)()) {
+  const auto before = live_allocations;
+
+  run();
+
+  if (live_allocations != before) {
+    std::fprintf(stderr, "allocation scope %s: before=%zu after=%zu\n", name, before, live_allocations);
+  }
+
+  check(live_allocations == before, "fixture scope releases its owned scalar and array storage");
 }
 
 std::string utf8(std::u8string_view text) {
@@ -316,12 +341,12 @@ void overlapWithFullPools() {
           buffer.memory() == memory,
         "style-pool failure also preserves both old glyph footprints and paint");
 
-  array_failure_countdown = 0;
+  allocation_failure_countdown = 0;
 
   const auto result = buffer.put({1, 0}, wide, 0);
-  const auto no_allocation = array_failure_countdown == 0;
+  const auto no_allocation = allocation_failure_countdown == 0;
 
-  array_failure_countdown = -1;
+  allocation_failure_countdown = -1;
   check(result.has_value() && no_allocation && buffer.memory() == memory,
         "interned overlay and companion cleanup allocate nothing with full pools");
   check(buffer.at({0, 0})->glyph == " " && buffer.at({0, 0})->style == left && buffer.at({3, 0})->glyph == " " &&
@@ -374,11 +399,11 @@ void failuresAreAtomic() {
   check(!buffer.at({-1, 0}) && !buffer.at({0, 2}), "invalid coordinate lookup returns error");
 
   for (int allocation_index = 0; allocation_index < 4; ++allocation_index) {
-    const auto old_live_arrays = live_arrays;
+    const auto old_live_allocations = live_allocations;
 
-    array_failure_countdown = allocation_index;
+    allocation_failure_countdown = allocation_index;
     reject(buffer.resize({4, 3}), CellBufferError::ALLOCATION_FAILURE);
-    check(live_arrays == old_live_arrays && array_failure_countdown == -1,
+    check(live_allocations == old_live_allocations && allocation_failure_countdown == -1,
           "partial resize allocations are released on each possible allocation failure");
   }
 }
@@ -703,15 +728,21 @@ void restylePreservesWholeGraphemes() {
 } // namespace
 
 int main() {
-  overwriteAndLifetime();
-  partialOverwritePreservesStyle();
-  overlapWithFullPools();
-  failuresAreAtomic();
-  poolLimits();
-  configurationAndMoves();
-  boundedProperty();
-  restylePreservesWholeGraphemes();
-  check(live_arrays == 0, "all owned arrays are released at test completion");
+  const auto initialAllocations = live_allocations;
+
+  if (live_allocations != 0) {
+    std::fprintf(stderr, "allocation count before test fixtures=%zu\n", live_allocations);
+  }
+
+  checkAllocationScope("overwriteAndLifetime", overwriteAndLifetime);
+  checkAllocationScope("partialOverwritePreservesStyle", partialOverwritePreservesStyle);
+  checkAllocationScope("overlapWithFullPools", overlapWithFullPools);
+  checkAllocationScope("failuresAreAtomic", failuresAreAtomic);
+  checkAllocationScope("poolLimits", poolLimits);
+  checkAllocationScope("configurationAndMoves", configurationAndMoves);
+  checkAllocationScope("boundedProperty", boundedProperty);
+  checkAllocationScope("restylePreservesWholeGraphemes", restylePreservesWholeGraphemes);
+  check(live_allocations == initialAllocations, "all fixture-owned scalar and array storage is released");
 
   if (failures != 0) {
     std::cerr << failures << " failed cell-buffer checks\n";

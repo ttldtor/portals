@@ -3451,6 +3451,11 @@ std::expected<ApplicationStats, ManagedError> ManagedScene::run(std::stop_token 
 }
 
 std::expected<ApplicationStats, ManagedError> ManagedScene::run(ApplicationTerminal &terminal, std::stop_token stop) {
+  return run(*this, terminal, stop);
+}
+
+std::expected<ApplicationStats, ManagedError> ManagedScene::run(ApplicationScene &delegate,
+                                                                ApplicationTerminal &terminal, std::stop_token stop) {
   if (owner_ == std::this_thread::get_id() && (sessionActive_ || sessionOperating_)) {
     return std::unexpected(error(ManagedPhase::RUN, root_, TreeError::WOULD_BLOCK));
   }
@@ -3467,7 +3472,7 @@ std::expected<ApplicationStats, ManagedError> ManagedScene::run(ApplicationTermi
 
   sessionOperating_ = true;
 
-  auto result = finish(app_.run(*this, terminal, stop));
+  auto result = finish(app_.run(delegate, terminal, stop));
 
   sessionOperating_ = false;
 

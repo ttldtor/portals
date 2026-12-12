@@ -226,3 +226,5 @@ and failed provider reads cannot fall back to older ready data. This does not
 merge consumer results or change `ModelFrame::read` base-snapshot semantics.
 
 </details>
+
+[RGB resources and optional image commands](raster-resources.md).
