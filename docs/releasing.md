@@ -62,7 +62,10 @@ with `GITHUB_TOKEN` does not itself trigger a push workflow; `workflow_dispatch`
 is an exception to that restriction. See [GitHub token event rules](https://docs.github.com/en/actions/concepts/security/github_token).
 
 The release workflow verifies Windows/Linux builds and package consumers before
-publication. RC releases are prereleases and never become `latest`. A qualifying
+publication. It also calls the reusable WASM workflow with
+`checkout_ref: needs.prepare.outputs.commit` and `full_matrix: true`, requiring
+both WASM Debug and Release at that exact commit before `publish` can run.
+A lightweight release-preparation PR does not replace these release checks. RC releases are prereleases and never become `latest`. A qualifying
 release includes a versioned HTML archive. The live documentation site updates independently from main through Actions Pages.
 
 ## Existing tags and manual recovery

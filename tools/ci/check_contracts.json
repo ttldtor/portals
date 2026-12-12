@@ -3,6 +3,21 @@
   "policy": "Local preflight contracts do not qualify runtime exclusions. Hosted profiles are separately qualified exact-path policies; all other native changes require full checks.",
   "integration": ["windows-msvc-debug", "windows-msvc-release", "linux-gcc-debug", "linux-gcc-release", "full configured CTest including relocated package consumers", "standalone consumer", "naming/static checks", "strict EN/RU documentation and links", "applicable sanitizer and lifetime checks"],
   "milestone_additions": ["native terminal smoke on supported platforms", "comparable benchmark provenance and limitations", "installed/relocated SDK qualification", "delivered documentation artifact and browser review", "bounded independent contract review"],
+  "hosted_tooling_paths": [
+    "tools/ci/apt_cache.py",
+    "tools/ci/build_phases.py",
+    "tools/ci/check_contracts.json",
+    "tools/ci/check_plan.py",
+    "tools/ci/checks.py",
+    "tools/ci/naming_selection.py",
+    "tools/ci/test_apt_cache.py",
+    "tools/ci/test_build_phases.py",
+    "tools/ci/test_check_plan.py",
+    "tools/ci/test_checks.py",
+    "tools/ci/test_naming_selection.py",
+    ".github/workflows/wasm.yml",
+    ".github/workflows/release.yml"
+  ],
   "hosted_profiles": {
     "file-dialog": {
       "paths": [

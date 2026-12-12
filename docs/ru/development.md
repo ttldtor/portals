@@ -166,10 +166,18 @@ umbrella-заголовок — [`ui.hpp`](../../include/portals/ui.hpp). Рец
 CI выбирает режим `docs`, если каждый изменённый файл относится к известным
 входным данным документации: Markdown в `docs/`, изображения в `docs/images/`,
 `README.md`, `ReleaseNotes.md`, макет документации, таблица стилей и конфигурация
-Mermaid. В обоих режимах собирается строгая HTML-справка Doxygen и проверяются
-локальные ссылки и якоря.
+Mermaid. Во всех hosted-режимах собирается строгая HTML-справка Doxygen и
+проверяются локальные ссылки и якоря.
 
-Остальные изменения выбирают `full`, сохраняя naming и задания Windows MSVC/Linux
+Два дополнительных hosted-режима, `tooling` и `release-metadata`, сохраняют
+документацию и запускают offline fixtures контрактов выпуска в итоговой проверке,
+пропуская naming и native-сборки. Для них нужна точная проверка путей/статусов
+или содержимого подготовки выпуска: префикса ветки либо похожей на версию
+правки CMake недостаточно. Границы описаны в
+[справочнике selector](developer-tools-build.md#tool-ci-ru). Прежняя функция
+`select_mode` локального planner по-прежнему возвращает только `docs`/`full`.
+
+Другие изменения выбирают `full`, сохраняя naming и задания Windows MSVC/Linux
 GCC Debug. Отдельный `native_profile` выбирает полный native-набор либо проверяемое
 подмножество `file-dialog`: подходят только существующие пути из
 `hosted_profiles.file-dialog` в `tools/ci/check_contracts.json` со статусом точно
@@ -183,6 +191,23 @@ qualification сохраняет все четыре конфигурации. �
 возврата к полному набору описаны в [справочнике выбора и измерений](developer-tools-build.md#tool-ci-ru).
 Это кандидат реализации; улучшение времени должны подтвердить измеренные
 hosted-запуски.
+
+Отдельный [WASM workflow](../../.github/workflows/wasm.yml) запускает Release
+для PR, затрагивающих `CMake*`, `cmake/`, `include/`, `src/`, `vendor/`,
+`examples/wasm_gallery/`, `tests/wasm_gallery/`, `LICENSE.txt`, WASM/release
+workflows либо точные
+зависимости selector: `tools/ci/checks.py`, `tools/ci/check_contracts.json`,
+`tools/release/start.py` и `tools/release/metadata.py`. Специализированные Node
+и Playwright tests в `tests/wasm_gallery/` запускают его; остальные native-тесты
+в `tests/` и изменения только в `tools/package/` — нет. Триггера push в `main`
+нет. PR с точно проверенной подготовкой выпуска пропускает эту WASM-сборку;
+обычные изменения исходников сохраняют её. Выбор путей учитывает весь накопленный
+diff PR, а не только последний коммит: более ранняя правка исходников сохраняет
+WASM-проверку и после нового коммита только с tooling. См.
+[правила сравнения GitHub](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#git-diff-comparisons).
+Ручной запуск и reusable-вызов по умолчанию проверяют Debug+Release через
+`full_matrix=true`. Публикация вызывает reusable workflow для точного коммита
+подготовки и требует его успеха; см. [проверки выпуска (англ.)](../releasing.md).
 
 Итоговый `CI result` выполняется после всех заданий, включая неудачные.
 Он отклоняет ошибку выбора режима, а также отказ, отмену или пропуск выбранного

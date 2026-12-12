@@ -9,23 +9,30 @@ on:
       - 'src/**'
       - 'vendor/**'
       - 'examples/wasm_gallery/**'
-      - 'tests/**'
-      - 'tools/package/**'
+      - 'tests/wasm_gallery/**'
       - 'LICENSE.txt'
+      - 'tools/ci/checks.py'
+      - 'tools/ci/check_contracts.json'
+      - 'tools/release/start.py'
+      - 'tools/release/metadata.py'
       - '.github/workflows/wasm.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'CMake*'
-      - 'cmake/**'
-      - 'include/**'
-      - 'src/**'
-      - 'vendor/**'
-      - 'examples/wasm_gallery/**'
-      - 'tests/**'
-      - 'tools/package/**'
-      - 'LICENSE.txt'
-      - '.github/workflows/wasm.yml'
+      - '.github/workflows/release.yml'
+  workflow_call:
+    inputs:
+      checkout_ref:
+        description: Exact prepared release commit to validate
+        type: string
+        required: true
+      full_matrix:
+        description: Validate both Debug and Release
+        type: boolean
+        default: true
+  workflow_dispatch:
+    inputs:
+      full_matrix:
+        description: Validate both Debug and Release
+        type: boolean
+        default: true
 
 concurrency:
   group: wasm-${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
@@ -35,14 +42,35 @@ permissions:
   contents: read
 
 jobs:
+  selection:
+    runs-on: ubuntu-24.04
+    outputs:
+      mode: ${{ steps.select.outputs.mode }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.checkout_ref || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Recognize exact release preparation metadata
+        id: select
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          GITHUB_HEAD_REF: ${{ github.head_ref }}
+        run: python3 tools/ci/checks.py select --base "$BASE_SHA" --head "$HEAD_SHA"
+
   wasm:
+    needs: selection
+    if: github.event_name != 'pull_request' || needs.selection.outputs.mode != 'release-metadata'
     name: WASM ${{ matrix.mode }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        mode: [debug, release]
+        mode: ${{ fromJSON(inputs.full_matrix && '["debug","release"]' || '["release"]') }}
     env:
       EMSDK_VERSION: '6.0.12'
       EMSDK_COMMIT: 35ff8a6d150541276abbc6bae512ca90bcfbe220
@@ -52,6 +80,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ inputs.checkout_ref || github.sha }}
           persist-credentials: false
       - uses: actions/setup-node@v7
         with:

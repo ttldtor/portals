@@ -6,6 +6,7 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 import subprocess
+import sys
 
 
 def select_mode(paths):
@@ -52,6 +53,75 @@ def hosted_profiles():
     return profiles
 
 
+def tooling_paths():
+    matrix = json.loads(Path(__file__).with_name("check_contracts.json").read_text(encoding="utf-8"))
+    paths = matrix.get("hosted_tooling_paths")
+    if matrix.get("schema") != 1 or not isinstance(paths, list) or not paths or any(
+            not isinstance(path, str) or not (re.fullmatch(r"tools/ci/[A-Za-z0-9_]+\.(?:py|json)", path)
+            or path in {".github/workflows/wasm.yml", ".github/workflows/release.yml"}) for path in paths
+    ) or len(paths) != len(set(paths)):
+        raise ValueError("Invalid hosted tooling paths")
+    return set(paths)
+
+
+def present_regular(root, path):
+    if not path or "\\" in path or PurePosixPath(path).is_absolute() or any(
+            part in {"", ".", ".."} for part in path.split("/")):
+        return False
+    current = Path(root)
+    for part in path.split("/"):
+        current = current / part
+        if current.is_symlink():
+            return False
+    return current.is_file()
+
+
+def release_preparation(changes, root, base, head, head_ref):
+    """Use the release preparer's exact transformation contract, or fail closed."""
+    if not head_ref or not changes or any(change["status"] != "M" or
+            change["path"] not in {"CMakeLists.txt", "ReleaseNotes.md"} or
+            not present_regular(root, change["path"]) for change in changes):
+        return False
+    release_dir = Path(__file__).resolve().parents[1] / "release"
+    sys.path.insert(0, str(release_dir))
+    try:
+        import start as release_start
+    except ImportError:
+        return False
+    finally:
+        sys.path.pop(0)
+    try:
+        match = release_start.BRANCH_PATTERN.fullmatch(head_ref)
+        if not match:
+            return False
+        branch, title = release_start.release_identity(match["task"], match["tag"])
+        if branch != head_ref:
+            return False
+        base_commit = release_start.git(Path(root), "rev-parse", f"{base}^{{commit}}")
+        head_commit = release_start.git(Path(root), "rev-parse", f"{head}^{{commit}}")
+        parents = release_start.git(Path(root), "rev-list", "--parents", "-n", "1", head_commit).split()
+        if len(parents) != 2 or parents[1] != base_commit:
+            return False
+        release_start.validate_branch(Path(root), head_commit, base_commit, match["tag"], title)
+        return True
+    except (OSError, ValueError, UnicodeError):
+        return False
+
+
+def select_hosted_mode(changes, root, base, head, head_ref):
+    """Select hosted-only lightweight modes with strict evidence requirements."""
+    if release_preparation(changes, root, base, head, head_ref):
+        return "release-metadata"
+    if head_ref and re.fullmatch(r"task/.*-BUILD-prepare-release-.*", head_ref):
+        return "full"
+    qualified = tooling_paths()
+    if any(change["path"] in qualified for change in changes) and all(
+            change["status"] == "M" and (change["path"] in qualified or select_mode([change["path"]]) == "docs")
+            and present_regular(root, change["path"]) for change in changes):
+        return "tooling"
+    return select_mode([change["path"] for change in changes])
+
+
 def parse_changes(diff):
     """Decode --name-status --no-renames -z without losing native path bytes."""
     if not diff:
@@ -82,7 +152,7 @@ def select_native_profile(changes, root):
 def profile_outputs(name):
     """Return safe, owning workflow values from the one hosted registry."""
     profiles = hosted_profiles()
-    if name == "full":
+    if name in {"full", "none"}:
         return {"native_profile": name, "targets": [], "tests": [], "ctest_regex": ""}
     if name not in profiles:
         raise ValueError("Unrecognized native profile")
@@ -97,32 +167,41 @@ def validate_results(needs):
     """Fail closed when selection or any selected check did not succeed."""
     changes = needs.get("changes", {})
     mode = changes.get("outputs", {}).get("mode")
-    if changes.get("result") != "success" or mode not in {"docs", "full"}:
+    if changes.get("result") != "success" or mode not in {"docs", "full", "tooling", "release-metadata"}:
         raise ValueError("Check selection failed or returned an invalid mode")
     if mode == "full":
         profile = changes.get("outputs", {}).get("native_profile")
         if not isinstance(profile, str) or profile not in {"full", *hosted_profiles()}:
             raise ValueError("Check selection returned a missing or invalid native profile")
+    elif mode in {"tooling", "release-metadata"} and changes.get("outputs", {}).get("native_profile") != "none":
+        raise ValueError("Lightweight selection requires native_profile none")
     required = ("docs", "naming", "smoke") if mode == "full" else ("docs",)
     for job in required:
         result = needs.get(job, {}).get("result")
         if result != "success":
             raise ValueError(f"Required job {job}: {result!r}")
     for job in ("naming", "smoke"):
-        if mode == "docs" and needs.get(job, {}).get("result") not in {"success", "skipped"}:
+        if mode != "full" and needs.get(job, {}).get("result") not in {"success", "skipped"}:
             raise ValueError(f"Unexpected result for {job}")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    select = commands.add_parser("select", help="Choose docs/full from the complete base...head Git diff", description="Reads Git only. Prints mode/native_profile, targets/tests JSON arrays and anchored ctest_regex; appends outputs/summary to GITHUB_OUTPUT/GITHUB_STEP_SUMMARY when set. Exit 0 on success, nonzero on Git or output failure.")
+    select = commands.add_parser("select", help="Choose hosted checks from the complete base...head Git diff", description="Selects docs, full, tooling, or strictly validated release-metadata. Reads Git and file status. Prints mode/native_profile, targets/tests JSON arrays and anchored ctest_regex; appends outputs/summary to GITHUB_OUTPUT/GITHUB_STEP_SUMMARY when set. Exit 0 on success, nonzero on Git or output failure.")
     select.add_argument("--base", required=True, help="Existing base Git revision; compare using its merge base with head")
     select.add_argument("--head", required=True, help="Existing candidate Git revision")
-    commands.add_parser("gate", help="Validate CI_NEEDS JSON from completed jobs", description="Requires CI_NEEDS containing jobs/results JSON; full mode also requires a qualified native_profile output from changes. Exit 0 only when all selected jobs succeeded; failures return nonzero. Does not run tests or change repository files.")
+    select.add_argument("--head-ref", default=os.environ.get("GITHUB_HEAD_REF", ""), help="PR head branch (default: GITHUB_HEAD_REF, otherwise empty)")
+    commands.add_parser("gate", help="Validate CI_NEEDS JSON from completed jobs", description="Requires CI_NEEDS containing jobs/results JSON; full mode also requires a qualified native_profile output. Tooling and release-metadata additionally run offline release metadata, publish, and start fixtures. Exit 0 only when all selected checks succeeded; failures return nonzero.")
     args = parser.parse_args()
     if args.command == "gate":
-        validate_results(json.loads(os.environ["CI_NEEDS"]))
+        needs = json.loads(os.environ["CI_NEEDS"])
+        validate_results(needs)
+        mode = needs["changes"]["outputs"]["mode"]
+        if mode in {"tooling", "release-metadata"}:
+            root = Path(__file__).resolve().parents[2]
+            for name in ("release_metadata.py", "release_publish.py", "release_start.py"):
+                subprocess.run([sys.executable, str(root / "tests" / name)], check=True)
         print("All selected checks succeeded")
         return
 
@@ -133,10 +212,14 @@ def main():
         f"{args.base}...{args.head}", "--"])
     changes = parse_changes(diff)
     paths = [change["path"] for change in changes]
-    mode = select_mode(paths)
-    native = profile_outputs(select_native_profile(changes, Path.cwd()))
+    mode = select_hosted_mode(changes, Path.cwd(), args.base, args.head, args.head_ref)
+    native = profile_outputs("none" if mode in {"tooling", "release-metadata"} else select_native_profile(changes, Path.cwd()))
     if mode == "docs":
         reason = "Every changed path is recognized documentation"
+    elif mode == "tooling":
+        reason = "Only modified, present, explicitly allowlisted CI tooling files changed"
+    elif mode == "release-metadata":
+        reason = "Exact official single-commit release preparation validated"
     elif native["native_profile"] == "file-dialog":
         reason = "Only modified, present file-dialog and recognized documentation files changed"
     else:

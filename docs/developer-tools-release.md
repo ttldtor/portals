@@ -15,6 +15,15 @@ file writes. For PowerShell use `Get-Help <script-path> -Full`; Python supports
 Runnable SDK bundles include the optional `portals::sixel` library. Release validation
 and the offline source consumer also enable `PORTALS_ENABLE_SIXEL=ON`; the default
 for an ordinary source build stays `OFF`.
+
+Release publication also requires the reusable WASM workflow's full Debug+Release
+matrix at `prepare.outputs.commit`. The caller passes that exact SHA as
+`checkout_ref` and sets `full_matrix=true`; `publish` depends on the WASM job.
+A PR may qualify for the strictly validated `release-metadata` mode and skip its
+PR native/WASM builds, but publication still requires this full WASM matrix and
+the existing native release validation. See [reusable workflow semantics](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows)
+and the [hosted selector](developer-tools-build.md#tool-ci).
+
 ## Choose an entry point
 
 | Task | Entry point | Result / effects |

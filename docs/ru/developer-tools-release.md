@@ -15,6 +15,15 @@
 SDK в готовых архивах включает необязательную библиотеку `portals::sixel`. Проверки
 релиза и автономный потребитель исходного архива также включают
 `PORTALS_ENABLE_SIXEL=ON`; обычная сборка из исходников сохраняет значение `OFF`.
+
+Публикация также требует полной WASM-матрицы Debug+Release в reusable workflow
+для `prepare.outputs.commit`. Вызывающий workflow передаёт этот точный SHA как
+`checkout_ref`, задаёт `full_matrix=true`, а `publish` зависит от задания WASM.
+PR может пройти строгую проверку режима `release-metadata` и пропустить свои
+native/WASM-сборки, но публикация сохраняет эту полную WASM-матрицу и прежнюю
+native-проверку выпуска. См. [семантику reusable workflows](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows)
+и [hosted selector](developer-tools-build.md#tool-ci-ru).
+
 ## Выбор инструмента
 
 | Задача | Точка входа | Результат и действия |

@@ -209,11 +209,12 @@ skipping; even complete dependency coverage does not qualify runtime exclusions
 in this pilot. Unknown/new/deleted/renamed paths, missing witnesses or missing
 CTest names also give full.
 
-The local planner retains integration and milestone obligations and the legacy
-hosted `docs`/`full` mode. It does not choose the separate hosted native profile
-described [below](#tool-ci). C++ changes still receive full local plans; narrow
-Python task preflight still requires full hosted checks for infrastructure
-changes. Integration/milestone plans select every configured test; applicability
+The local planner retains integration and milestone obligations and reports the
+legacy `docs`/`full` classification. It does not choose the hosted light modes or
+native profile described [below](#tool-ci). C++ changes still receive full local
+plans. A narrow Python task preflight alone does not authorize hosted exclusions;
+the hosted selector independently validates its exact policy.
+Integration/milestone plans select every configured test; applicability
 of broader platform/native/docs checks follows the verification matrix. The
 recorded pilot below predates the hosted file-dialog profile and supplies no
 evidence of its runtime coverage or timing improvement.
@@ -376,8 +377,10 @@ driver on `PATH`; compiler-dependent cases are skipped when Clang is absent.
 ## CI selection and final gate
 
 [Source: checks.py](../tools/ci/checks.py). These commands are used by
-[the PR workflow](../.github/workflows/ci.yml). They do not launch builds,
-fetch refs, contact GitHub or change repository files.
+[the PR workflow](../.github/workflows/ci.yml). `select` reads Git and local file
+status; `gate` also runs offline Python release fixtures in the two light modes.
+Neither command launches builds, fetches refs, contacts GitHub or publishes
+anything. Fixture tests use temporary files and repositories.
 
 ### Select checks
 
@@ -387,9 +390,10 @@ python tools/ci/checks.py select --base origin/main --head HEAD
 
 | Argument | Required/default | Meaning |
 |---|---|---|
-| `select` | Required subcommand | Select `docs`/`full` and a separate native profile |
+| `select` | Required subcommand | Select hosted `docs`, `tooling`, `release-metadata` or `full`, plus the native profile |
 | `--base REF` | Required; no default | Base Git revision already available locally |
 | `--head REF` | Required; no default | Head Git revision already available locally |
+| `--head-ref NAME` | `GITHUB_HEAD_REF`, or empty when unset | PR head branch identity for exact release-preparation validation; not a Git ref to fetch |
 | `-h`, `--help` | Optional on the main parser and each subcommand | Print the corresponding usage |
 
 Requires Git on `PATH` and a current directory inside the intended checkout.
@@ -408,12 +412,15 @@ The result is `docs` only for a nonempty list containing exclusively:
 - `.svg`, `.png`, `.jpg`, `.jpeg`, `.gif` and `.webp` files under `docs/images/`;
 - `docs/diagrams.css`, `docs/DoxygenLayout.xml` and `docs/mermaid.json`.
 
-Path and extension matching is case-sensitive. Every other path, a mixed diff
-or an empty diff selects `full`. A C++ example under `docs/` and a documentation
-processing script both require `full`.
+Path and extension matching is case-sensitive. Paths outside this documentation
+set require `full` unless the exact light-mode validation below qualifies.
+Unknown paths, mixed unqualified changes and an empty diff retain `full`.
+A C++ example under `docs/` and a documentation processing script require
+`full`; the separately audited native profile may still apply within that mode.
 
 | Environment variable | Default | Effect |
 |---|---|---|
+| `GITHUB_HEAD_REF` | Unset or empty | Default for `--head-ref`; an empty identity cannot qualify release preparation |
 | `GITHUB_OUTPUT` | Unset or empty | Append `mode`, `native_profile`, JSON arrays `targets`/`tests` and `ctest_regex` as UTF-8 output entries |
 | `GITHUB_STEP_SUMMARY` | Unset or empty | If nonempty, append a Markdown heading, selection reason and changed-path count to this UTF-8 file |
 
@@ -424,9 +431,42 @@ Without these variables, no output files are written. A valid selection exits
 `0`, including `full`. Argument errors exit `2`; Git or file-access errors
 terminate unsuccessfully with a Python diagnostic.
 
+### Hosted light modes
+
+The local planner's `select_mode` remains `docs`/`full`. Hosted selection adds:
+
+- `tooling`: at least one changed path must be explicitly listed in
+  [`hosted_tooling_paths`](../tools/ci/check_contracts.json); every other path
+  must be on that list or be recognized documentation. All changes must have
+  status exactly `M` and be present regular files with no symlink in their paths.
+  The list includes the named CI Python/JSON files and
+  `.github/workflows/wasm.yml` and `.github/workflows/release.yml`; it excludes
+  the native `.github/workflows/ci.yml`. It is exact, not a wildcard for future
+  files. Documentation alone retains `docs`. Additions, deletions, renames or
+  any unqualified path reject `tooling`.
+- `release-metadata`: the head branch must exactly match
+  `task/PRTLS-<number>-BUILD-prepare-release-v<version>` (including a supported RC
+  suffix). There must be one preparation commit whose sole parent is exactly
+  `--base`, with the exact task/tag commit title. Only modified, present
+  `CMakeLists.txt`/`ReleaseNotes.md` may change. The selector calls the official
+  `tools/release/start.py` validation to check version, dated notes and the exact
+  canonical transformation preserving the notes body. Any additional file,
+  content change or failed identity check falls back to `full`. Release-shaped
+  branches that fail validation also retain `full`.
+
+Both modes return `native_profile=none`, empty `targets`/`tests` and an empty
+CTest regex. Docs still run; naming and native jobs may be skipped. The final
+gate additionally executes `tests/release_metadata.py`, `tests/release_publish.py`
+and `tests/release_start.py` offline and rejects a failing fixture. Existing
+`docs` behavior is unchanged, including its legacy `native_profile=full` output;
+that value does not schedule native jobs in docs mode. Source, headers, CMake
+and unknown changes retain full checks except the exact release transformation
+above. These modes do not change release publication qualification and do not
+establish a measured timing improvement.
+
 ### Audited hosted native profiles
 
-The legacy `docs`/`full` mode remains. Within `full`, `native_profile` is either
+The native branch of hosted selection remains unchanged. Within `full`, `native_profile` is either
 `full` or `file-dialog`. The exact path allowlist and test/target mapping live in
 [`hosted_profiles.file-dialog`](../tools/ci/check_contracts.json), separately
 from the conservative local planner's contract registry. Only present regular
@@ -438,9 +478,10 @@ files with Git status exactly `M` qualify. All native paths must be one of:
 - `tests/ui_file_dialog.cpp`;
 - `docs/examples/guide_file_dialog.cpp`.
 
-Recognized documentation changes may accompany them. Headers, shared styles,
-CMake files, workflows, vendor files, unknown paths, additions, deletions,
-renames, missing files and an empty diff retain `native_profile=full`.
+Recognized documentation changes may accompany them. Outside the light-mode
+validation above, headers, shared styles, CMake files, workflows, vendor files,
+unknown paths, additions, deletions, renames, missing files and an empty diff
+retain `native_profile=full`.
 
 Both native profiles retain naming, strict EN/RU docs and Windows MSVC/Linux GCC
 Debug jobs. The focused profile builds `portals_core`, the in-tree
@@ -479,14 +520,16 @@ sets the variable for its gate step from `toJSON(needs)`.
 | Field | Required value |
 |---|---|
 | `changes.result` | `success` |
-| `changes.outputs.mode` | `docs` or `full` |
+| `changes.outputs.mode` | `docs`, `tooling`, `release-metadata` or `full` |
 | `changes.outputs.native_profile` in `full` mode | `full` or a qualified profile in the hosted registry |
-| `docs.result` | `success` in both modes |
+| `docs.result` | `success` in every mode |
 | `naming.result`, `smoke.result` in `full` mode | Both `success` |
-| `naming.result`, `smoke.result` in `docs` mode | Each `success` or `skipped` |
+| `naming.result`, `smoke.result` in `docs`, `tooling`, `release-metadata` | Each `success` or `skipped` |
 
 Missing results, failure, cancellation or a skipped required job reject the
-gate. On success it prints `All selected checks succeeded` and exits `0`.
+gate. `tooling` and `release-metadata` must also pass the three offline release
+fixtures listed above; `docs`/`full` do not repeat them here. On success the
+command prints `All selected checks succeeded` and exits `0`.
 Missing `CI_NEEDS`, invalid JSON, invalid result structure or rejected jobs
 terminate unsuccessfully with a Python diagnostic; argparse errors exit `2`.
 It does not write reports or use `GITHUB_OUTPUT` or `GITHUB_STEP_SUMMARY`.
