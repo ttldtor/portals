@@ -123,6 +123,13 @@ set(payload "${WORK_DIR}/${bundleName}")
 bundleRun("${GIT_EXECUTABLE}" -C "${SOURCE_DIR}" archive --format=tar
   "--output=${WORK_DIR}/source.tar" "${commit}")
 file(ARCHIVE_EXTRACT INPUT "${WORK_DIR}/source.tar" DESTINATION "${source}")
+# The SDK consumer and its verification tools belong to the pinned tooling revision.
+set(tooling "${WORK_DIR}/tooling")
+file(MAKE_DIRECTORY "${tooling}")
+bundleRun("${GIT_EXECUTABLE}" -C "${CMAKE_CURRENT_LIST_DIR}/../.." archive --format=tar
+  "--output=${WORK_DIR}/tooling.tar" "${bundleToolingCommit}"
+  examples/external_consumer tools/package/GETTING-STARTED.md tools/package/common.cmake tests/bundle_smoke.cmake)
+file(ARCHIVE_EXTRACT INPUT "${WORK_DIR}/tooling.tar" DESTINATION "${tooling}")
 if(EXISTS "${source}/.work" OR EXISTS "${source}/.git")
   message(FATAL_ERROR "Source archive unexpectedly contains private or Git state")
 endif()
@@ -183,7 +190,7 @@ file(MAKE_DIRECTORY "${payload}/bin" "${payload}/docs/html" "${payload}/install"
 bundleRun("${CMAKE_COMMAND}" --install "${build}" --config Release --prefix "${payload}/install")
 file(COPY "${build}/docs/html/" DESTINATION "${payload}/docs/html")
 file(COPY "${source}/examples/" DESTINATION "${payload}/examples/source")
-bundleStageConsumer("${source}" "${payload}/examples/external-consumer")
+bundleStageSdkConsumer("${tooling}" "${payload}/examples/external-consumer")
 file(COPY "${source}/themes" DESTINATION "${payload}")
 file(COPY "${source}/tests/fixtures/traces" DESTINATION "${payload}/data")
 file(COPY "${source}/examples/replay/data.hpp" DESTINATION "${payload}/data")
@@ -194,11 +201,11 @@ configure_file("${source}/vendor/textual/LICENSE" "${payload}/licenses/textual-L
 configure_file("${source}/vendor/lyra/LICENSE.txt" "${payload}/licenses/lyra-LICENSE.txt" COPYONLY)
 configure_file("${source}/vendor/monocypher/LICENCE.md" "${payload}/licenses/monocypher-LICENCE.md" COPYONLY)
 file(COPY "${source}/docs/limitations.md" DESTINATION "${payload}/docs")
-file(COPY "${source}/tools/package/GETTING-STARTED.md" DESTINATION "${payload}")
+file(COPY "${tooling}/tools/package/GETTING-STARTED.md" DESTINATION "${payload}")
 file(COPY "${source}/tools/package/run.ps1" "${source}/tools/package/run.sh" DESTINATION "${payload}")
 file(CHMOD "${payload}/run.sh" PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE)
-file(COPY "${source}/tools/package/common.cmake" DESTINATION "${payload}/verify")
-file(COPY "${source}/tests/bundle_smoke.cmake" DESTINATION "${payload}/verify")
+file(COPY "${tooling}/tools/package/common.cmake" DESTINATION "${payload}/verify")
+file(COPY "${tooling}/tests/bundle_smoke.cmake" DESTINATION "${payload}/verify")
 file(COPY "${source}/tools/docs/check_links.py" DESTINATION "${payload}/verify")
 
 set(imports "{}")
@@ -301,7 +308,7 @@ set(smokeArgs "-DARCHIVE=${pendingArchive}" "-DTEST_WORK_DIR=${WORK_DIR}/fresh u
 if(DEFINED PYTHON_EXECUTABLE)
   list(APPEND smokeArgs "-DPYTHON_EXECUTABLE=${PYTHON_EXECUTABLE}")
 endif()
-bundleRun("${CMAKE_COMMAND}" ${smokeArgs} -P "${source}/tests/bundle_smoke.cmake")
+bundleRun("${CMAKE_COMMAND}" ${smokeArgs} -P "${tooling}/tests/bundle_smoke.cmake")
 # Publication follows fresh-unpack verification, and cannot overwrite a prior result.
 bundlePublishArchive("${pendingArchive}" "${OUTPUT_ARCHIVE}" archiveHash)
 file(WRITE "${WORK_DIR}/bundle-receipt.txt"
