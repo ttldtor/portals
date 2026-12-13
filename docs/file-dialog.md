@@ -84,7 +84,10 @@ location list and while navigation is pending. All selections revalidate the
 required object type on the worker.
 
 **Cancel** and the primary **Open** or **Select folder** action form a group at the
-right of the footer. The optional suffix policy is ASCII case-insensitive;
+right of the footer. Actions use individual ASCII bracket contours; the surrounding
+rows keep the dialog background. The file-type/current-folder action and paging
+controls have separate rows so their captions and the position remain visible
+in a narrow terminal. The optional suffix policy is ASCII case-insensitive;
 explicit selection itself is not restricted by that filter.
 
 The message line sits below the action buttons. It reports loading, recoverable
