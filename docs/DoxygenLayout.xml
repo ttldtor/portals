@@ -43,6 +43,7 @@
         </tab>
         <tab type="usergroup" title="Menus and dialogs">
           <tab type="user" title="Menu / PopupMenu" url="@ref docs/menus.md" />
+          <tab type="user" title="MenuBar" url="@ref docs/menu-bar.md" />
           <tab type="user" title="Dialog / MessageBox" url="@ref docs/dialogs.md" />
           <tab type="user" title="Notifications" url="@ref docs/notifications.md" />
           <tab type="user" title="ThemeSelector" url="@ref docs/theme-selector.md" />
@@ -208,6 +209,7 @@
         </tab>
         <tab type="usergroup" title="Меню и диалоги">
           <tab type="user" title="Menu / PopupMenu" url="@ref docs/ru/menus.md" />
+          <tab type="user" title="MenuBar" url="@ref docs/ru/menu-bar.md" />
           <tab type="user" title="Dialog / MessageBox" url="@ref docs/ru/dialogs.md" />
           <tab type="user" title="Notifications" url="@ref docs/ru/notifications.md" />
           <tab type="user" title="ThemeSelector" url="@ref docs/ru/theme-selector.md" />
