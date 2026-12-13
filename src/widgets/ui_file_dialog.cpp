@@ -1723,7 +1723,10 @@ public:
       }
 
       const auto browserHeight = std::max(std::min(height, MIN_GROUPED_LIST_ROWS) + (wide ? 1 : 0), wide ? 3 : 1);
-      const bool sectionGaps = panel->height >= CHROME_ROWS + browserHeight + SECTION_GAP_ROWS;
+      const bool selectionOptions =
+        state->options.mode == FileDialogMode::SELECT_DIRECTORY || !state->options.suffixes.empty();
+      const int controlRows = CHROME_ROWS + (selectionOptions ? 1 : 0) + (paging ? 1 : 0);
+      const bool sectionGaps = panel->height >= controlRows + browserHeight + SECTION_GAP_ROWS;
       bool changed{};
 
       if (sectionGaps != state->sectionGapsVisible) {
@@ -2138,7 +2141,7 @@ Description<Dialog> fileDialog(FileDialog reference, FileDialogOptions options,
   const auto control = [](auto description) {
     return std::move(description)
       .style({.type = "Button", .classes = {"file-dialog-control"}})
-      .chrome(ButtonChrome::NONE)
+      .chrome(ButtonChrome::BRACKETS)
       .fitWidth();
   };
   // Reserve single-line chrome before the flexible list yields space. Otherwise
@@ -2270,7 +2273,6 @@ Description<Dialog> fileDialog(FileDialog reference, FileDialogOptions options,
                                              return std::expected<void, TreeError>{};
                                            })),
                       row(LinearOptions{.gap = 1, .padding = {.left = 1}},
-                          caption(label("Places", detail::PANEL_STYLE)).fitWidth(),
                           control(styledButton(state->compactHomeButton, "Home", goHome))
                             .enabled(!state->options.homeDirectory.empty()),
                           control(styledButton(state->compactLocationsButton, LOCATIONS_CAPTION, goLocations)))
@@ -2294,40 +2296,39 @@ Description<Dialog> fileDialog(FileDialog reference, FileDialogOptions options,
                           return std::expected<void, TreeError>{};
                         }))),
            row(LinearOptions{.gap = 1}, std::move(places), std::move(fileArea)).minHeight(1),
-           controlRow(caption(label("0 items", detail::PANEL_STYLE)
-                                .setup([state](ManagedScene &, Node<Label> node) -> std::expected<void, ManagedError> {
-                                  state->positionLabel = node;
+           caption(label("0 items", detail::PANEL_STYLE)
+                     .setup([state](ManagedScene &, Node<Label> node) -> std::expected<void, ManagedError> {
+                       state->positionLabel = node;
 
-                                  return {};
-                                }))
-                        .flexX(1),
-                      controlRow(control(styledButton(state->firstButton, "First",
-                                                      [weak] {
-                                                        if (const auto current = weak.lock())
-                                                          return current->page(0);
+                       return {};
+                     })),
+           controlRow(caption(label("", detail::PANEL_STYLE)).flexX(1),
+                      control(styledButton(state->firstButton, "First",
+                                           [weak] {
+                                             if (const auto current = weak.lock())
+                                               return current->page(0);
 
-                                                        return std::expected<void, TreeError>{};
-                                                      }))
-                                   .enabled(false),
-                                 control(styledButton(state->previousButton, "Previous",
-                                                      [weak] {
-                                                        if (const auto current = weak.lock())
-                                                          return current->page(-1);
+                                             return std::expected<void, TreeError>{};
+                                           }))
+                        .enabled(false),
+                      control(styledButton(state->previousButton, "Previous",
+                                           [weak] {
+                                             if (const auto current = weak.lock())
+                                               return current->page(-1);
 
-                                                        return std::expected<void, TreeError>{};
-                                                      }))
-                                   .enabled(false),
-                                 control(styledButton(state->nextButton, "Next",
-                                                      [weak] {
-                                                        if (const auto current = weak.lock())
-                                                          return current->page(1);
+                                             return std::expected<void, TreeError>{};
+                                           }))
+                        .enabled(false),
+                      control(styledButton(state->nextButton, "Next",
+                                           [weak] {
+                                             if (const auto current = weak.lock())
+                                               return current->page(1);
 
-                                                        return std::expected<void, TreeError>{};
-                                                      }))
-                                   .enabled(false))
-                        .reference(state->pager)
-                        .width(19)
-                        .visible(false)),
+                                             return std::expected<void, TreeError>{};
+                                           }))
+                        .enabled(false))
+             .reference(state->pager)
+             .visible(false),
            caption(label(state->footerGap, "", detail::PANEL_STYLE)).visible(false),
            controlRow(
              caption(label(state->options.mode == FileDialogMode::OPEN_FILE ? "Name" : "Folder", detail::PANEL_STYLE))
@@ -2335,24 +2336,25 @@ Description<Dialog> fileDialog(FileDialog reference, FileDialogOptions options,
              lineEdit(state->namebar, "", std::move(nameEditor))
                .style({.type = "LineEdit", .classes = {"file-dialog-input"}})
                .flexX(1)),
+           controlRow(control(styledButton(state->typesButton, detail::fileTypesCaption(state->allFiles),
+                                           [weak] {
+                                             if (const auto current = weak.lock())
+                                               return current->toggleTypes();
+
+                                             return std::expected<void, TreeError>{};
+                                           }))
+                        .visible(state->options.mode == FileDialogMode::OPEN_FILE && !state->options.suffixes.empty()),
+                      control(styledButton(state->currentFolder, "Current folder",
+                                           [weak] {
+                                             if (const auto current = weak.lock())
+                                               return current->acceptCurrentDirectory();
+
+                                             return std::expected<void, TreeError>{};
+                                           }))
+                        .visible(state->options.mode == FileDialogMode::SELECT_DIRECTORY)
+                        .enabled(false))
+             .visible(state->options.mode == FileDialogMode::SELECT_DIRECTORY || !state->options.suffixes.empty()),
            controlRow(
-             control(styledButton(state->typesButton, detail::fileTypesCaption(state->allFiles),
-                                  [weak] {
-                                    if (const auto current = weak.lock())
-                                      return current->toggleTypes();
-
-                                    return std::expected<void, TreeError>{};
-                                  }))
-               .visible(state->options.mode == FileDialogMode::OPEN_FILE && !state->options.suffixes.empty()),
-             control(styledButton(state->currentFolder, "Current folder",
-                                  [weak] {
-                                    if (const auto current = weak.lock())
-                                      return current->acceptCurrentDirectory();
-
-                                    return std::expected<void, TreeError>{};
-                                  }))
-               .visible(state->options.mode == FileDialogMode::SELECT_DIRECTORY)
-               .enabled(false),
              caption(label("", detail::PANEL_STYLE)).flexX(1),
              control(styledButton(state->cancelButton, "Cancel",
                                   [reference] {
