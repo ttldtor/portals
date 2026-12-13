@@ -308,7 +308,7 @@ set(smokeArgs "-DARCHIVE=${pendingArchive}" "-DTEST_WORK_DIR=${WORK_DIR}/fresh u
 if(DEFINED PYTHON_EXECUTABLE)
   list(APPEND smokeArgs "-DPYTHON_EXECUTABLE=${PYTHON_EXECUTABLE}")
 endif()
-bundleRun("${CMAKE_COMMAND}" ${smokeArgs} -P "${source}/tests/bundle_smoke.cmake")
+bundleRun("${CMAKE_COMMAND}" ${smokeArgs} -P "${tooling}/tests/bundle_smoke.cmake")
 # Publication follows fresh-unpack verification, and cannot overwrite a prior result.
 bundlePublishArchive("${pendingArchive}" "${OUTPUT_ARCHIVE}" archiveHash)
 file(WRITE "${WORK_DIR}/bundle-receipt.txt"
