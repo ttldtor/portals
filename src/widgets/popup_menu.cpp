@@ -209,6 +209,19 @@ std::expected<void, TreeError> collect(std::span<const PopupEntry> entries, Popu
 
 struct PopupMenu::State {
   struct Row {
+    Row() = default;
+
+    // MSVC Debug can allocate a proxy inside vector's noexcept move constructor.
+    // Finish checked empty construction before transferring the prepared row.
+    Row(Row &&other) : Row() {
+      source = other.source;
+      metadata = std::move(other.metadata);
+      text = std::move(other.text);
+      children.swap(other.children);
+      visible = other.visible;
+      eligible = other.eligible;
+    }
+
     const PopupEntry *source{};
     std::shared_ptr<const ui::ActionMetadata> metadata;
     std::unique_ptr<GraphemeText> text;
@@ -218,6 +231,22 @@ struct PopupMenu::State {
   };
 
   struct Panel {
+    Panel() = default;
+
+    Panel(const Panel &) = default;
+
+    Panel &operator=(const Panel &) = default;
+
+    // Keep proxy allocation in checked construction, before transferring panel state.
+    Panel(Panel &&other) : Panel() {
+      branch = other.branch;
+      rows.swap(other.rows);
+      selected = other.selected;
+      first = other.first;
+      bounds = other.bounds;
+      width = other.width;
+    }
+
     std::optional<std::size_t> branch;
     std::vector<std::size_t> rows = std::vector<std::size_t>(0);
     std::optional<std::size_t> selected;

@@ -5,6 +5,14 @@ planned work is not included. An **Unreleased** heading has no publication date.
 
 ## Unreleased
 
+### Added
+
+- MenuBar presents shared actions in a horizontal row with nested popup menus,
+  explicit keyboard activation, pointer switching and accessible narrow-window
+  overflow. Declarative and loaded scenes share the same Ref and action graph.
+  Complete runnable examples include two themes. Update the library and consumers
+  together; the standalone PopupMenu behavior remains available.
+
 ## v0.8.1 (2026-12-13)
 
 - Restore recognizable button contours in the file chooser while keeping its
@@ -14,12 +22,6 @@ planned work is not included. An **Unreleased** heading has no publication date.
 ## v0.8.0 (2026-12-12)
 
 ### Added
-
-- MenuBar presents shared actions in a horizontal row with nested popup menus,
-  explicit keyboard activation, pointer switching and accessible narrow-window
-  overflow. Declarative and loaded scenes share the same Ref and action graph.
-  Complete runnable examples include two themes. Update the library and consumers
-  together; the standalone PopupMenu behavior remains available.
 
 - `TextArea` adds finite UTF-8 multiline editing over the existing text history,
   with independent views, shared Undo, raw newline preservation, clipboard
