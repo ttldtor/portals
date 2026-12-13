@@ -5,6 +5,8 @@ planned work is not included. An **Unreleased** heading has no publication date.
 
 ## Unreleased
 
+## v0.8.1 (2026-12-13)
+
 - Restore recognizable button contours in the file chooser while keeping its
   surfaces flat; separate paging and selection actions to avoid clipping in
   narrow terminals.
