@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: BSL-1.0
 #include "dialog_state.hpp"
 #include "managed_error_helpers.hpp"
+#include "menu_bar_state.hpp"
 #include "message_box_state.hpp"
 #include <portals/ui_description.hpp>
 
@@ -31,7 +32,7 @@ struct TooltipStore {
 
 namespace portals {
 bool ManagedScene::requiresHoverMotion() const noexcept {
-  return static_cast<bool>(tooltips_);
+  return static_cast<bool>(tooltips_) || ui::detail::MenuBarAccess::hover(*this);
 }
 
 std::expected<void, TreeError> ManagedScene::removeTooltips(Node<Widget> root) {

@@ -14,6 +14,7 @@ namespace detail {
 /// @cond INTERNAL
 Description<Menu> menuRecipe(std::span<const ActionRef>, MenuOptions, ControlStyle, SizePolicy);
 Description<PopupMenu> popupMenuRecipe(std::span<const PopupEntry>, PopupMenuOptions, ControlStyle, SizePolicy);
+std::expected<void, TreeError> validatePopupEntries(std::span<const PopupEntry>, PopupMenuOptions, WidthPolicy);
 /// @endcond
 } // namespace detail
 

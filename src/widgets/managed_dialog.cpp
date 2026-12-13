@@ -6,6 +6,7 @@
 
 #include "action_state.hpp"
 #include "dialog_detail.hpp"
+#include "menu_bar_state.hpp"
 #include "message_box_state.hpp"
 #include "theme_selector_state.hpp"
 
@@ -95,6 +96,9 @@ Node<Widget> EventRouter::modalRoot(Node<Widget> exclude) const {
     if (eligible && *eligible && layer.popupMenu != Node<Menu>{}) {
       eligible = state_->tree.inputEligible(layer.popupMenu);
     }
+    if (eligible && *eligible && layer.menuBar != Node<MenuBar>{}) {
+      eligible = state_->tree.inputEligible(layer.menuBar);
+    }
     auto revision = state_->tree.inputRevision(layer.root);
     auto geometry = state_->tree.observeGeometry(layer.root);
     if (!eligible) {
@@ -102,7 +106,7 @@ Node<Widget> EventRouter::modalRoot(Node<Widget> exclude) const {
       layer.open = false;
     } else if (!*eligible || !revision || !*revision || (layer.open && *revision != layer.activationRevision)) {
       if (layer.open) {
-        layer.keepDisabledPicture = geometry && geometry->visible && !*eligible;
+        layer.keepDisabledPicture = layer.menuBar == Node<MenuBar>{} && geometry && geometry->visible && !*eligible;
       }
       layer.open = false;
     }
@@ -672,6 +676,13 @@ std::expected<void, TreeError> ManagedScene::changeDialog(Node<Widget> node, boo
         }
         auto hostGeometry = app_.tree().observeGeometry(host->root);
         auto anchorGeometry = app_.tree().observeGeometry(record->anchor);
+        if (anchorGeometry && record->menuBar != Node<MenuBar>{}) {
+          auto header = ui::detail::MenuBarAccess::anchor(*this, record->menuBar);
+          if (!header) {
+            return std::unexpected(header.error());
+          }
+          anchorGeometry->geometry = *header;
+        }
         auto revision = app_.tree().geometryRevision();
         if (!hostGeometry || !anchorGeometry || !revision) {
           return std::unexpected(!hostGeometry     ? hostGeometry.error()
@@ -995,6 +1006,13 @@ std::expected<void, TreeError> ManagedScene::prepareDialogs() {
       std::optional<CellRect> anchor;
       if (record->options.placement != DialogPlacement::CENTER) {
         auto observed = app_.tree().observeGeometry(record->anchor);
+        if (observed && record->menuBar != Node<MenuBar>{}) {
+          auto header = ui::detail::MenuBarAccess::anchor(*this, record->menuBar);
+          if (!header) {
+            return std::unexpected(header.error());
+          }
+          observed->geometry = *header;
+        }
         if (observed && observed->visible && hostGeometry->geometry.valid && observed->geometry.valid &&
             !observed->geometry.surface.intersection(observed->geometry.clip).empty()) {
           const auto source = observed->geometry.surface.origin();

@@ -51,6 +51,8 @@ class LogSource;
 namespace ui::detail {
 struct Access;
 struct RefAccess;
+struct MenuBarAccess;
+struct MenuBarRecord;
 struct SceneAccess;
 struct ClickAccess;
 struct EditorEventAccess;
@@ -2345,6 +2347,7 @@ private:
   friend struct ui::detail::ThemeSelectionAccess;
   friend struct ui::detail::ThemeSelectorAccess;
   friend struct ui::detail::ActionAccess;
+  friend struct ui::detail::MenuBarAccess;
   friend struct ui::detail::AsyncAccess;
   friend struct detail::ManagedScrollTestAccess;
   friend class ManagedNavigation;
@@ -3005,6 +3008,8 @@ private:
   std::shared_ptr<detail::ThemeSelectionRecord> themeSelection_;
   std::shared_ptr<detail::ThemeSelectorRecord> themeSelector_;
   std::shared_ptr<ui::detail::ActionRegistry> actionSets_;
+  std::vector<std::weak_ptr<ui::detail::MenuBarRecord>> menuBars_ =
+    std::vector<std::weak_ptr<ui::detail::MenuBarRecord>>(0);
   std::expected<void, TreeError> prepareActionMenus();
   bool installingThemeSelection_{};
   std::vector<std::shared_ptr<Entry>> entries_;

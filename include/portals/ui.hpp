@@ -15,6 +15,7 @@
 #include <portals/ui_log_view.hpp>
 #include <portals/ui_masked_input.hpp>
 #include <portals/ui_menu.hpp>
+#include <portals/ui_menu_bar.hpp>
 #include <portals/ui_mixed_document.hpp>
 #include <portals/ui_model.hpp>
 #include <portals/ui_modifiers.hpp>
@@ -28,6 +29,6 @@
 #include <portals/ui_slider.hpp>
 #include <portals/ui_spin_box.hpp>
 #include <portals/ui_switch.hpp>
+#include <portals/ui_text_area.hpp>
 #include <portals/ui_virtual.hpp>
 #include <portals/ui_windowed_line_edit.hpp>
-#include <portals/ui_text_area.hpp>

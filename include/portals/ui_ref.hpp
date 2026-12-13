@@ -19,6 +19,7 @@
 
 namespace portals {
 class PopupMenu;
+class MenuBar;
 template <class> class VirtualRows;
 struct VirtualRowsPosition;
 } // namespace portals
@@ -135,6 +136,10 @@ using DeliveryCallback = std::function<std::expected<void, TreeError>(std::share
 std::expected<Publisher<portals::detail::UiDeliveryEnvelope>, ManagedError>
 connectDelivery(const std::shared_ptr<RefTarget> &target, DeliveryCallback callback, std::source_location origin);
 EditorCommandResult activateButton(const std::shared_ptr<RefTarget> &target, std::source_location origin);
+EditorCommandResult activateMenuBar(const std::shared_ptr<RefTarget> &target, std::source_location origin);
+DialogCommandResult menuBarCommand(const std::shared_ptr<RefTarget> &, std::optional<std::size_t>, bool,
+                                   std::source_location);
+std::expected<bool, ManagedError> menuBarActivated(const std::shared_ptr<RefTarget> &, bool);
 /** @param target Weak observation checked for UI affinity and scene lifetime.
  * @param node Shared typed slot, borrowed only after the affinity check.
  * @param value Finite replacement or delta. @param relative Add to the current value without clamping.
@@ -876,15 +881,19 @@ public:
     }
   }
 
-  /** @brief Invoke the existing semantic button route synchronously on UI; focus is unchanged.
+  /** @brief Invoke a Button's semantic route or enter a MenuBar's focus session synchronously on UI.
    * @param origin Command origin retained by recoverable diagnostics.
    * @return Checked command preserving its recoverable reporting receipt; return it unchanged from managed handlers.
-   * Disabled/hidden or unhandled targets are successful no-ops; use router.invoke for detailed routing status.
-   * Nested router invocation yields WOULD_BLOCK. Extracting result() deliberately loses reporting provenance.
+   * A Button preserves focus and ignores disabled/hidden targets. MenuBar activation saves entry focus,
+   * is idempotent while armed/open, and rejects hidden/disabled owners or a foreign modal.
+   * Nested button routing yields WOULD_BLOCK. Extracting result() deliberately loses reporting provenance.
    */
   EditorCommandResult activate(std::source_location origin = std::source_location::current()) const
-    requires std::same_as<T, Button>
+    requires(std::same_as<T, Button> || std::same_as<T, MenuBar>)
   {
+    if constexpr (std::same_as<T, MenuBar>) {
+      return detail::activateMenuBar(target(), origin);
+    }
     return detail::activateButton(target(), origin);
   }
 
@@ -1938,8 +1947,11 @@ public:
    * @return Checked dismissal; a closed layer is a no-op and admitted callbacks never replay.
    */
   DialogCommandResult dismiss(std::source_location origin = std::source_location::current()) const
-    requires(std::same_as<T, Dialog> || std::same_as<T, PopupMenu>)
+    requires(std::same_as<T, Dialog> || std::same_as<T, PopupMenu> || std::same_as<T, MenuBar>)
   {
+    if constexpr (std::same_as<T, MenuBar>) {
+      return detail::menuBarCommand(target(), {}, true, origin);
+    }
     if constexpr (std::same_as<T, PopupMenu>) {
       return detail::popupCommand(target(), {}, false, origin);
     }
@@ -1961,14 +1973,33 @@ public:
 
   /** @return Effective activation, or exact affinity/lifetime/identity failure without reporting. */
   std::expected<bool, ManagedError> opened() const
-    requires(std::same_as<T, Dialog> || std::same_as<T, PopupMenu>)
+    requires(std::same_as<T, Dialog> || std::same_as<T, PopupMenu> || std::same_as<T, MenuBar>)
   {
+    if constexpr (std::same_as<T, MenuBar>) {
+      return detail::menuBarActivated(target(), true);
+    }
     if constexpr (std::same_as<T, PopupMenu>) {
       return detail::popupOpened(target());
     }
     auto observation = target();
     auto owner = detail::eventScene(observation);
     return owner ? (*owner)->dialogOpened(observation->node) : std::unexpected(owner.error());
+  }
+
+  /** @param index Original visible eligible group ordinal, including groups in overflow.
+   * @param origin Command call site. @return Checked open/switch result; no implicit global key binding.
+   */
+  DialogCommandResult open(std::size_t index, std::source_location origin = std::source_location::current()) const
+    requires std::same_as<T, MenuBar>
+  {
+    return detail::menuBarCommand(target(), index, false, origin);
+  }
+
+  /** @return Whether this bar is armed or open, or typed affinity/lifetime failure; never reports. */
+  std::expected<bool, ManagedError> activated() const
+    requires std::same_as<T, MenuBar>
+  {
+    return detail::menuBarActivated(target(), false);
   }
 
   /** @param origin Focus-entry call site retained in managed diagnostics.

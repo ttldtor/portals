@@ -9,6 +9,12 @@ planned work is not included. An **Unreleased** heading has no publication date.
 
 ### Added
 
+- MenuBar presents shared actions in a horizontal row with nested popup menus,
+  explicit keyboard activation, pointer switching and accessible narrow-window
+  overflow. Declarative and loaded scenes share the same Ref and action graph.
+  Complete runnable examples include two themes. Update the library and consumers
+  together; the standalone PopupMenu behavior remains available.
+
 - `TextArea` adds finite UTF-8 multiline editing over the existing text history,
   with independent views, shared Undo, raw newline preservation, clipboard
   qualification and checked source snapshots. Loaded settings and a complete

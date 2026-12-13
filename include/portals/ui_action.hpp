@@ -45,6 +45,7 @@ struct ActionStore;
 struct ActionRecord;
 struct MountContext;
 struct MenuRegistration;
+struct MenuBarAccess;
 
 struct PopupLayout;
 

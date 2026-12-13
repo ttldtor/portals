@@ -55,6 +55,7 @@
 \htmlonly
 <div class="widget-gallery-grid">
   <article class="widget-gallery-card"><h3><a href="menus-ru.html">Меню и команды</a></h3><a href="menus-ru.html" tabindex="-1"><img loading="lazy" decoding="async" src="images/commands.png" alt="Панель команд с выбранной командой Clear"></a><p>Общие команды для меню, кнопок и клавиш.</p></article>
+  <article class="widget-gallery-card"><h3><a href="ru-menu-bar.html">Строка меню приложения</a></h3><a href="ru-menu-bar.html" tabindex="-1"><img loading="lazy" decoding="async" src="images/menu-bar.png" alt="Горизонтальная строка с вложенной панелью Export"></a><p>Общие команды, клавиатура и мышь, переполнение узкого окна.</p></article>
   <article class="widget-gallery-card"><h3><a href="menus-ru.html">Всплывающие меню</a></h3><a href="menus-ru.html" tabindex="-1"><img loading="lazy" decoding="async" src="images/popup-menu-dark.gif" alt="Подменю у края области просмотра"></a><p>Контекстные команды и вложенные подменю поверх содержимого.</p></article>
   <article class="widget-gallery-card"><h3><a href="dialogs-ru.html">Диалог</a></h3><a href="dialogs-ru.html" tabindex="-1"><img loading="lazy" decoding="async" src="images/dialog-guide.png" alt="Диалог"></a><p>Запрос решения в отдельном модальном окне.</p></article>
   <article class="widget-gallery-card"><h3><a href="key-help-ru.html">Подсказки клавиш</a></h3><a href="key-help-ru.html" tabindex="-1"><img loading="lazy" decoding="async" src="images/help-view-guide.png" alt="Подсказки клавиш"></a><p>Подсказки клавиш и полный список зарегистрированных команд.</p></article>
@@ -108,6 +109,7 @@
 | ScrollArea / ScrollBar | [Настройка](scroll-controls.md#scrollbar-styling-reference-ru) |
 | DataStateView | [Настройка](data-presentation.md#data-presentation-styling-reference-ru) |
 | Menu / PopupMenu | [Настройка](menus.md#menus-styling-reference-ru) |
+| MenuBar | [Настройка](menu-bar.md#menu-bar-styling-reference-ru) |
 | Dialog / MessageBox / OverlayHost | [Настройка](dialogs.md#dialogs-styling-reference-ru) |
 | Toast | [Настройка](notifications.md#notifications-styling-reference-ru) |
 | Spinner | [Настройка](loading-indicators.md#loading-indicators-styling-reference-ru) |

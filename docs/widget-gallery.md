@@ -55,6 +55,7 @@ Cards show the dark theme. Follow each guide for complete programs, light-theme 
 \htmlonly
 <div class="widget-gallery-grid">
   <article class="widget-gallery-card"><h3><a href="menus.html">Menus and commands</a></h3><a href="menus.html" tabindex="-1"><img loading="lazy" decoding="async" src="images/commands.png" alt="Command desk with Clear selected"></a><p>Share commands between a menu, buttons and keys.</p></article>
+  <article class="widget-gallery-card"><h3><a href="menu-bar.html">Application menu bar</a></h3><a href="menu-bar.html" tabindex="-1"><img loading="lazy" decoding="async" src="images/menu-bar.png" alt="Horizontal application menu with a nested Export panel"></a><p>Shared commands, keyboard and pointer navigation, and narrow-window overflow.</p></article>
   <article class="widget-gallery-card"><h3><a href="menus.html">Popup menus</a></h3><a href="menus.html" tabindex="-1"><img loading="lazy" decoding="async" src="images/popup-menu-dark.gif" alt="Popup submenu opening at the viewport edge"></a><p>Open contextual commands and nested submenus over content.</p></article>
   <article class="widget-gallery-card"><h3><a href="dialogs.html">Dialog</a></h3><a href="dialogs.html" tabindex="-1"><img loading="lazy" decoding="async" src="images/dialog-guide.png" alt="Dialog"></a><p>Ask for a decision in a separate modal window.</p></article>
   <article class="widget-gallery-card"><h3><a href="key-help.html">KeyHints and HelpView</a></h3><a href="key-help.html" tabindex="-1"><img loading="lazy" decoding="async" src="images/help-view-guide.png" alt="KeyHints and HelpView"></a><p>Show shortcut hints and the full list of registered commands.</p></article>
@@ -108,6 +109,7 @@ Each group documents its supported parts, values and limits. The common PSS tabl
 | ScrollArea / ScrollBar | [Customize](scroll-controls.md#scrollbar-styling-reference) |
 | DataStateView | [Customize](data-presentation.md#data-presentation-styling-reference) |
 | Menu / PopupMenu | [Customize](menus.md#menus-styling-reference) |
+| MenuBar | [Customize](menu-bar.md#menu-bar-styling-reference) |
 | Dialog / MessageBox / OverlayHost | [Customize](dialogs.md#dialogs-styling-reference) |
 | Toast | [Customize](notifications.md#notifications-styling-reference) |
 | Spinner | [Customize](loading-indicators.md#loading-indicators-styling-reference) |
