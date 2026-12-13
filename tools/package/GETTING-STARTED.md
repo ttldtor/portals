@@ -68,8 +68,8 @@ From an x64 MSVC developer PowerShell:
 If manifest.json records MultiThreadedDLL, replace the runtime selection above
 with MultiThreadedDLL (/MD) and provide its matching Microsoft runtime.
 On Linux omit CMAKE_MSVC_RUNTIME_LIBRARY and use the compatible C++ compiler.
-The supplied small consumer links portals::core from find_package(Portals CONFIG
-REQUIRED) and checks the linked library version; it needs no Portals source tree
+The supplied small consumer links portals::core and the bundled portals::sixel
+component, and checks the linked library version; it needs no Portals source tree
 or package registry. The complete package QA consumer is maintained in the source tree.
 
 The sources in examples/source demonstrate the library APIs. The independently
