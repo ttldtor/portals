@@ -1969,7 +1969,10 @@ TEST_CASE("Explorer paints a unified surface with subtle fields and a real prima
     CHECK(gap.style.background == headingCell.style.background);
     CHECK(primary.style.background != secondary.style.background);
     CHECK(selected.style.background == primary.style.background);
-    CHECK(primary.glyph == "O");
+    CHECK(primary.glyph == "[");
+    CHECK(secondary.glyph == "[");
+    CHECK(take(frame.at({open.origin().x + open.size().width - 1, open.origin().y})).glyph == "]");
+    CHECK(take(frame.at({cancel.origin().x + cancel.size().width - 1, cancel.origin().y})).glyph == "]");
     CHECK(primary.style.bold);
     CHECK(headingCell.style.bold);
 
@@ -2172,4 +2175,68 @@ TEST_CASE("Explorer reaches the last of 19501 native names and filters beyond th
   REQUIRE(fixture.results.size() == 1);
   REQUIRE(fixture.results.back().path);
   CHECK(*fixture.results.back().path == last);
+}
+
+TEST_CASE("file dialog actions keep visible contours and focus in narrow and wide themes") {
+  for (const bool light : {false, true}) {
+    for (const auto viewport : {CellSize{48, 18}, CellSize{144, 36}}) {
+      for (const auto mode : {FileDialogMode::OPEN_FILE, FileDialogMode::SELECT_DIRECTORY}) {
+        Fixture fixture(mode, false, 2, {".pdf"});
+
+        take(fixture.scene->theme(light ? catppuccinLatteTheme() : nordTheme()));
+        fixture.resize(viewport);
+
+        for (const auto name : {"first", "second", "third"}) {
+          REQUIRE(std::filesystem::create_directory(fixture.root / name));
+        }
+
+        fixture.load();
+        auto frame = fixture.paintedDialog();
+        const auto checkContour = [&](std::string_view caption) {
+          const auto button = fixture.button(caption);
+          const auto geometry = take(fixture.app->tree().inspect(button)).geometry;
+
+          INFO("light=" << light << "; width=" << viewport.width << "; action=" << caption);
+          REQUIRE(geometry.valid);
+          CHECK(geometry.clip.contains(geometry.surface));
+          CHECK(take(frame.at(geometry.surface.origin())).glyph == "[");
+          const auto right =
+            CellPoint{geometry.surface.origin().x + geometry.surface.size().width - 1, geometry.surface.origin().y};
+
+          CHECK(take(frame.at(right)).glyph == "]");
+          std::string painted;
+
+          for (int offset = 0; offset < geometry.surface.size().width; ++offset) {
+            painted += take(frame.at({geometry.surface.origin().x + offset, geometry.surface.origin().y})).glyph;
+          }
+
+          CHECK(painted.find(caption) != std::string::npos);
+        };
+
+        for (const auto caption : {"Back", "Up", "Home", "Clear", "First", "Previous", "Next", "Cancel"}) {
+          checkContour(caption);
+        }
+
+#ifdef _WIN32
+        checkContour("Drives");
+#else
+        checkContour("Root");
+#endif
+        checkContour(mode == FileDialogMode::OPEN_FILE ? "Open" : "Select folder");
+        checkContour(mode == FileDialogMode::OPEN_FILE ? "File types: Supported" : "Current folder");
+        const auto back = take(fixture.app->tree().inspect(fixture.button("Back"))).geometry.surface.origin();
+        const auto cancel = take(fixture.app->tree().inspect(fixture.button("Cancel"))).geometry.surface.origin();
+
+        CHECK_FALSE(take(fixture.app->tree().inspect(fixture.button("Back"))).enabled);
+        CHECK(take(frame.at(back)).style.foreground != take(frame.at(cancel)).style.foreground);
+        take(fixture.app->router().setFocus(fixture.button("Cancel")));
+        fixture.step();
+        frame = fixture.paintedDialog();
+        const auto focused = take(frame.at(cancel));
+
+        CHECK(focused.style.bold == true);
+        CHECK(focused.style.underline == true);
+      }
+    }
+  }
 }

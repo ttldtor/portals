@@ -119,11 +119,12 @@ cmake -DSOURCE_DIR=C:/src/portals -DSOURCE_REVISION=HEAD `
 коммитам. `SOURCE_DIR`/`SOURCE_REVISION` выбирают committed-исходники для архива
 и компиляции; запуск исправленных инструментов из нового checkout не меняет эти
 байты и не перемещает тег. `bundleToolingCommit` отдельно фиксирует ревизию
-инструментов в `manifest.json`. Для ремонта выпуска workflow закрепляет
+инструментов в `manifest.json`. Поставляемый пример потребителя SDK, руководство
+и скрипты проверки берутся из архива закреплённого коммита инструментов. Для ремонта выпуска workflow закрепляет
 инструменты на своём коммите и по-прежнему требует совпадения HEAD и тега
 `SOURCE_DIR` с исходниками выпуска. При аудите сохраняйте обе идентичности.
 
-В рабочем каталоге остаются `source.tar`, `source/`, `build/`, содержимое пакета
+В рабочем каталоге остаются `source.tar`, `source/`, `tooling.tar`, `tooling/`, `build/`, содержимое пакета
 `portals-mvp-<platform>-x64-release/`, промежуточный архив, результаты проверок
 после распаковки и, при успехе, `bundle-receipt.txt`. Итоговый архив содержит:
 
@@ -414,7 +415,8 @@ python tools/release/publish.py --directory C:/artifacts/release-candidate `
 
 | Функция | Назначение |
 | --- | --- |
-| `bundleStageConsumer(source, destination)` | Скопировать внешний проект-потребитель, примеры и поддержку тестов |
+| `bundleStageSdkConsumer(source, destination)` | Скопировать небольшой проект-потребитель SDK для поставки |
+| `bundleStageConsumer(source, destination)` | Скопировать полный проект package QA, примеры и поддержку тестов |
 | `bundlePublishArchive(pendingArchive, outputArchive, outputHash)` | Проверить копию на файловой системе результата, переименовать без перезаписи, вернуть SHA-256 |
 | `bundleRun(...)` | Запустить команду и остановить CMake при ненулевом коде |
 | `bundleJsonQuote(output, value)` | Экранировать строку для JSON |
