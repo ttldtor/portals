@@ -141,6 +141,115 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(result["mode"], "affected", result)
         self.assertEqual(result["selected_sources"], {self.root / "src/one.cpp"})
 
+    def test_release_notes_and_docs_keep_the_original_cpp_selection(self):
+        self.require_clang()
+        documentation = ["ReleaseNotes.md", "docs/file-dialog.md", "docs/ru/file-dialog.md"]
+        for name in documentation:
+            self.write(name, "# Documentation\n")
+        self.write("src/three.cpp", "int three = 3;\n")
+        self.sources.add(self.root / "src/three.cpp")
+        self.entries = [self.entry(source) for source in sorted(self.sources)]
+        self.base = self.commit()
+        self.write("src/one.cpp", '#include "middle.hpp"\nint one = VALUE + 1;\n')
+        self.write("src/two.cpp", "int two = 4;\n")
+        cpp_only = self.select(self.commit())
+        for name in documentation:
+            self.write(name, "# Updated documentation\n")
+        result = self.select(self.commit())
+        self.assertEqual(result["mode"], "affected", result)
+        self.assertEqual(result["selected_sources"], cpp_only["selected_sources"])
+        self.assertEqual(result["selected_sources"],
+                         {self.root / "src/one.cpp", self.root / "src/two.cpp"})
+        self.assertEqual(len(result["changed_paths"]), 5)
+        self.assertEqual(result["scan_commands"], 3)
+
+    def test_documentation_only_selects_no_unrelated_translation_units(self):
+        self.require_clang()
+        documentation = ["ReleaseNotes.md", "docs/file-dialog.md", "docs/ru/file-dialog.md"]
+        for name in documentation:
+            self.write(name, "# Documentation\n")
+        self.base = self.commit()
+        for name in documentation:
+            with self.subTest(path=name):
+                self.git("reset", "--hard", self.base)
+                self.write(name, "# Updated documentation\n")
+                result = self.select(self.commit())
+                self.assertEqual(result["mode"], "affected", result)
+                self.assertEqual(result["selected_sources"], set())
+                self.assertEqual(result["scan_commands"], 2)
+
+    def test_documentation_included_by_cpp_remains_a_dependency(self):
+        self.require_clang()
+        for name in ["ReleaseNotes.md", "docs/definitions.md"]:
+            with self.subTest(path=name):
+                self.write(name, "#define DOCUMENT_VALUE 1\n")
+                self.write("src/one.cpp",
+                           f'#include "../{name}"\nint one = DOCUMENT_VALUE;\n')
+                self.base = self.commit()
+                self.write(name, "#define DOCUMENT_VALUE 2\n")
+                result = self.select(self.commit())
+                self.assertEqual(result["mode"], "affected", result)
+                self.assertEqual(result["selected_sources"], {self.root / "src/one.cpp"})
+                self.assertEqual(result["scan_commands"], 2)
+
+    def test_documentation_does_not_hide_unsupported_changes(self):
+        self.write("ReleaseNotes.md", "# Notes\n")
+        self.write("docs/old.md", "# Documentation\n")
+        self.write("src/notes.md", "# Unclassified input\n")
+        self.base = self.commit()
+        for operation in ["add", "delete", "rename", "config", "unknown-markdown"]:
+            with self.subTest(operation=operation):
+                self.git("reset", "--hard", self.base)
+                self.write("ReleaseNotes.md", "# Updated notes\n")
+                if operation == "add":
+                    self.write("docs/new.md", "# New documentation\n")
+                elif operation == "delete":
+                    (self.root / "docs/old.md").unlink()
+                elif operation == "rename":
+                    self.git("mv", "docs/old.md", "docs/renamed.md")
+                elif operation == "config":
+                    self.write("CMakeLists.txt", "# Updated configuration\n")
+                else:
+                    self.write("src/notes.md", "# Updated unclassified input\n")
+                self.assert_full(self.select(self.commit()))
+
+    def test_modified_documentation_symlink_requires_full_check(self):
+        self.write("docs/one.md", "# First\n")
+        self.write("docs/two.md", "# Second\n")
+        self.git("config", "core.symlinks", "true")
+        link = self.root / "ReleaseNotes.md"
+        try:
+            link.symlink_to("docs/one.md")
+        except OSError as error:
+            self.skipTest(f"File symlinks are unavailable: {error}")
+        self.base = self.commit()
+        link.unlink()
+        link.symlink_to("docs/two.md")
+        self.assert_full(self.select(self.commit()))
+
+    def test_documentation_untracked_and_ignored_shadows_require_full_check(self):
+        self.require_clang()
+        self.write("ReleaseNotes.md", "# Notes\n")
+        self.base = self.commit()
+        self.write("ReleaseNotes.md", "# Updated notes\n")
+        head = self.commit()
+        self.entries[0]["arguments"].insert(1, "-Idocs")
+        self.write("docs/middle.hpp", "#define VALUE 7\n")
+        self.assert_full(self.select(head))
+        self.git("config", "core.excludesFile", str(self.root / "local-ignore"))
+        self.write("local-ignore", "docs/middle.hpp\n")
+        self.assert_full(self.select(head))
+
+    def test_documentation_still_requires_complete_dependency_evidence(self):
+        self.write("ReleaseNotes.md", "# Notes\n")
+        self.base = self.commit()
+        self.write("ReleaseNotes.md", "# Updated notes\n")
+        head = self.commit()
+        with patch("tools.ci.naming_selection._scan", side_effect=ValueError("scan failed")):
+            self.assert_full(self.select(head))
+        self.entries.pop()
+        self.assert_full(self.select(head))
+
     def test_added_deleted_and_config_changes_fall_back(self):
         for name, content in [("include/new.hpp", "// added\n"),
                               ("include/leaf.hpp", None),

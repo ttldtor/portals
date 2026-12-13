@@ -5,6 +5,9 @@ planned work is not included. An **Unreleased** heading has no publication date.
 
 ## Unreleased
 
+- Keep naming checks limited to affected sources when C++ changes include release
+  notes or Markdown documentation; retain dependency and unknown-input safeguards.
+
 ## v0.8.1 (2026-12-13)
 
 - Restore recognizable button contours in the file chooser while keeping its

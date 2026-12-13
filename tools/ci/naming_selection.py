@@ -16,6 +16,7 @@ from time import perf_counter
 
 _SOURCE_ROOTS = {"src", "include", "tests", "tools", "examples", "experiments", "fuzz"}
 _CPP_SUFFIXES = {".cpp", ".cc", ".cxx", ".c++", ".h", ".hh", ".hpp", ".hxx", ".ipp", ".tpp"}
+_INPUT_ROOTS = _SOURCE_ROOTS | {"docs"}
 _TARGET = "naming_selection"
 
 
@@ -138,7 +139,7 @@ def _scan(command, directory, source, depfile):
 
 def select_sources(root: Path, entries: list, sources: set[Path], base: str,
                    head: str, jobs: int) -> dict:
-    """Select all TUs depending on existing modified project C++ files.
+    """Select TUs depending on existing modified C++ or documentation inputs.
 
     Called by check_naming.py only with both refs. Unsupported changes, commands,
     Git failures or incomplete dependency evidence conservatively select all TUs.
@@ -163,8 +164,8 @@ def select_sources(root: Path, entries: list, sources: set[Path], base: str,
         if _git(root, "status", "--porcelain", "--untracked-files=no").strip():
             return report("full", "tracked checkout is dirty", sources)
         # Ignored headers can shadow a tracked include too. Restrict the query
-        # to source roots so ordinary build directories need no expensive walk.
-        untracked = _git(root, "ls-files", "--others", "-z", "--", *sorted(_SOURCE_ROOTS))
+        # to supported input roots so build directories need no expensive walk.
+        untracked = _git(root, "ls-files", "--others", "-z", "--", *sorted(_INPUT_ROOTS))
         for name in filter(None, untracked.split("\0")):
             path = Path(name)
             if "__pycache__" not in path.parts or path.suffix != ".pyc":
@@ -180,10 +181,14 @@ def select_sources(root: Path, entries: list, sources: set[Path], base: str,
         for status, name in changes:
             path = Path(name)
             target = root / path
-            if (status != "M" or not path.parts or path.parts[0] not in _SOURCE_ROOTS
-                    or path.suffix.lower() not in _CPP_SUFFIXES or target.is_symlink()
+            project_cpp = (bool(path.parts) and path.parts[0] in _SOURCE_ROOTS
+                           and path.suffix.lower() in _CPP_SUFFIXES)
+            documentation = (name == "ReleaseNotes.md"
+                             or (path.parts[:1] == ("docs",) and path.suffix.lower() == ".md"))
+            if (status != "M" or not (project_cpp or documentation) or target.is_symlink()
                     or not target.is_file() or not target.resolve().is_relative_to(root)):
                 return report("full", f"unsupported change: {status} {name}", sources)
+        # Documentation remains an input: a TU can include it directly or transitively.
         changed = {(root / name).resolve() for name in changed_paths}
         commands = []
         covered = set()
