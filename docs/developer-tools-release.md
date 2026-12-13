@@ -120,11 +120,12 @@ The bundle source and packaging-tool checkout may identify different commits.
 `SOURCE_DIR`/`SOURCE_REVISION` select the committed source archived and compiled;
 executing repaired tools from a newer checkout does not change those source
 bytes or retarget the tag. `bundleToolingCommit` records the tool revision
-separately in `manifest.json`. For release repairs, the workflow pins tools to
+separately in `manifest.json`. The shipped SDK consumer, getting-started guide and
+verification scripts are archived from the pinned tooling commit. For release repairs, the workflow pins tools to
 its workflow commit and still requires `SOURCE_DIR` HEAD and tag to match the
 release source. Keep both identities when auditing a rebuilt archive.
 
-The work directory retains `source.tar`, `source/`, `build/`, the
+The work directory retains `source.tar`, `source/`, `tooling.tar`, `tooling/`, `build/`, the
 `portals-mvp-<platform>-x64-release/` payload, a candidate archive, fresh-unpack
 checks and `bundle-receipt.txt` on success. The final archive contains:
 
@@ -405,7 +406,8 @@ contract or standalone invocation.
 
 | Function | Purpose |
 | --- | --- |
-| `bundleStageConsumer(source, destination)` | Copy the external-consumer project, examples and test support |
+| `bundleStageSdkConsumer(source, destination)` | Copy the small external SDK consumer shipped in the bundle |
+| `bundleStageConsumer(source, destination)` | Copy the complete package QA consumer, examples and test support |
 | `bundlePublishArchive(pendingArchive, outputArchive, outputHash)` | Verified copy to the output filesystem and no-overwrite rename; return SHA-256 |
 | `bundleRun(...)` | Execute a command, stop CMake on nonzero status |
 | `bundleJsonQuote(output, value)` | Escape a string for generated JSON |

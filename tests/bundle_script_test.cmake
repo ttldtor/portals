@@ -102,7 +102,25 @@ file(READ "${testRoot}/keep.zip" preserved)
 if(NOT preserved STREQUAL "unrelated user artifact" OR EXISTS "${testRoot}-new")
   message(FATAL_ERROR "Rejected paths changed unrelated state")
 endif()
-# Exercise the same staging operation used by both install tests and release bundles.
+# The shipped consumer is a small standalone project, separate from package QA.
+set(sdkConsumer "${testRoot}/SDK consumer é")
+bundleStageSdkConsumer("${SOURCE_DIR}" "${sdkConsumer}")
+file(GLOB_RECURSE sdkInputs LIST_DIRECTORIES FALSE RELATIVE "${SOURCE_DIR}/examples/external_consumer"
+  "${SOURCE_DIR}/examples/external_consumer/*")
+file(GLOB_RECURSE sdkStaged LIST_DIRECTORIES FALSE RELATIVE "${sdkConsumer}" "${sdkConsumer}/*")
+list(SORT sdkInputs)
+list(SORT sdkStaged)
+if(NOT sdkInputs STREQUAL sdkStaged)
+  message(FATAL_ERROR "Shipped SDK consumer inventory differs")
+endif()
+foreach(relative IN LISTS sdkInputs)
+  file(SHA256 "${SOURCE_DIR}/examples/external_consumer/${relative}" sourceHash)
+  file(SHA256 "${sdkConsumer}/${relative}" stagedHash)
+  if(NOT sourceHash STREQUAL stagedHash)
+    message(FATAL_ERROR "Shipped SDK consumer input differs: ${relative}")
+  endif()
+endforeach()
+# The install tests retain the complete staged package QA consumer.
 set(consumer "${testRoot}/external consumer é")
 bundleStageConsumer("${SOURCE_DIR}" "${consumer}")
 file(GLOB_RECURSE exampleInputs LIST_DIRECTORIES FALSE RELATIVE "${SOURCE_DIR}"

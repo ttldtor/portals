@@ -68,8 +68,9 @@ From an x64 MSVC developer PowerShell:
 If manifest.json records MultiThreadedDLL, replace the runtime selection above
 with MultiThreadedDLL (/MD) and provide its matching Microsoft runtime.
 On Linux omit CMAKE_MSVC_RUNTIME_LIBRARY and use the compatible C++ compiler.
-The supplied consumer links portals::core from find_package(Portals CONFIG
-REQUIRED); it needs no Portals source tree or package registry.
+The supplied small consumer links portals::core from find_package(Portals CONFIG
+REQUIRED) and checks the linked library version; it needs no Portals source tree
+or package registry. The complete package QA consumer is maintained in the source tree.
 
 The sources in examples/source demonstrate the library APIs. The independently
 buildable project is examples/external-consumer.
@@ -82,8 +83,8 @@ using a new absolute work path outside the extracted bundle:
 
     cmake "-DBUNDLE_DIR=<absolute bundle path>" "-DTEST_WORK_DIR=<new absolute temporary path>" "-DCXX_COMPILER=<compatible compiler>" -P "<absolute bundle path>/verify/bundle_smoke.cmake"
 
-It checks every payload SHA256, checks public help commands and finite consumer scenarios, moves the SDK
-again, and builds/runs the external consumer using only that installed prefix.
+It checks every payload SHA256 and public help commands, moves the SDK
+again, and builds/runs the small external consumer using only that installed prefix.
 A Windows consumer receives the manifest's exact MSVC runtime selection.
 Set PYTHON_EXECUTABLE to a known Python 3 interpreter to additionally check every
 local HTML link and anchor. VERIFY_ONLY=ON checks hashes without a compiler.

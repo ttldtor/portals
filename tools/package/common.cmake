@@ -11,6 +11,10 @@ function(bundleBuildTargets output)
     portals_custom_widget portals_editor_history portals_click_handlers portals_docs PARENT_SCOPE)
 endfunction()
 
+function(bundleStageSdkConsumer source destination)
+  file(COPY "${source}/examples/external_consumer/" DESTINATION "${destination}")
+endfunction()
+
 function(bundleStageConsumer source destination)
   file(COPY "${source}/tests/package_consumer/" DESTINATION "${destination}")
   # Keep complete guide sources beside the consumer targets without a second file list to maintain.

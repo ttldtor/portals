@@ -160,4 +160,4 @@ if(DEFINED PYTHON_EXECUTABLE AND NOT PYTHON_EXECUTABLE STREQUAL "")
 endif()
 file(WRITE "${TEST_WORK_DIR}/smoke-receipt.txt"
   "payload_sha256=passed\nfour_examples_help=passed\nrelocated_sdk_consumer=passed\nnative_acceptance=not_run_by_headless_smoke\n")
-message(STATUS "Bundle hashes, four help checks and finite installed fixtures and relocated Release SDK consumer passed; evidence: ${TEST_WORK_DIR}")
+message(STATUS "Bundle hashes, public help checks and relocated Release SDK consumer passed; evidence: ${TEST_WORK_DIR}")
