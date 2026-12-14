@@ -4569,3 +4569,81 @@ TEST_CASE("already-admitted default-one rows precede newly admitted typed comman
   CHECK(take(f.reference.status()).effectiveColumnCount == 2);
   CHECK_FALSE(take(f.reference.status()).error);
 }
+
+TEST_CASE("explicit refresh preserves typed input through immediate presentation changes") {
+  for (const bool admitted : {false, true}) {
+    CAPTURE(admitted);
+    DocumentViewConfig config;
+    config.columnCount = 2;
+    config.minColumnCells = 4;
+    Fixture f(source(scrollRows(50)), config);
+    f.size = {20, 6};
+    f.settle(8);
+    take(f.reference.scrollPages(1));
+    take(f.reference.scrollRows(-1));
+
+    if (admitted) {
+      f.pump();
+      REQUIRE(f.executor.job);
+    }
+
+    take(f.reference.refresh());
+    take(f.reference.setColumns(1));
+    f.size = {24, 8};
+    f.settle(24);
+    checkTop(f, "row-4"); // Current semantic page5, then the retained row correction.
+    CHECK_FALSE(take(f.reference.status()).error);
+  }
+}
+
+TEST_CASE("refresh never revives typed input superseded by an absolute seek before preparation") {
+  for (const bool refreshBeforeSeek : {false, true}) {
+    CAPTURE(refreshBeforeSeek);
+    const auto text = scrollRows(50);
+    DocumentViewConfig config;
+    config.columnCount = 2;
+    config.minColumnCells = 4;
+    Fixture f(source(text), config);
+    f.size = {20, 6};
+    f.settle(8);
+    take(f.reference.scrollPages(1));
+    f.pump();
+    REQUIRE(f.executor.job);
+    take(f.reference.scrollRows(-1));
+
+    if (refreshBeforeSeek) {
+      take(f.reference.refresh());
+    }
+
+    take(f.reference.seekByte(text.find("row-10\n")));
+    take(f.reference.refresh());
+    f.settle(24);
+    checkTop(f, "row-10");
+    CHECK_FALSE(take(f.reference.status()).error);
+  }
+}
+
+TEST_CASE("semantic page admission depends on representable units rather than arranged geometry") {
+  DocumentViewConfig config;
+  config.columnCount = 2;
+  config.minColumnCells = 4;
+  Fixture f(source(scrollRows(50)), config);
+  f.size = {20, 6};
+  f.settle(8);
+  const auto serial = navigationSerial(f);
+  const auto frame = f.frame();
+  const auto jobs = f.executor.submissions;
+  take(f.reference.scrollPages(std::numeric_limits<std::int64_t>::max()));
+  take(f.app->tree().consumeFrameRequest());
+  const auto rejected = f.reference.scrollPages(1);
+
+  REQUIRE_FALSE(rejected);
+  CHECK(std::get<TreeError>(rejected.error().cause) == TreeError::INVALID_ARGUMENT);
+  CHECK(navigationSerial(f) == serial);
+  CHECK(f.frame() == frame);
+  CHECK(f.executor.submissions == jobs);
+  CHECK(take(f.app->tree().consumeFrameRequest()) == Invalidation::NONE);
+  take(f.reference.goHome());
+  f.settle(8);
+  checkTop(f, "row-0");
+}
