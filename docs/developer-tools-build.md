@@ -313,7 +313,10 @@ previous successful naming result is reused.
 python tools/check_naming.py build/naming --jobs 2 --base origin/main --head HEAD --timings build/naming/timings.json
 ```
 
-The selector supports modifications to existing project C++ sources and headers.
+The selector supports modifications to existing project C++ sources and headers,
+`ReleaseNotes.md`, and Markdown files under `docs/`. Documentation stays in
+the dependency graph: a source that includes it still gets checked. A mixed
+C++/documentation change therefore does not expand naming to unrelated sources.
 Added, deleted or renamed files, changes to build/tooling configuration, unknown
 paths, missing Git history, a dirty tracked checkout, unsupported compiler
 commands or a dependency-scan failure request the full check instead. The console
@@ -321,7 +324,7 @@ reports the mode, selected/total source counts and reason. A valid selection may
 contain zero sources when no eligible command depends on the changed file.
 Selection is limited to the configured compilation database; it does not prove
 coverage of other platforms or macro configurations.
-Untracked or ignored inputs under the project source roots also request a full
+Untracked or ignored inputs under the project source roots or `docs/` request a full
 check; ordinary Python bytecode and build artifacts outside those roots do not.
 
 The PR naming job fetches the history and uses the target revision plus the
