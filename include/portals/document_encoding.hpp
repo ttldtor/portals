@@ -35,7 +35,7 @@ enum class DocumentDecodeStatus {
   OUTPUT_FULL,         ///< More output capacity is needed to continue.
   WORK_LIMIT,          ///< The input admission budget was reached.
   DONE,                ///< Confirmed end of stream was processed.
-  MALFORMED,           ///< Strict decoding encountered malformed input.
+  MALFORMED,           ///< STRICT_MODE rejected malformed input, or rejectNul rejected decoded U+0000.
   ENCODING_UNRESOLVED, ///< Neither explicit choice, BOM nor hint selected an encoding.
   INVALID_OFFSET,      ///< Input is noncontiguous, overflows, or follows completion.
   UNSUPPORTED_POLICY   ///< Escape policy or zero work limit is unsupported.
@@ -54,16 +54,18 @@ struct DocumentDecodeResult {
   std::size_t inputConsumed{};   ///< Input bytes committed by this call.
   std::size_t outputProduced{};  ///< Output scalars committed by this call.
   DocumentDecodeStatus status{}; ///< Outcome of the call.
-  std::uint64_t errorOffset{};   ///< Start of the malformed interval when applicable.
-  std::uint8_t errorLength{};    ///< Length of the malformed interval when applicable.
+  std::uint64_t errorOffset{};   ///< Start of the rejected original-byte interval when applicable.
+  std::uint8_t errorLength{};    ///< Length of the rejected original-byte interval when applicable.
 };
 
-/** @brief Encoding selection, malformed-input policy and per-call work bound. */
+/** @brief Encoding selection, scalar validation, malformed-input policy and per-call work bound. */
 struct DocumentDecoderOptions {
   DocumentEncoding explicitEncoding{DocumentEncoding::UNRESOLVED}; ///< Explicit choice, if any.
   DocumentEncoding hint{DocumentEncoding::UNRESOLVED};             ///< Fallback when no explicit choice or BOM exists.
   DocumentDecodePolicy policy{DocumentDecodePolicy::REPLACE};      ///< Malformed-input policy.
   std::size_t workLimit{65536}; ///< Maximum input bytes admitted per call; must be nonzero.
+  bool rejectNul{
+    false}; ///< Reject decoded U+0000 as transactional MALFORMED, independent of policy; false preserves controls.
 };
 
 class DocumentDecoder;
@@ -94,7 +96,7 @@ enum class DocumentDecoderLocalStatus {
   AT_END,        ///< Confirmed EOF has no containing scalar; restartByteOffset is EOF and no checkpoint is supplied.
   NEED_PREFIX,   ///< More original bytes before the supplied local window are required to prove the boundary.
   NEED_SUFFIX,   ///< More original bytes or confirmed EOF are required to resolve the selected scalar.
-  MALFORMED,     ///< STRICT_MODE rejects the selected original-byte subpart; no checkpoint is supplied.
+  MALFORMED,     ///< STRICT_MODE or rejectNul rejects the selected original-byte subpart; no checkpoint is supplied.
   INVALID_RANGE, ///< Window exceeds the fixed size, overflows, contradicts BOM extent or excludes the requested anchor.
   INVALID_ORIGIN ///< Origin metadata is unresolved, unsupported or inconsistent with a real decoder boundary.
 };
@@ -107,7 +109,7 @@ struct DocumentDecoderLocalResult {
     checkpoint{}; ///< Present only for READY; caller qualifies the source revision.
   std::uint64_t
     restartByteOffset{}; ///< Separate scalar-start projection for READY, or EOF for AT_END; never edits the anchor.
-  std::uint64_t errorOffset{}; ///< First byte of the selected malformed subpart for MALFORMED.
+  std::uint64_t errorOffset{}; ///< First byte of the selected rejected original-byte subpart for MALFORMED.
   std::uint8_t errorLength{};  ///< Original-byte length of that malformed subpart, not a character count.
 };
 
@@ -133,7 +135,9 @@ struct DocumentDecoderLocalResult {
  * output may return OUTPUT_FULL after buffering a bounded BOM prefix.
  *
  * Each scalar retains its original byte interval. Noncharacters are preserved;
- * valid controls are not sanitized and require safe rendering separately.
+ * valid controls are not sanitized and require safe rendering separately. When
+ * rejectNul is enabled, decoded U+0000 is rejected with MALFORMED and its exact
+ * original-byte interval, including across chunk boundaries and under REPLACE.
  * localCheckpoint() proves a bounded cold restart boundary; it does not certify
  * the omitted prefix's validity. Grapheme, line and cell mapping remain separate.
  */
@@ -160,7 +164,7 @@ public:
    * AT_END supplies none, so odd EOF tails cannot become continuation alignment after append.
    * Missing local context returns NEED_PREFIX/NEED_SUFFIX. STRICT_MODE validates the selected
    * subpart and resumed reads, not the omitted whole prefix. The origin is never mutated and
-   * effective encoding, original BOM decision, policy and work limit are preserved.
+   * effective encoding, original BOM decision, malformed/NUL policies and work limit are preserved.
    */
   static DocumentDecoderLocalResult localCheckpoint(const DocumentDecoderCheckpoint &origin,
                                                     std::span<const std::byte> window, std::uint64_t windowOffset,

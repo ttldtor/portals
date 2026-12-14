@@ -51,6 +51,35 @@ inline std::expected<HexRowOptions, HexError> documentHexRowOptions(const Docume
   return selected;
 }
 
+struct DocumentColumnLayout {
+  std::uint8_t count{1};
+  std::int32_t width{};
+  std::int32_t height{};
+  std::int32_t capacity{};
+  std::int32_t gap{};
+  bool operator==(const DocumentColumnLayout &) const noexcept = default;
+};
+
+inline DocumentColumnLayout documentColumnLayout(CellSize viewport, const DocumentViewConfig &config) noexcept {
+  DocumentColumnLayout result{1, viewport.width, viewport.height, viewport.height, 0};
+  const auto minimum = std::int64_t{2} * config.minColumnCells + config.columnGapCells;
+
+  if (config.mode == DocumentViewMode::TEXT && config.columnCount == 2 && viewport.width >= minimum) {
+    result.count = 2;
+    result.gap = config.columnGapCells;
+    result.width = (viewport.width - result.gap) / 2;
+    result.capacity = viewport.height <= std::numeric_limits<std::int32_t>::max() / 2 ? viewport.height * 2 : 0;
+  }
+
+  return result;
+}
+
+inline CellSize documentProjectionViewport(CellSize viewport, const DocumentViewConfig &config) noexcept {
+  const auto layout = documentColumnLayout(viewport, config);
+
+  return {layout.width, layout.capacity};
+}
+
 struct DocumentPreparationStorage {
   std::size_t hexRows{};
   std::size_t textMaps{};
@@ -72,8 +101,16 @@ documentPreparationBytes(CellSize viewport, const DocumentViewConfig &config,
     return std::unexpected(SourceError::PAGE_TOO_LARGE);
   }
   const auto width = static_cast<std::size_t>(viewport.width);
-  const auto height = static_cast<std::size_t>(viewport.height);
-  if (width > MAX / height || width * height > config.maxFrameCells) {
+  const auto physicalHeight = static_cast<std::size_t>(viewport.height);
+  const auto projection = documentProjectionViewport(viewport, config);
+
+  if (projection.height <= 0) {
+    return std::unexpected(SourceError::PAGE_TOO_LARGE);
+  }
+
+  const auto height = static_cast<std::size_t>(projection.height);
+  const auto mapWidth = static_cast<std::size_t>(projection.width);
+  if (width > MAX / physicalHeight || width * physicalHeight > config.maxFrameCells) {
     return std::unexpected(SourceError::PAGE_TOO_LARGE);
   }
   auto bytes = DOCUMENT_PREPARATION_ENVELOPE;
@@ -84,7 +121,7 @@ documentPreparationBytes(CellSize viewport, const DocumentViewConfig &config,
     bytes += count * unit;
     return true;
   };
-  auto preparedCells = width * height;
+  auto preparedCells = width * physicalHeight;
   if (config.mode == DocumentViewMode::HEX) {
     const auto options = documentHexRowOptions(config.hex, width);
     if (!options) {
@@ -117,13 +154,13 @@ documentPreparationBytes(CellSize viewport, const DocumentViewConfig &config,
         return std::unexpected(SourceError::PAGE_TOO_LARGE);
       }
     } else {
-      if (height == MAX || width > MAX / (height + 1) || !include(1, sizeof(DocumentHighlightScan)) ||
-          !include(std::max(storage.textMaps, width * (height + 1)), sizeof(DocumentTextMap)) ||
+      if (height == MAX || mapWidth > MAX / (height + 1) || !include(1, sizeof(DocumentHighlightScan)) ||
+          !include(std::max(storage.textMaps, mapWidth * (height + 1)), sizeof(DocumentTextMap)) ||
           (!storage.suppressPreview && (storage.preview || config.syntax != DocumentSyntaxPolicy::EXACT) &&
            (!include(1, sizeof(DocumentHighlightPreview)) ||
-            !include(std::max(storage.textMaps, width * (height + 1)), sizeof(DocumentTextMap)))) ||
+            !include(std::max(storage.textMaps, mapWidth * (height + 1)), sizeof(DocumentTextMap)))) ||
           ((storage.textMaps || storage.replayBytes) &&
-           !include(std::max(storage.textMaps, width * (height + 1)), sizeof(DocumentTextMap))) ||
+           !include(std::max(storage.textMaps, mapWidth * (height + 1)), sizeof(DocumentTextMap))) ||
           (storage.replayBytes && !include(storage.replayBytes, 2))) {
         return std::unexpected(SourceError::PAGE_TOO_LARGE);
       }
@@ -133,9 +170,9 @@ documentPreparationBytes(CellSize viewport, const DocumentViewConfig &config,
     // Worker maps retain at most one screen plus its pending row. The published
     // overlay owns an independent subcredit and at most one run per visible cell.
     if (!include(1, DOCUMENT_SEARCH_FRAME_BYTES) || !include(preparedCells, sizeof(DocumentSearchRun)) ||
-        (!storage.frame && (height == MAX || width > MAX / (height + 1) ||
+        (!storage.frame && (height == MAX || mapWidth > MAX / (height + 1) ||
                             !include(1, sizeof(DocumentSearchScan) + DOCUMENT_SEARCH_OWNER_BYTES) ||
-                            !include(width * (height + 1), sizeof(DocumentSearchMap))))) {
+                            !include(mapWidth * (height + 1), sizeof(DocumentSearchMap))))) {
       return std::unexpected(SourceError::PAGE_TOO_LARGE);
     }
   }
@@ -238,6 +275,8 @@ struct DocumentScan {
   DocumentDecoderOptions decoderOptions;
   std::int32_t layoutWidth{};
   std::uint64_t requestedAnchor{};
+  std::optional<std::uint64_t> visualRow{0};
+  std::optional<std::uint64_t> knownTotalRows;
   std::uint64_t horizontal{};
   bool wrap{};
   DocumentDecoder decoder;
@@ -299,6 +338,7 @@ struct DocumentPreparedFrame {
   std::vector<std::uint64_t> anchors = std::vector<std::uint64_t>(0);
   std::unique_ptr<GraphemeText> footer;
   CellSize viewport;
+  DocumentColumnLayout columns;
   bool finalEndVisible{};
   std::uint64_t visibleByteEnd{};
 };

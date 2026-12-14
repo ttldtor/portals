@@ -1608,6 +1608,7 @@ TEST_CASE("AUTO cold fragments stay provisional until explicit exact context rep
 
 TEST_CASE("AUTO admission caps the final request and survives repeated same-window staging") {
   std::size_t page = 4;
+  bool columns = false;
   SUBCASE("budget smaller than a page") {
     page = 64;
   }
@@ -1615,10 +1616,16 @@ TEST_CASE("AUTO admission caps the final request and survives repeated same-wind
     page = 4;
   }
 
+  SUBCASE("two-column projection retains one cumulative attempt budget") {
+    columns = true;
+  }
+
   Fixture f("SELECTxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx;\n", page);
   f.intent.config.language = DocumentLanguage::POSTGRESQL_LEXICAL;
   f.intent.config.maxAutoHighlightBytes = 5;
-  f.intent.viewport = {4, 1};
+  f.intent.config.columnCount = columns ? 2 : 1;
+  f.intent.config.minColumnCells = 4;
+  f.intent.viewport = columns ? CellSize{10, 1} : CellSize{4, 1};
   const auto provisional = f.layout();
   REQUIRE_FALSE(provisional->error);
   REQUIRE(provisional->frame);

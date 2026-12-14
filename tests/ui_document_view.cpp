@@ -4052,3 +4052,220 @@ TEST_CASE("End discovers unknown seekable extent before bounded last-page layout
     }
   }
 }
+
+TEST_CASE("two-column pages preserve partial EOF spreads without overlap or empty advance") {
+  DocumentViewConfig config;
+  config.columnCount = 2;
+  config.minColumnCells = 4;
+  Fixture f(source(scrollRows(22)), config);
+  f.size = {20, 6};
+  f.settle(8);
+  checkTop(f, "row-0");
+  auto status = take(f.reference.status());
+
+  REQUIRE(status.effectiveColumnCount == 2);
+  REQUIRE(status.rowsPerColumn == 4);
+  REQUIRE(status.visibleRowCapacity == 8);
+  REQUIRE(f.frame()->rows.size() == 8);
+  CHECK(f.frame()->rows[4].bytes() == "row-4");
+  take(f.reference.scrollPages(1));
+  f.settle(8);
+  checkTop(f, "row-8");
+  take(f.reference.scrollPages(1));
+  f.settle(8);
+  checkTop(f, "row-16");
+  REQUIRE(f.frame()->rows.size() == 6);
+  CHECK(f.frame()->rows.back().bytes() == "row-21");
+  CHECK(f.frame()->finalEndVisible);
+  const auto jobs = f.executor.submissions;
+
+  take(f.reference.scrollPages(1));
+  take(f.reference.scrollPages(1));
+  f.settle(8);
+  checkTop(f, "row-16");
+  CHECK(f.frame()->rows.size() == 6);
+  CHECK(f.executor.submissions == jobs);
+  take(f.reference.goHome());
+  f.settle(8);
+  take(f.reference.goEnd());
+  f.settle(12);
+  checkTop(f, "row-16");
+}
+
+TEST_CASE("requested two-column page intent resolves accepted geometry through resize and narrow fallback") {
+  for (const bool narrow : {false, true}) {
+    CAPTURE(narrow);
+    DocumentViewConfig config;
+    config.columnCount = 2;
+    config.minColumnCells = narrow ? 10 : 4;
+    Fixture f(source(scrollRows(80)), config);
+    f.size = {20, 6};
+    f.settle(8);
+    REQUIRE(take(f.reference.status()).effectiveColumnCount == (narrow ? 1 : 2));
+    take(f.reference.scrollPages(1));
+    f.pump(); // Admit a page with the preceding layout, without running its worker.
+    f.size = {30, 8};
+    f.settle(14);
+    checkTop(f, "row-12");
+    const auto status = take(f.reference.status());
+
+    CHECK(status.effectiveColumnCount == 2);
+    CHECK(status.rowsPerColumn == 6);
+    CHECK(status.visibleRowCapacity == 12);
+    const auto anchor = status.byteOffset;
+
+    f.size = {16, 8};
+    f.settle(8);
+    CHECK(take(f.reference.status()).byteOffset == anchor);
+    take(f.reference.goHome());
+    take(f.reference.scrollPages(1));
+    f.settle(10);
+    checkTop(f, narrow ? "row-5" : "row-12");
+  }
+}
+
+TEST_CASE("two-column painting maps search and gutters to the right column and leaves a blank gap") {
+  DocumentViewConfig config;
+  config.columnCount = 2;
+  config.columnGapCells = 3;
+  config.minColumnCells = 12;
+  config.lineNumbers = true;
+  Fixture f(source("A\nB\nC\nD\nE\nF\nG\nH\n"), config);
+  f.size = {31, 6};
+  f.settle(8);
+  REQUIRE(f.frame());
+  REQUIRE(f.frame()->columns.count == 2);
+  REQUIRE(f.frame()->rows.size() == 8);
+  const auto right = paint(f);
+  const auto first = std::ranges::find_if(right.texts, [](const PartSink::Text &text) {
+    return text.bytes == "A";
+  });
+  const auto fifth = std::ranges::find_if(right.texts, [](const PartSink::Text &text) {
+    return text.bytes == "E";
+  });
+
+  REQUIRE(first != right.texts.end());
+  REQUIRE(fifth != right.texts.end());
+  CHECK(fifth->origin.y == first->origin.y);
+  CHECK(fifth->origin.x - first->origin.x == f.frame()->columns.width + 3);
+  const auto gapEnd = fifth->clip.origin().x - f.frame()->gutterCells;
+  const auto gapBegin = gapEnd - 3;
+
+  for (const auto &text : right.texts) {
+    if (text.clip.origin().y == first->clip.origin().y) {
+      CHECK((text.clip.origin().x + text.clip.size().width <= gapBegin || text.clip.origin().x >= gapEnd));
+    }
+  }
+  const auto byte = f.frame()->anchors[4];
+
+  selectDocumentRange(f, byte, byte + 1);
+  f.settle(8);
+  REQUIRE(f.frame()->search);
+  REQUIRE_FALSE(f.frame()->search->runs.empty());
+  CHECK(f.frame()->search->runs.front().row == 4);
+  const auto selected = paint(f);
+  const auto overlay = std::ranges::find_if(selected.texts, [](const PartSink::Text &text) {
+    return text.bytes == "E" && text.count == 1;
+  });
+
+  REQUIRE(overlay != selected.texts.end());
+  CHECK(overlay->origin == fifth->origin);
+  const auto before = take(f.reference.status()).byteOffset;
+  const auto invalid = f.reference.setColumns(3);
+
+  REQUIRE_FALSE(invalid);
+  CHECK(take(f.reference.status()).byteOffset == before);
+  take(f.reference.setColumns(1));
+  f.settle(8);
+  CHECK(take(f.reference.status()).effectiveColumnCount == 1);
+}
+
+TEST_CASE("requested TEXT columns remain one column in HEX and retain strict NUL policy") {
+  DocumentViewConfig config;
+  config.columnCount = 2;
+  config.minColumnCells = 4;
+  config.mode = DocumentViewMode::HEX;
+  config.decoder.rejectNul = true;
+  Fixture f(source(std::string("A\0B", 3)), config);
+  f.settle(8);
+  REQUIRE_FALSE(take(f.reference.status()).error);
+  CHECK(take(f.reference.status()).effectiveColumnCount == 1);
+  take(f.reference.setMode(DocumentViewMode::TEXT));
+  f.settle(8);
+  REQUIRE(take(f.reference.status()).error);
+  CHECK(take(f.reference.status()).error->code == SourceError::INVALID_REPLY);
+}
+
+TEST_CASE("two-column cancellation keeps budget ownership until the current narrow frame can commit") {
+  auto budget = take(SourceBudget::create({.maxWork = 2}));
+  DocumentViewConfig config;
+  config.columnCount = 2;
+  config.minColumnCells = 8;
+  Fixture f(ui::document(std::make_shared<const std::string>(scrollRows(30)), budget), config);
+  f.size = {24, 8};
+  f.pump();
+  REQUIRE(f.executor.job);
+  auto pressure = take(budget->reserve({4096, 0, 1, 0}));
+
+  f.size = {16, 8};
+  f.pump();
+  CHECK(take(f.reference.status()).backpressured);
+  CHECK(budget->usage().work == 2);
+  f.executor.runOne();
+  pressure = {};
+  f.settle(12);
+  REQUIRE(f.frame());
+  CHECK(f.frame()->viewport.width == 14);
+  CHECK(take(f.reference.status()).effectiveColumnCount == 1);
+  CHECK_FALSE(take(f.reference.status()).backpressured);
+  CHECK_FALSE(take(f.reference.status()).error);
+  const auto anchor = take(f.reference.status()).byteOffset;
+
+  f.size = {30, 8};
+  f.settle(8);
+  CHECK(take(f.reference.status()).effectiveColumnCount == 2);
+  CHECK(take(f.reference.status()).byteOffset == anchor);
+}
+
+TEST_CASE("decoder cache identity includes the scalar NUL rejection policy") {
+  DocumentDecoderOptions compatible;
+  auto strict = compatible;
+
+  strict.rejectNul = true;
+  CHECK_FALSE(detail::sameDocumentDecoderOptions(compatible, strict));
+  CHECK(detail::sameDocumentDecoderOptions(strict, strict));
+}
+
+TEST_CASE("two-column unknown-length partial spread waits and an explicit page retry proves EOF without backfill") {
+  auto provider = std::make_shared<Provider>();
+  provider->text = scrollRows(22);
+  provider->unknown = true;
+  DocumentViewConfig config;
+  config.columnCount = 2;
+  config.minColumnCells = 4;
+  Fixture f(ui::document(provider), config);
+  f.size = {20, 6};
+  f.settle(8);
+  take(f.reference.scrollPages(1));
+  f.settle(8);
+  take(f.reference.scrollPages(1));
+  f.settle(10);
+  REQUIRE(f.frame());
+  checkTop(f, "row-16");
+  CHECK(f.frame()->rows.size() == 6);
+  REQUIRE(take(f.reference.status()).waiting);
+  CHECK_FALSE(f.frame()->finalEndVisible);
+  const auto jobs = f.executor.submissions;
+
+  f.settle(4);
+  CHECK(f.executor.submissions == jobs);
+  provider->finalUnknown = true;
+  take(f.reference.scrollPages(1));
+  f.settle(12);
+  REQUIRE(f.frame());
+  checkTop(f, "row-16");
+  CHECK(f.frame()->rows.size() == 6);
+  CHECK(f.frame()->finalEndVisible);
+  CHECK_FALSE(take(f.reference.status()).waiting);
+  CHECK_FALSE(take(f.reference.status()).error);
+}

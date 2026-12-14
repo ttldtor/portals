@@ -102,6 +102,9 @@ std::expected<void, ManagedError> documentLanguage(const std::shared_ptr<RefTarg
                                                    DocumentLanguage, std::source_location);
 std::expected<void, ManagedError> documentHexOptions(const std::shared_ptr<RefTarget> &, Node<DocumentView>,
                                                      DocumentHexOptions, std::source_location);
+std::expected<void, ManagedError> documentColumns(const std::shared_ptr<RefTarget> &,
+                                                  std::shared_ptr<const Node<DocumentView>>, std::uint8_t,
+                                                  std::source_location);
 std::expected<void, ManagedError> documentLineNumbers(const std::shared_ptr<RefTarget> &,
                                                       std::shared_ptr<const Node<DocumentView>>, std::optional<bool>,
                                                       std::source_location);
@@ -1523,7 +1526,9 @@ public:
     return result.has_value();
   }
 
-  /** @param pages Signed pages resolved from current arranged body; zero is a no-op.
+  /** @brief Admit relative page navigation without source I/O.
+   * @param pages Signed pages; zero is a no-op. Default one-column/HEX commands retain admission-time rows;
+   * requested two-column TEXT commands resolve semantic units against the accepted layout after reflow.
    * @param origin Command site. @return Checked atomic admission without I/O or automatic reporting.
    */
   std::expected<void, ManagedError> scrollPages(std::int64_t pages,
@@ -1536,7 +1541,9 @@ public:
                                     origin);
   }
 
-  /** @param pages Signed pages resolved from current arranged body; zero is a no-op.
+  /** @brief Admit relative page navigation without source I/O.
+   * @param pages Signed pages; zero is a no-op. Default one-column/HEX commands retain admission-time rows;
+   * requested two-column TEXT commands resolve semantic units against the accepted layout after reflow.
    * @param origin Command site. @return Admission success; one rejection enters the existing collector once.
    */
   bool page(std::int64_t pages, std::source_location origin = std::source_location::current()) const
@@ -1746,6 +1753,20 @@ public:
     auto node = this->slot_ ? std::shared_ptr<const Node<T>>(this->slot_, &this->slot_->node) : nullptr;
 
     return detail::documentLineNumbers(target(), std::move(node), enabled, origin);
+  }
+
+  /** @brief Select one or two flowing TEXT columns without changing the original-byte anchor.
+   * @param count Requested columns, exactly 1 or 2; narrow fallback preserves the request.
+   * @param origin Original command site.
+   * @return Checked deferred reflow without I/O or automatic failure reporting; HEX remains one column.
+   */
+  std::expected<void, ManagedError> setColumns(std::uint8_t count,
+                                               std::source_location origin = std::source_location::current()) const
+    requires std::same_as<T, DocumentView>
+  {
+    auto node = this->slot_ ? std::shared_ptr<const Node<T>>(this->slot_, &this->slot_->node) : nullptr;
+
+    return detail::documentColumns(target(), std::move(node), count, origin);
   }
 
   /** @param enabled Show proven logical line numbers. @param origin Original command site.

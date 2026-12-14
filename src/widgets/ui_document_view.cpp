@@ -157,9 +157,11 @@ bool validConfig(const DocumentViewConfig &config) noexcept {
   const auto validEncoding = [](DocumentEncoding encoding) {
     return encoding >= DocumentEncoding::UNRESOLVED && encoding <= DocumentEncoding::WINDOWS1252;
   };
-  return config.language >= DocumentLanguage::PLAIN && config.language <= DocumentLanguage::MARKDOWN_SOURCE &&
-         config.syntax >= DocumentSyntaxPolicy::AUTO && config.syntax <= DocumentSyntaxPolicy::EXACT &&
-         config.maxAutoHighlightBytes && config.maxAutoHighlightBytes <= SAFE_LIMIT && config.tailWorkTurns &&
+  return (config.columnCount == 1 || config.columnCount == 2) && config.columnGapCells >= 0 &&
+         config.minColumnCells > 0 && config.language >= DocumentLanguage::PLAIN &&
+         config.language <= DocumentLanguage::MARKDOWN_SOURCE && config.syntax >= DocumentSyntaxPolicy::AUTO &&
+         config.syntax <= DocumentSyntaxPolicy::EXACT && config.maxAutoHighlightBytes &&
+         config.maxAutoHighlightBytes <= SAFE_LIMIT && config.tailWorkTurns &&
          (config.mode == DocumentViewMode::TEXT || config.mode == DocumentViewMode::HEX) &&
          hexRowWidth({config.hex.bytesPerRow, config.hex.groupSize, config.hex.uppercase, config.hex.showAscii}) &&
          validEncoding(config.decoder.explicitEncoding) && validEncoding(config.decoder.hint) &&
@@ -362,6 +364,12 @@ public:
           result = std::unexpected(TreeError::WOULD_BLOCK);
           return;
         }
+        if (state->config.mode == DocumentViewMode::TEXT && state->config.columnCount == 2) {
+          result = queuePages(*state, scroll.geometry.viewport, scroll.area.pageOverlap, amount);
+
+          return;
+        }
+
         const auto page = static_cast<std::int64_t>(
           static_cast<std::uint64_t>(height) > scroll.area.pageOverlap ? height - scroll.area.pageOverlap : 1);
         if (amount > std::numeric_limits<std::int64_t>::max() / page ||
@@ -616,7 +624,9 @@ public:
         anchor = saved.anchor;
         if (saved.decoder.explicitEncoding == state->config.decoder.explicitEncoding &&
             saved.decoder.hint == state->config.decoder.hint && saved.decoder.policy == state->config.decoder.policy &&
-            saved.wrap == state->config.wrap && saved.width == viewport_.width - (state->config.lineNumbers ? 9 : 0)) {
+            saved.decoder.rejectNul == state->config.decoder.rejectNul && saved.wrap == state->config.wrap &&
+            saved.width == documentProjectionViewport(viewport_, state->config).width -
+                             (state->config.lineNumbers ? DOCUMENT_GUTTER_CELLS : 0)) {
           restored_ = saved.checkpoint;
         }
       }
@@ -790,8 +800,9 @@ private:
       return std::unexpected(TreeError::INVALID_ARGUMENT);
     }
     const bool sameTarget = navigationSerial_ == state.serial;
+    const auto flight = sameTarget && !inFlightPages_ ? inFlightRows_ : 0;
     const auto pending = checkedRowSum(sameTarget ? pendingRows_ : 0, delta);
-    const auto outstanding = pending ? checkedRowSum(*pending, sameTarget ? inFlightRows_ : 0) : std::nullopt;
+    const auto outstanding = pending ? checkedRowSum(*pending, flight) : std::nullopt;
 
     if (!outstanding) {
       return std::unexpected(TreeError::INVALID_ARGUMENT);
@@ -817,7 +828,7 @@ private:
       }
     }
 
-    const auto queued = checkedRowSum(bounded, sameTarget ? -inFlightRows_ : 0);
+    const auto queued = checkedRowSum(bounded, -flight);
     if (!queued) {
       return std::unexpected(TreeError::INVALID_ARGUMENT);
     }
@@ -835,33 +846,106 @@ private:
     }
     if (state.status.waiting || state.status.error) {
       // Explicit input may retry a stopped provider; idle preparation may not.
+      if (inFlightPages_) {
+        restoreRelative();
+      }
+
       pendingRows_ = bounded;
       inFlightRows_ = 0;
       state.rowDelta = 0;
       state.refresh = true;
       state.status.preparing = true;
     } else if (!commandPending_ && !state.refresh && state.serial == serial_) {
-      state.status.preparing = pendingRows_ != 0;
+      state.status.preparing = pendingRows_ != 0 || pendingPages_ != 0;
     }
+    return {};
+  }
+
+  std::expected<void, TreeError> queuePages(DocumentViewState &state, CellSize inputViewport, std::uint64_t overlap,
+                                            std::int64_t pages) {
+    if (!state.source->capabilities().seekable && pages < 0) {
+      return std::unexpected(TreeError::INVALID_ARGUMENT);
+    }
+
+    const bool sameTarget = navigationSerial_ == state.serial;
+    const auto pending = checkedRowSum(sameTarget ? pendingPages_ : 0, pages);
+    const auto outstanding = pending ? checkedRowSum(*pending, sameTarget ? inFlightPages_ : 0) : std::nullopt;
+    const auto layout = documentColumnLayout(inputViewport, state.config);
+    const auto page =
+      static_cast<std::int64_t>(layout.count == 2                                     ? layout.capacity
+                                : static_cast<std::uint64_t>(layout.height) > overlap ? layout.height - overlap
+                                                                                      : 1);
+
+    if (!outstanding || page <= 0 || *outstanding > std::numeric_limits<std::int64_t>::max() / page ||
+        *outstanding < std::numeric_limits<std::int64_t>::min() / page) {
+      return std::unexpected(TreeError::INVALID_ARGUMENT);
+    }
+
+    if (!sameTarget) {
+      clearRelative(state.serial);
+      state.rowDelta = 0;
+    }
+
+    pendingPages_ = *pending;
+    pageOverlap_ = overlap;
+
+    if (pendingPages_ && intent_.kind == DocumentPreparationKind::HIGHLIGHT) {
+      supersede();
+      intent_.kind = DocumentPreparationKind::LAYOUT;
+    }
+
+    if (state.status.waiting || state.status.error) {
+      restoreRelative();
+      state.rowDelta = 0;
+      state.refresh = true;
+      state.status.preparing = true;
+    } else if (!commandPending_ && !state.refresh && state.serial == serial_) {
+      state.status.preparing = pendingRows_ != 0 || pendingPages_ != 0;
+    }
+
     return {};
   }
 
   void clearRelative(std::uint64_t serial) noexcept {
     pendingRows_ = 0;
     inFlightRows_ = 0;
+    pendingPages_ = 0;
+    inFlightPages_ = 0;
     navigationSerial_ = serial;
   }
 
   void restoreRelative() noexcept {
     // Input checked pending + in-flight together before accepting each event.
-    pendingRows_ += inFlightRows_;
+    if (inFlightPages_) {
+      pendingPages_ += inFlightPages_;
+      inFlightPages_ = 0;
+    } else {
+      pendingRows_ += inFlightRows_;
+    }
+
     inFlightRows_ = 0;
   }
 
   void beginRelative(DocumentViewState &state) {
-    if (commandPending_ || busy_ || continuation_ || capacityBlocked_ || state.status.error || !pendingRows_ ||
-        !state.frame) {
+    if (commandPending_ || busy_ || continuation_ || capacityBlocked_ || state.status.error ||
+        (!pendingRows_ && !pendingPages_) || !state.frame) {
       return;
+    }
+
+    if (pendingPages_) {
+      const auto &frame = *state.frame;
+
+      // Page units admitted for requested two-column mode survive reflow as
+      // units. Never multiply them against the preceding layout's row count.
+      if (frame.viewport != viewport_ || frame.columns != documentColumnLayout(viewport_, state.config) ||
+          frame.status.byteOffset != state.anchor || frame.status.revision.source != state.source->stamp() ||
+          state.refresh || state.serial != serial_) {
+        return;
+      }
+
+      if ((pendingPages_ < 0 && state.anchor == 0) || (pendingPages_ > 0 && frame.finalEndVisible)) {
+        pendingPages_ = 0;
+      }
     }
 
     if (pendingRows_ < 0 && state.anchor == 0) {
@@ -870,16 +954,30 @@ private:
       pendingRows_ = 0;
     }
 
-    if (!pendingRows_) {
+    if (!pendingRows_ && !pendingPages_) {
       state.status.preparing = false;
       return;
     }
 
     // Backward preparation retains at most one viewport of preceding rows.
     // Drain rather than enlarging that retained window with the event count.
-    const auto limit = static_cast<std::int64_t>(std::max(1, viewport_.height - 1));
-    const auto batch = std::clamp(pendingRows_, -limit, limit);
-    pendingRows_ -= batch;
+    const auto &layout = state.frame->columns;
+    const auto limit =
+      static_cast<std::int64_t>(layout.count == 2 ? layout.capacity : std::max(1, viewport_.height - 1));
+    auto batch = std::clamp(pendingRows_, -limit, limit);
+
+    if (pendingRows_) {
+      pendingRows_ -= batch;
+    } else {
+      const auto page = layout.count == 2 ? static_cast<std::int64_t>(layout.capacity)
+                        : static_cast<std::uint64_t>(layout.height) > pageOverlap_
+                          ? static_cast<std::int64_t>(layout.height - pageOverlap_)
+                          : 1;
+      inFlightPages_ = pendingPages_ > 0 ? 1 : -1;
+      pendingPages_ -= inFlightPages_;
+      batch = inFlightPages_ * page;
+    }
+
     inFlightRows_ = batch;
     state.rowDelta = batch;
     state.tail = false;
@@ -1149,7 +1247,8 @@ private:
           state->frame->status.language == state->config.language &&
           state->frame->status.syntax == state->config.syntax &&
           state->frame->status.revision == scan_->metadata.revision && scan_->horizontal == state->horizontal &&
-          scan_->layoutWidth == std::max(1, viewport.width - (state->config.lineNumbers ? DOCUMENT_GUTTER_CELLS : 0)) &&
+          scan_->layoutWidth == std::max(1, documentProjectionViewport(viewport, state->config).width -
+                                              (state->config.lineNumbers ? DOCUMENT_GUTTER_CELLS : 0)) &&
           scan_->wrap == state->config.wrap && sameDocumentDecoderOptions(scan_->decoderOptions, state->config.decoder);
       }
       intent_.seed = std::exchange(restored_, {});
@@ -1202,6 +1301,7 @@ private:
 
         const auto previousAnchor = state->anchor;
         const auto batch = std::exchange(inFlightRows_, 0);
+        inFlightPages_ = 0;
         commandPending_ = false;
         state->frame = completed->frame;
         state->status = completed->frame->status;
@@ -1222,6 +1322,10 @@ private:
           }
           if ((batch < 0 && pendingRows_ < 0) || (batch > 0 && pendingRows_ > 0)) {
             pendingRows_ = 0;
+          }
+
+          if ((batch < 0 && pendingPages_ < 0) || (batch > 0 && pendingPages_ > 0)) {
+            pendingPages_ = 0;
           }
         }
 
@@ -1498,6 +1602,9 @@ private:
   std::uint64_t navigationSerial_{};
   std::int64_t pendingRows_{};
   std::int64_t inFlightRows_{};
+  std::int64_t pendingPages_{};
+  std::int64_t inFlightPages_{};
+  std::uint64_t pageOverlap_{1};
   bool commandPending_{};
   bool visible_{};
   bool busy_{};
@@ -2036,6 +2143,40 @@ std::expected<void, ManagedError> setDocumentLineNumbers(ManagedScene &scene, No
   });
 }
 
+std::expected<void, ManagedError> setDocumentColumns(ManagedScene &scene, Node<DocumentView> node, std::uint8_t count) {
+  if (count != 1 && count != 2) {
+    return std::unexpected(ui::detail::error(node, TreeError::INVALID_ARGUMENT));
+  }
+
+  auto &tree = ui::detail::SceneAccess::application(scene).tree();
+  bool hex{};
+  const auto read = tree.read(node, [&](const DocumentView &widget) {
+    hex = detail::DocumentViewAccess::state(widget).config.mode == DocumentViewMode::HEX;
+  });
+
+  if (!read) {
+    return std::unexpected(ui::detail::error(node, read.error()));
+  }
+
+  if (hex) {
+    const auto edited = tree.edit(node, [count](DocumentView &widget) {
+      detail::DocumentViewAccess::state(widget).config.columnCount = count;
+    });
+
+    return edited ? std::expected<void, ManagedError>{} : std::unexpected(ui::detail::error(node, edited.error()));
+  }
+
+  return configureDocument(scene, node, [count](DocumentViewConfig &config) {
+    if (config.columnCount == count) {
+      return false;
+    }
+
+    config.columnCount = count;
+
+    return true;
+  });
+}
+
 std::expected<void, ManagedError> setDocumentWrap(ManagedScene &scene, Node<DocumentView> node, bool enabled) {
   return configureDocument(scene, node, [enabled](DocumentViewConfig &config) {
     if (config.wrap == enabled) {
@@ -2124,6 +2265,28 @@ std::expected<void, ManagedError> setDocumentModel(const std::shared_ptr<RefTarg
   if (!result) {
     result.error().registrationOrigin = origin;
   }
+  return result;
+}
+
+std::expected<void, ManagedError> documentColumns(const std::shared_ptr<RefTarget> &target,
+                                                  std::shared_ptr<const Node<DocumentView>> node, std::uint8_t count,
+                                                  std::source_location origin) {
+  auto scene = eventScene(target);
+
+  if (!scene) {
+    return std::unexpected(scene.error());
+  }
+
+  if (!node) {
+    return std::unexpected(error({}, TreeError::INVALID_ARGUMENT));
+  }
+
+  auto result = portals::setDocumentColumns(**scene, *node, count);
+
+  if (!result) {
+    result.error().registrationOrigin = origin;
+  }
+
   return result;
 }
 

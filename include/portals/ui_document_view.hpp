@@ -81,6 +81,12 @@ std::expected<void, ManagedError> setDocumentModel(ManagedScene &scene, Node<Doc
  * @return Deferred reflow admission preserving the original byte anchor.
  */
 std::expected<void, ManagedError> setDocumentLineNumbers(ManagedScene &scene, Node<DocumentView> node, bool enabled);
+/** @brief Select one or two flowing TEXT columns while preserving the original-byte anchor.
+ * @param scene UI owner outside frame callbacks. @param node Live managed viewer.
+ * @param count Requested columns, exactly 1 or 2; retained during narrow fallback and HEX.
+ * @return Checked deferred reflow, or an unchanged configuration on invalid input; no source I/O.
+ */
+std::expected<void, ManagedError> setDocumentColumns(ManagedScene &scene, Node<DocumentView> node, std::uint8_t count);
 /** @param scene UI owner. @param node Live viewer. @param enabled Wrap ordinary complete graphemes.
  * @return Deferred reflow admission preserving the original byte anchor.
  */

@@ -1035,3 +1035,109 @@ TEST_CASE("UTF8 local proofs match the full decoder for every adjacent byte pair
     }
   }
 }
+
+TEST_CASE("decoded NUL rejection preserves compatibility and is transactional across UTF chunks") {
+  struct Example {
+    DocumentEncoding encoding;
+    std::size_t bytes;
+  };
+
+  const std::array examples{Example{DocumentEncoding::UTF8, 1},       Example{DocumentEncoding::UTF16LE, 2},
+                            Example{DocumentEncoding::UTF16BE, 2},    Example{DocumentEncoding::UTF32LE, 4},
+                            Example{DocumentEncoding::UTF32BE, 4},    Example{DocumentEncoding::WINDOWS1251, 1},
+                            Example{DocumentEncoding::WINDOWS1252, 1}};
+  const std::array<std::byte, 4> nul{};
+
+  for (const auto example : examples) {
+    CAPTURE(example.encoding);
+    const auto input = std::span(nul).first(example.bytes);
+    std::array<DecodedScalar, 4> out{};
+    DocumentDecoder compatible({.explicitEncoding = example.encoding});
+    const auto allowed = compatible.feed(input, 0, true, out);
+
+    REQUIRE(allowed.status == DocumentDecodeStatus::DONE);
+    REQUIRE(allowed.outputProduced == 1);
+    CHECK(out[0].scalar == U'\0');
+
+    for (const auto policy : {DocumentDecodePolicy::REPLACE, DocumentDecodePolicy::STRICT_MODE}) {
+      for (std::size_t split = 0; split <= input.size(); ++split) {
+        CAPTURE(policy);
+        CAPTURE(split);
+        DocumentDecoder decoder({.explicitEncoding = example.encoding, .policy = policy, .rejectNul = true});
+        const auto first = decoder.feed(input.first(split), 0, false, out);
+
+        if (first.status == DocumentDecodeStatus::MALFORMED) {
+          CHECK(first.inputConsumed == 0);
+          CHECK(first.outputProduced == 0);
+          CHECK(first.errorOffset == 0);
+          CHECK(first.errorLength == example.bytes);
+        } else {
+          REQUIRE(first.status == DocumentDecodeStatus::NEED_INPUT);
+          REQUIRE(first.inputConsumed == split);
+          REQUIRE(first.outputProduced == 0);
+          const auto rejected = decoder.feed(input.subspan(split), split, true, out);
+
+          CHECK(rejected.status == DocumentDecodeStatus::MALFORMED);
+          CHECK(rejected.inputConsumed == 0);
+          CHECK(rejected.outputProduced == 0);
+          CHECK(rejected.errorOffset == 0);
+          CHECK(rejected.errorLength == example.bytes);
+          const auto retry = decoder.feed(input.subspan(split), split, true, out);
+
+          CHECK(retry.status == rejected.status);
+          CHECK(retry.errorOffset == rejected.errorOffset);
+          CHECK(retry.errorLength == rejected.errorLength);
+        }
+      }
+    }
+  }
+}
+
+TEST_CASE("NUL rejection retains original offset after output backpressure and checkpoint restore") {
+  const std::array bytes{std::byte{'A'}, std::byte{0}, std::byte{'B'}};
+  std::array<DecodedScalar, 1> out{};
+  DocumentDecoder decoder({.explicitEncoding = DocumentEncoding::UTF8, .rejectNul = true});
+  const auto prefix = decoder.feed(std::span(bytes).first(1), 0, false, out);
+
+  REQUIRE(prefix.outputProduced == 1);
+  const auto checkpoint = decoder.checkpoint();
+
+  REQUIRE(checkpoint);
+  auto restored = DocumentDecoder::restore(*checkpoint);
+  const auto rejected = restored.feed(std::span(bytes).subspan(1), 1, true, out);
+
+  CHECK(rejected.status == DocumentDecodeStatus::MALFORMED);
+  CHECK(rejected.errorOffset == 1);
+  CHECK(rejected.errorLength == 1);
+  CHECK(rejected.inputConsumed == 0);
+  CHECK(rejected.outputProduced == 0);
+  const auto proof = DocumentDecoder::localCheckpoint(*checkpoint, std::span(bytes).subspan(1), 1, 1, true);
+
+  CHECK(proof.status == DocumentDecoderLocalStatus::MALFORMED);
+  CHECK(proof.errorOffset == 1);
+  CHECK(proof.errorLength == 1);
+}
+
+TEST_CASE("rejectNul accepts zero bytes inside nonzero UTF16 and UTF32 scalars") {
+  struct Example {
+    DocumentEncoding encoding;
+    std::array<std::byte, 4> bytes;
+    std::size_t length;
+  };
+
+  const std::array examples{
+    Example{DocumentEncoding::UTF16LE, {std::byte{0x41}, std::byte{0}, std::byte{}, std::byte{}}, 2},
+    Example{DocumentEncoding::UTF16BE, {std::byte{0}, std::byte{0x41}, std::byte{}, std::byte{}}, 2},
+    Example{DocumentEncoding::UTF32LE, {std::byte{0x41}, std::byte{0}, std::byte{0}, std::byte{0}}, 4},
+    Example{DocumentEncoding::UTF32BE, {std::byte{0}, std::byte{0}, std::byte{0}, std::byte{0x41}}, 4}};
+
+  for (const auto &example : examples) {
+    std::array<DecodedScalar, 1> out{};
+    DocumentDecoder decoder({.explicitEncoding = example.encoding, .rejectNul = true});
+    const auto result = decoder.feed(std::span(example.bytes).first(example.length), 0, true, out);
+
+    REQUIRE(result.status == DocumentDecodeStatus::DONE);
+    REQUIRE(result.outputProduced == 1);
+    CHECK(out[0].scalar == U'A');
+  }
+}
