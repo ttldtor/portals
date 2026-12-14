@@ -392,7 +392,6 @@ struct DocumentViewState {
   std::uint64_t anchor{};
   std::uint64_t horizontal{};
   std::uint64_t serial{};
-  std::uint64_t orderedRefreshSerial{}; // Explicit refresh may retry a retained typed head; seek may not.
   std::int64_t rowDelta{};
   bool tail{};
   bool refresh{true};
@@ -453,6 +452,12 @@ struct DocumentPreparation {
   std::optional<std::uint64_t> syntaxErrorOffset;
   std::shared_ptr<const DocumentPreparedFrame> baseFrame;
 };
+
+/** @brief Preserve an ordered head through an explicit UI-thread refresh.
+ * @param state Attached view whose serial already identifies the new refresh.
+ * @param previousSerial Serial immediately before this refresh; an earlier seek supersedes intent.
+ */
+void refreshDocumentRelative(DocumentViewState &state, std::uint64_t previousSerial) noexcept;
 
 ScrollAreaOptions documentScrollOptions();
 std::shared_ptr<const DocumentPreparation> prepareHexDocument(std::shared_ptr<ByteDocumentSource> source,

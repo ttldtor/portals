@@ -1624,12 +1624,14 @@ TEST_CASE("AUTO admission caps the final request and survives repeated same-wind
   f.intent.config.language = DocumentLanguage::POSTGRESQL_LEXICAL;
   f.intent.config.maxAutoHighlightBytes = 5;
   f.intent.config.columnCount = columns ? 2 : 1;
-  f.intent.config.minColumnCells = 4;
-  f.intent.viewport = columns ? CellSize{10, 1} : CellSize{4, 1};
+  f.intent.config.minColumnCells = 2;
+  // Keep four visible cells in both projections so the five-byte admission is reachable.
+  f.intent.viewport = columns ? CellSize{6, 1} : CellSize{4, 1};
   const auto provisional = f.layout();
   REQUIRE_FALSE(provisional->error);
   REQUIRE(provisional->frame);
   CHECK(provisional->frame->status.syntaxAccuracy == DocumentSyntaxAccuracy::PREVIEW);
+  REQUIRE(provisional->frame->status.effectiveColumnCount == (columns ? 2 : 1));
   const auto admitted = f.provider->admittedBytes.load();
   f.intent.kind = detail::DocumentPreparationKind::HIGHLIGHT;
   f.intent.resume = true;

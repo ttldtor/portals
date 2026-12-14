@@ -366,8 +366,7 @@ public:
           return;
         }
         if (state->config.mode == DocumentViewMode::TEXT && state->config.columnCount == 2) {
-          result = queueOrdered(*state, DocumentRelativeUnit::PAGES, amount, scroll.geometry.viewport,
-                                scroll.area.pageOverlap);
+          result = queueOrdered(*state, DocumentRelativeUnit::PAGES, amount, scroll.area.pageOverlap);
 
           return;
         }
@@ -384,8 +383,7 @@ public:
 
       if (command == DocumentNavigation::ROWS || command == DocumentNavigation::PAGES) {
         if (state->config.mode == DocumentViewMode::TEXT && (state->config.columnCount == 2 || !ordered_.empty())) {
-          result =
-            queueOrdered(*state, DocumentRelativeUnit::ROWS, delta, scroll.geometry.viewport, scroll.area.pageOverlap);
+          result = queueOrdered(*state, DocumentRelativeUnit::ROWS, delta, scroll.area.pageOverlap);
         } else {
           result = queueRows(*state, scroll.arranged, scroll.geometry.viewport, delta);
         }
@@ -561,7 +559,7 @@ public:
       return false;
     }
 
-    if (navigationSerial_ != state->serial && (state->orderedRefreshSerial != state->serial || ordered_.empty())) {
+    if (navigationSerial_ != state->serial) {
       clearRelative(state->serial);
     } else {
       restoreRelative();
@@ -674,6 +672,13 @@ public:
     supersede();
     scan_.reset();
     restored_.reset();
+  }
+
+  void refreshRelative(DocumentViewState &state, std::uint64_t previousSerial) noexcept {
+    if (!ordered_.empty()) {
+      presentationReflow(previousSerial, state.serial);
+      state.rowDelta = 0;
+    }
   }
 
   void presentationReflow(std::uint64_t previousSerial, std::uint64_t nextSerial) noexcept {
@@ -866,38 +871,18 @@ private:
   }
 
   std::expected<void, TreeError> queueOrdered(DocumentViewState &state, DocumentRelativeUnit unit, std::int64_t amount,
-                                              CellSize inputViewport, std::uint64_t overlap) {
+                                              std::uint64_t overlap) {
     if (!state.source->capabilities().seekable && amount < 0) {
       return std::unexpected(TreeError::INVALID_ARGUMENT);
     }
 
-    if (unit == DocumentRelativeUnit::PAGES) {
-      const auto layout = documentColumnLayout(inputViewport, state.config);
-      const auto page =
-        static_cast<std::int64_t>(layout.count == 2                                     ? layout.capacity
-                                  : static_cast<std::uint64_t>(layout.height) > overlap ? layout.height - overlap
-                                                                                        : 1);
-
-      if (page <= 0 || amount > std::numeric_limits<std::int64_t>::max() / page ||
-          amount < std::numeric_limits<std::int64_t>::min() / page) {
-        return std::unexpected(TreeError::INVALID_ARGUMENT);
-      }
-    }
-
     const bool sameTarget = navigationSerial_ == state.serial;
-    const bool retainedRefresh = state.orderedRefreshSerial == state.serial && !ordered_.empty();
 
-    if (sameTarget || retainedRefresh) {
+    if (sameTarget) {
       const auto accepted = ordered_.push(unit, amount);
 
       if (!accepted) {
         return accepted;
-      }
-
-      if (retainedRefresh && !sameTarget) {
-        restoreRelative();
-        state.rowDelta = 0;
-        navigationSerial_ = state.serial;
       }
     } else {
       DocumentCommandQueue replacement;
@@ -1124,12 +1109,7 @@ private:
     if (navigationSerial_ != state->serial) {
       dragByteRange_.reset();
 
-      if (state->orderedRefreshSerial == state->serial && !ordered_.empty()) {
-        restoreRelative();
-        navigationSerial_ = state->serial;
-      } else {
-        clearRelative(state->serial);
-      }
+      clearRelative(state->serial);
 
       state->rowDelta = 0;
     }
@@ -1680,6 +1660,12 @@ private:
   bool continuation_{};
   bool closed_{};
 };
+
+void refreshDocumentRelative(DocumentViewState &state, std::uint64_t previousSerial) noexcept {
+  if (state.activity) {
+    std::static_pointer_cast<DocumentActivity>(state.activity)->refreshRelative(state, previousSerial);
+  }
+}
 
 // The fixed FIFO is embedded in the activity's existing metadata reservation.
 static_assert(sizeof(DocumentActivity) + sizeof(DocumentViewState) + sizeof(ui::detail::DocumentSourceData) <

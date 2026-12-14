@@ -334,10 +334,13 @@ std::expected<void, SourceError> refreshDocument(WidgetTree &tree, Node<Document
       result = std::unexpected(SourceError::INVALID_ARGUMENT);
       return;
     }
+    const auto previousSerial = state.serial;
+
     state.refresh = true;
     state.status.preparing = true;
     ++state.serial;
-    state.orderedRefreshSerial = state.serial;
+
+    detail::refreshDocumentRelative(state, previousSerial);
   });
   if (!edited) {
     return std::unexpected(documentTreeError(edited.error()));
