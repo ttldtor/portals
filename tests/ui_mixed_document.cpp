@@ -2245,3 +2245,181 @@ TEST_CASE("one-column final navigation retains its last-full-viewport policy") {
   CHECK(f.frame()->rows.size() == 8);
   CHECK(f.frame()->finalEnd);
 }
+
+TEST_CASE("old two-column EOF does not constrain a pending Home or reveal base") {
+  MixedDocumentViewConfig config;
+
+  config.columnCount = 2;
+  config.minColumnCells = 2;
+  Fixture f(false, config);
+  Fixture reference(false, config);
+
+  f.size = reference.size = {15, 5};
+  f.provider->first = reference.provider->first = "r0\nr1\nr2\nr3\nr4\nr5\nr6\nr7\nr8\nr9\n";
+  f.provider->last = reference.provider->last = "a\nb\nc\n";
+  f.settle();
+  reference.settle();
+  f.input(KeyEvent{.key = InputKey::END});
+  f.settle();
+  REQUIRE(f.frame());
+  REQUIRE(f.frame()->finalEnd);
+  REQUIRE(f.frame()->globalTopRow == 16);
+  bool reveal{};
+  bool page{};
+
+  SUBCASE("Home followed by Down before commit") {
+  }
+  SUBCASE("Home followed by PageDown before commit") {
+    page = true;
+  }
+  SUBCASE("reveal followed by Down before commit") {
+    reveal = true;
+  }
+  SUBCASE("reveal followed by PageDown before commit") {
+    reveal = true;
+    page = true;
+  }
+  const auto absolute = [&](Fixture &fixture) {
+    if (reveal) {
+      take(revealMixedDocument(*fixture.scene, fixture.node,
+                               {fixture.source->resource(), 1, MixedTextPosition{{1, 1}, 0}}));
+    } else {
+      fixture.input(KeyEvent{.key = InputKey::HOME});
+    }
+  };
+
+  absolute(reference);
+  reference.settle();
+  reference.input(KeyEvent{.key = page ? InputKey::PAGE_DOWN : InputKey::DOWN});
+  reference.settle();
+  absolute(f);
+  f.input(KeyEvent{.key = page ? InputKey::PAGE_DOWN : InputKey::DOWN});
+  take(f.app->tree().read(f.node, [&](const MixedDocumentView &view) {
+    const auto &state = detail::MixedViewAccess::state(view);
+
+    CHECK(state.rows == (page ? 8 : 1));
+    CHECK(state.frameNavigationSerial != state.navigationSerial);
+  }));
+  f.settle(64);
+  const auto actual = take(mixedDocumentViewStatus(f.app->tree(), f.node));
+  const auto expected = take(mixedDocumentViewStatus(reference.app->tree(), reference.node));
+
+  REQUIRE(actual.anchor);
+  REQUIRE(expected.anchor);
+  CHECK_FALSE(actual.error);
+  CHECK_FALSE(actual.preparing);
+  CHECK(actual.anchor->position == expected.anchor->position);
+}
+
+TEST_CASE("two-column EOF zero-delta retry recovers an interrupted backward movement") {
+  MixedDocumentViewConfig config;
+
+  config.columnCount = 2;
+  config.minColumnCells = 2;
+  Fixture f(false, config);
+
+  f.size = {15, 5};
+  f.provider->first = "r0\nr1\nr2\nr3\nr4\nr5\nr6\nr7\nr8\nr9\n";
+  f.provider->last = "a\nb\nc\n";
+  f.settle();
+  f.input(KeyEvent{.key = InputKey::END});
+  f.settle();
+  const auto accepted = f.frame();
+
+  REQUIRE(accepted);
+  REQUIRE(accepted->finalEnd);
+  f.provider->failed = true;
+  take(scrollMixedDocument(*f.scene, f.node, -1));
+  f.settle();
+  REQUIRE(take(mixedDocumentViewStatus(f.app->tree(), f.node)).error == SourceError::IO_ERROR);
+  CHECK(f.frame() == accepted);
+  const auto reads = f.provider->reads.load();
+  std::uint64_t failedSerial{};
+
+  take(f.app->tree().read(f.node, [&](const MixedDocumentView &view) {
+    const auto &state = detail::MixedViewAccess::state(view);
+
+    failedSerial = state.serial;
+    CHECK(state.rows == -1);
+  }));
+  f.settle();
+  CHECK(f.provider->reads == reads);
+  f.provider->failed = false;
+  take(scrollMixedDocument(*f.scene, f.node, 0));
+  take(f.app->tree().read(f.node, [&](const MixedDocumentView &view) {
+    CHECK(detail::MixedViewAccess::state(view).serial > failedSerial);
+  }));
+  f.settle(64);
+  const auto status = take(mixedDocumentViewStatus(f.app->tree(), f.node));
+
+  CHECK_FALSE(status.error);
+  CHECK_FALSE(status.preparing);
+  CHECK(status.firstRow == 15);
+  REQUIRE(f.frame());
+  CHECK(f.frame()->rows.size() == 7);
+  CHECK(f.frame()->finalEnd);
+}
+
+TEST_CASE("retained two-column EOF does not discard movement after a column-layout change") {
+  MixedDocumentViewConfig config;
+
+  config.columnCount = 2;
+  config.minColumnCells = 2;
+  Fixture f(false, config);
+
+  f.size = {15, 5};
+  f.provider->first = "r0\nr1\nr2\nr3\nr4\nr5\nr6\nr7\nr8\nr9\n";
+  f.provider->last = "a\nb\nc\n";
+  f.settle();
+  f.input(KeyEvent{.key = InputKey::END});
+  f.settle();
+  REQUIRE(f.frame()->finalEnd);
+  take(setMixedDocumentColumns(*f.scene, f.node, 1));
+  take(scrollMixedDocument(*f.scene, f.node, 1));
+  take(f.app->tree().read(f.node, [](const MixedDocumentView &view) {
+    const auto &state = detail::MixedViewAccess::state(view);
+
+    CHECK(state.rows == 1);
+    CHECK(state.frameNavigationSerial != state.navigationSerial);
+  }));
+  f.settle(64);
+  const auto status = take(mixedDocumentViewStatus(f.app->tree(), f.node));
+
+  CHECK_FALSE(status.error);
+  CHECK_FALSE(status.preparing);
+  CHECK(status.effectiveColumnCount == 1);
+}
+
+TEST_CASE("old two-column EOF does not constrain a pending resized projection") {
+  MixedDocumentViewConfig config;
+
+  config.columnCount = 2;
+  config.minColumnCells = 2;
+  Fixture f(false, config);
+
+  f.size = {15, 5};
+  f.provider->first = "r0\nr1\nr2\nr3\nr4\nr5\nr6\nr7\nr8\nr9\n";
+  f.provider->last = "a\nb\nc\n";
+  f.settle();
+  f.input(KeyEvent{.key = InputKey::END});
+  f.settle();
+  const auto accepted = f.frame();
+
+  REQUIRE(accepted);
+  REQUIRE(accepted->finalEnd);
+  f.size.width = 17;
+  f.pump();
+  REQUIRE(f.executor.job);
+  CHECK(f.frame() == accepted);
+  take(scrollMixedDocument(*f.scene, f.node, 1));
+  take(f.app->tree().read(f.node, [](const MixedDocumentView &view) {
+    CHECK(detail::MixedViewAccess::state(view).rows == 1);
+  }));
+  f.settle(64);
+  const auto status = take(mixedDocumentViewStatus(f.app->tree(), f.node));
+
+  CHECK_FALSE(status.error);
+  CHECK_FALSE(status.preparing);
+  CHECK(status.effectiveColumnCount == 2);
+  CHECK(f.frame()->intent.viewport == CellSize{7, 8});
+}

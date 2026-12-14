@@ -76,6 +76,8 @@ struct MixedViewState {
   // Every input wakes layout; only an absolute command supersedes its target.
   std::uint64_t serial{1};
   std::uint64_t navigationSerial{1};
+  // The accepted frame proves EOF only for this absolute navigation base.
+  std::uint64_t frameNavigationSerial{};
   // Outstanding movement from the committed frame, including the active batch.
   std::int64_t rows{};
   std::optional<MixedAnchor> reveal;

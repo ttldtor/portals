@@ -63,14 +63,27 @@ std::int64_t queuedRows(const MixedViewState &state, std::int64_t rows) noexcept
   return delta > 0 ? std::min(state.rows, cap - delta) + delta : std::max(state.rows, -cap - delta) + delta;
 }
 
+bool currentColumnsAtEnd(const MixedViewState &state) noexcept {
+  if (!state.frame || !state.source || !state.status.finalEnd || state.status.error || state.home || state.tail ||
+      state.reveal || state.frameNavigationSerial != state.navigationSerial ||
+      state.frame->intent.presentation.columnCount != 2 ||
+      state.frame->intent.request.resource != state.source->resource() ||
+      state.frame->intent.request.revision.dataRevision != state.status.revision ||
+      state.frame->intent.width != state.width) {
+    return false;
+  }
+
+  const auto layout = mixedViewLayout(state.size, state.config);
+
+  return state.frame->intent.viewport == layout.flow && state.frame->intent.presentation == layout.presentation;
+}
+
 bool moveRows(MixedViewState &state, std::int64_t rows) noexcept {
   auto next = queuedRows(state, rows);
-  const bool columnsAtEnd = state.frame && state.source && state.status.finalEnd &&
-                            state.frame->intent.presentation.columnCount == 2 &&
-                            state.frame->intent.request.resource == state.source->resource() &&
-                            state.frame->intent.request.revision.dataRevision == state.status.revision;
 
-  if (columnsAtEnd) {
+  // Zero movement is an explicit retry and must always wake preparation. The
+  // retained frame's EOF cannot constrain a new absolute or reflow target.
+  if (rows > 0 && currentColumnsAtEnd(state)) {
     next = std::min<std::int64_t>(0, next);
 
     if (next == state.rows) {
@@ -680,6 +693,7 @@ private:
               frame.intent.viewport == viewport_ && frame.intent.presentation == presentation_ &&
               frame.intent.width == state->width && sameGeometry(frame.intent.geometry, geometry_)) {
             state->frame = completed->step.frame;
+            state->frameNavigationSerial = serial_;
             state->status.anchor = frame.firstAnchor;
             state->status.firstRow = frame.globalTopRow;
             state->status.finalEnd = frame.finalEnd;
@@ -956,6 +970,7 @@ std::expected<void, ManagedError> setMixedDocumentModel(ManagedScene &scene, Nod
     // scene/worker owners keep their immutable resources and ordinary reflow retains.
     if (retention == MixedDocumentFrameRetention::DISCARD) {
       state.frame.reset();
+      state.frameNavigationSerial = 0;
       state.selectedLink.reset();
       state.status.anchor.reset();
       state.status.firstRow.reset();
