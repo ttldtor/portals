@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: BSL-1.0
 #include "ui_action_state.hpp"
 
-#include <portals/ui_menu.hpp>
 #include "dialog_state.hpp"
+#include "menu_bar_state.hpp"
+#include <portals/ui_menu.hpp>
 
 #include <algorithm>
 #include <limits>
@@ -273,9 +274,24 @@ EventReply ActionAccess::routeMenu(ManagedScene &scene, Node<Menu> node, Menu &m
 
   const auto reply = result->handled ? EventReply::HANDLED : EventReply::IGNORED;
 
+  if (result->headerDirection) {
+    Node<Dialog> layer;
+    if (const auto *popup = dynamic_cast<const PopupMenu *>(&menu)) {
+      layer = popup->dialogRoot();
+    }
+    const auto lifetime = std::weak_ptr<const void>(scene.lifetime_);
+    auto switched = MenuBarAccess::finishPopup(scene, layer, result->headerDirection);
+    if (!switched && !lifetime.expired()) {
+      scene.remember(switched.error());
+    }
+    return EventReply::HANDLED;
+  }
+
   if (result->dismiss != Node<Dialog>{}) {
     const auto lifetime = std::weak_ptr<const void>(scene.lifetime_);
-    auto dismissed = scene.dismissDialog(result->dismiss);
+    auto layer = scene.findDialog(result->dismiss);
+    auto dismissed = layer && layer->menuBar != Node<MenuBar>{} ? MenuBarAccess::finishPopup(scene, result->dismiss, 0)
+                                                                : scene.dismissDialog(result->dismiss);
 
     if (!dismissed) {
       if (!lifetime.expired() && !ManagedScene::focusReported(dismissed.error())) {

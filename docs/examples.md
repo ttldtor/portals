@@ -28,6 +28,7 @@ The categories describe the learning path; the source directories remain stable.
 | Basics | [Boolean Switch](switch.md), `portals_switch_example` | Model-backed toggles, read-only policy and concise programmatic assignments. |
 | Basics | [Numeric Slider](sliders.md), `portals_slider_example` | Volume and balance, live previews, Reset and gesture completion. |
 | Basics | [Command desk](menus.md), `portals_commands_example` | One Save command in a menu, a button and a shortcut; an editable draft and a saved caption. No CLI. |
+| Basics | [MenuBar](menu-bar.md), `portals_docs_menu_bar_full` | Horizontal menus, nested Export / Format, narrow-window overflow and two themes. No files are written. |
 | Showcase | [Shipping desk](choices.md), `portals_choices_example` | Editable city choice, full-source popup browsing, delivery selection and dark/light palette changes. No CLI. |
 | Showcase | [Unicode panels](../examples/unicode_panels/main.cpp), `portals_unicode_panels` | Two synthetic file tables with Cyrillic, CJK, emoji and combining text, framed panels and an anchored popup. No filesystem access. See [Unicode qualification](#unicode-panels). |
 | Showcase | [Progress workbench](../examples/progress_workbench/main.cpp), `portals_progress_workbench` | Name a work item, adjust fractional progress, reset or complete it, and record accepted actions in a bounded log. [Gauge command contracts](compact-primitives.md#gauge-ref-commands) explain range errors; F10 exits. |

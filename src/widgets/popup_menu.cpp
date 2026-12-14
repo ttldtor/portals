@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: BSL-1.0
 #include "dialog_detail.hpp"
 #include "frame_text.hpp"
+#include "menu_bar_state.hpp"
 #include <portals/detail/layout_traversal.hpp>
 #include <portals/popup_menu.hpp>
 #include <portals/ui_menu.hpp>
@@ -208,6 +209,19 @@ std::expected<void, TreeError> collect(std::span<const PopupEntry> entries, Popu
 
 struct PopupMenu::State {
   struct Row {
+    Row() = default;
+
+    // MSVC Debug can allocate a proxy inside vector's noexcept move constructor.
+    // Finish checked empty construction before transferring the prepared row.
+    Row(Row &&other) : Row() {
+      source = other.source;
+      metadata = std::move(other.metadata);
+      text = std::move(other.text);
+      children.swap(other.children);
+      visible = other.visible;
+      eligible = other.eligible;
+    }
+
     const PopupEntry *source{};
     std::shared_ptr<const ui::ActionMetadata> metadata;
     std::unique_ptr<GraphemeText> text;
@@ -217,6 +231,22 @@ struct PopupMenu::State {
   };
 
   struct Panel {
+    Panel() = default;
+
+    Panel(const Panel &) = default;
+
+    Panel &operator=(const Panel &) = default;
+
+    // Keep proxy allocation in checked construction, before transferring panel state.
+    Panel(Panel &&other) : Panel() {
+      branch = other.branch;
+      rows.swap(other.rows);
+      selected = other.selected;
+      first = other.first;
+      bounds = other.bounds;
+      width = other.width;
+    }
+
     std::optional<std::size_t> branch;
     std::vector<std::size_t> rows = std::vector<std::size_t>(0);
     std::optional<std::size_t> selected;
@@ -229,6 +259,7 @@ struct PopupMenu::State {
     std::vector<Row> rows = std::vector<Row>(0);
     std::vector<std::size_t> roots = std::vector<std::size_t>(0);
     std::vector<Panel> panels = std::vector<Panel>(0);
+    std::optional<std::size_t> rootGroup;
   };
 
   State(const std::vector<PopupEntry> &source, PopupMenuOptions limits, WidthPolicy width)
@@ -243,6 +274,9 @@ struct PopupMenu::State {
   std::optional<CellRect> anchor;
   std::shared_ptr<ui::detail::PopupLayout> layout;
   bool dirty{true};
+  bool menuBar{};
+  std::optional<std::size_t> rootGroup;
+  std::vector<std::size_t> overflowGroups = std::vector<std::size_t>(0);
 
   static std::size_t firstVisibleRow(const Panel &panel, std::size_t page) {
     if (!panel.selected || !page) {
@@ -363,40 +397,57 @@ struct PopupMenu::State {
       return std::unexpected(appended.error());
     }
 
-    incoming->panels.push_back(panel(*incoming, incoming->roots));
+    std::vector<std::size_t> roots(0), path(0);
 
+    if (menuBar && rootGroup && *rootGroup < incoming->roots.size()) {
+      const auto root = incoming->roots[*rootGroup];
+      incoming->rootGroup = root;
+      incoming->panels.push_back(panel(*incoming, incoming->rows[root].children, root));
+    } else {
+      if (menuBar) {
+        for (auto index : overflowGroups) {
+          if (index < incoming->roots.size()) {
+            roots.push_back(incoming->roots[index]);
+          }
+        }
+      } else {
+        roots = incoming->roots;
+      }
+
+      incoming->panels.push_back(panel(*incoming, roots));
+    }
+
+    // Row identities index the immutable source graph, never a projected panel's ordinal space.
     if (prepared) {
-      for (std::size_t index = 0; index < prepared->panels.size(); ++index) {
-        if (index > 0) {
-          const auto branch = prepared->panels[index].branch;
+      if (prepared->rootGroup) {
+        path.push_back(*prepared->rootGroup);
+      }
 
-          if (!branch || *branch >= incoming->rows.size() || !incoming->rows[*branch].eligible ||
-              !incoming->rows[*branch].visible) {
-            break;
-          }
-
-          const auto &parent = incoming->panels.back();
-
-          if (!parent.selected || parent.rows[*parent.selected] != *branch) {
-            break;
-          }
-
-          incoming->panels.push_back(panel(*incoming, incoming->rows[*branch].children, branch));
-        }
-
-        auto &target = incoming->panels.back();
-        const auto &previous = prepared->panels[index];
-
+      for (const auto &previous : prepared->panels) {
         if (previous.selected && *previous.selected < previous.rows.size()) {
-          const auto identity = previous.rows[*previous.selected];
-          const auto selected = std::ranges::find(target.rows, identity);
-
-          if (selected != target.rows.end() && incoming->rows[identity].eligible) {
-            target.selected = static_cast<std::size_t>(selected - target.rows.begin());
-          }
+          path.push_back(previous.rows[*previous.selected]);
         }
+      }
+    }
 
-        target.first = target.selected ? std::min(previous.first, *target.selected) : 0;
+    std::size_t first{};
+
+    if (incoming->rootGroup) {
+      first = !path.empty() && path.front() == incoming->rootGroup ? 1 : path.size();
+    }
+
+    for (auto index = first; index < path.size(); ++index) {
+      auto &target = incoming->panels.back();
+      const auto selected = std::ranges::find(target.rows, path[index]);
+
+      if (selected == target.rows.end() || !incoming->rows[path[index]].eligible) {
+        break;
+      }
+
+      target.selected = static_cast<std::size_t>(selected - target.rows.begin());
+
+      if (index + 1 < path.size() && incoming->rows[path[index]].source->submenu) {
+        incoming->panels.push_back(panel(*incoming, incoming->rows[path[index]].children, path[index]));
       }
     }
 
@@ -471,10 +522,14 @@ std::expected<void, TreeError> PopupMenu::prepare(WidgetTree &tree, Node<Menu> n
 
   if (!state_->dirty) {
     if (anchor != state_->anchor) {
-      auto invalidated = tree.invalidate(node, Invalidation::LAYOUT);
-
-      if (!invalidated) {
-        return invalidated;
+      // The owned bar's PopupLayer computes rootOffset from this anchor during the
+      // same layout pass. Its dialog already invalidated layout when moving the anchor.
+      // Invalidating again after that pass revokes the fresh host geometry and oscillates.
+      if (!state_->menuBar || !state_->layout) {
+        auto invalidated = tree.invalidate(node, Invalidation::LAYOUT);
+        if (!invalidated) {
+          return invalidated;
+        }
       }
 
       state_->anchor = anchor;
@@ -885,6 +940,8 @@ std::expected<Menu::Input, TreeError> PopupMenu::input(WidgetTree &tree, Node<Me
         incoming.pop_back();
       } else if (cancel) {
         result.dismiss = layer_;
+      } else if (state_->menuBar) {
+        result.headerDirection = -1;
       }
 
       result.handled = true;
@@ -898,6 +955,8 @@ std::expected<Menu::Input, TreeError> PopupMenu::input(WidgetTree &tree, Node<Me
         } else if (activate) {
           result.action = row.source->action;
           result.dismiss = layer_;
+        } else if (right && incoming.size() == 1 && state_->menuBar) {
+          result.headerDirection = 1;
         }
       }
 
@@ -924,6 +983,142 @@ std::expected<Menu::Input, TreeError> PopupMenu::input(WidgetTree &tree, Node<Me
 } // namespace portals
 
 namespace portals::ui::detail {
+std::expected<void, TreeError> validatePopupEntries(std::span<const PopupEntry> entries, PopupMenuOptions options,
+                                                    WidthPolicy width) {
+  if (!options.maxEntries || options.maxEntries > static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max()) ||
+      !options.maxDepth || options.maxDepth > 32 || options.maximumPanelSize.width <= 0 ||
+      options.maximumPanelSize.height <= 0 || options.panelGap < 0 ||
+      options.panelGap > options.maximumPanelSize.width) {
+    return std::unexpected(TreeError::INVALID_ARGUMENT);
+  }
+
+  std::vector<ActionRef> leaves(0);
+  std::size_t count{};
+  return portals::collect(entries, options, leaves, count, 1, width);
+}
+
+std::expected<void, TreeError> MenuBarAccess::groups(const PopupMenu &popup, std::vector<MenuBarGroup> &result) try {
+  if (popup.state_->prepared) {
+    for (auto index : popup.state_->prepared->roots) {
+      const auto &row = popup.state_->prepared->rows[index];
+      result.push_back({row.visible, row.eligible});
+    }
+  }
+  return {};
+} catch (const std::bad_alloc &) {
+  return std::unexpected(TreeError::NO_MEMORY);
+}
+
+std::optional<std::size_t> MenuBarAccess::logicalGroup(const PopupMenu &popup) noexcept {
+  const auto &state = *popup.state_;
+
+  if (state.rootGroup) {
+    return state.rootGroup;
+  }
+
+  if (state.prepared && state.prepared->panels.size() > 1) {
+    const auto &panel = state.prepared->panels.front();
+
+    if (panel.selected) {
+      const auto root = std::ranges::find(state.prepared->roots, panel.rows[*panel.selected]);
+
+      if (root != state.prepared->roots.end()) {
+        return static_cast<std::size_t>(root - state.prepared->roots.begin());
+      }
+    }
+  }
+
+  return {};
+}
+
+bool MenuBarAccess::opaqueHit(const PopupMenu &popup, CellPoint point) noexcept {
+  const auto &state = *popup.state_;
+  return state.prepared && state.bounds.contains(point) &&
+         std::ranges::any_of(state.prepared->panels, [&](const auto &panel) {
+           return panel.bounds.contains(point);
+         });
+}
+
+std::expected<void, TreeError> MenuBarAccess::project(PopupMenu &popup, std::optional<std::size_t> group,
+                                                      std::span<const std::size_t> overflow, bool preserve,
+                                                      bool *changed, std::optional<std::size_t> expand) try {
+  auto &state = *popup.state_;
+  if (changed) {
+    *changed = false;
+  }
+
+  if (state.menuBar && state.rootGroup == group && std::ranges::equal(state.overflowGroups, overflow) && preserve) {
+    return {};
+  }
+
+  std::vector<std::size_t> incomingOverflow(overflow.begin(), overflow.end());
+  const auto previousGroup = state.rootGroup;
+  const auto previousMode = state.menuBar;
+  auto previous = std::move(state.prepared);
+  state.menuBar = true;
+  state.rootGroup = group;
+  state.overflowGroups.swap(incomingOverflow);
+
+  if (preserve) {
+    state.prepared = std::move(previous);
+  }
+
+  auto restore = [&] {
+    state.rootGroup = previousGroup;
+    state.menuBar = previousMode;
+    state.overflowGroups.swap(incomingOverflow);
+
+    if (!preserve) {
+      state.prepared = std::move(previous);
+    }
+  };
+
+  try {
+    auto incoming = state.build(popup.text().policy());
+
+    if (!incoming) {
+      restore();
+      return std::unexpected(incoming.error());
+    }
+
+    if (!(*incoming)->panels.front().selected) {
+      restore();
+      return std::unexpected(TreeError::INVALID_ARGUMENT);
+    }
+
+    if (expand && !group && *expand < (*incoming)->roots.size()) {
+      const auto rootId = (*incoming)->roots[*expand];
+      auto &panel = (*incoming)->panels.front();
+      const auto selected = std::ranges::find(panel.rows, rootId);
+      if (selected != panel.rows.end() && (*incoming)->rows[rootId].eligible) {
+        panel.selected = static_cast<std::size_t>(selected - panel.rows.begin());
+        (*incoming)->panels.push_back(PopupMenu::State::panel(**incoming, (*incoming)->rows[rootId].children, rootId));
+      } else {
+        restore();
+        return std::unexpected(TreeError::INVALID_ARGUMENT);
+      }
+    }
+
+    if (state.layout) {
+      const auto &root = (*incoming)->panels.front();
+      state.layout->rootSize = {
+        root.width, static_cast<std::int32_t>(std::min<std::size_t>(
+                      root.rows.size() + 2, static_cast<std::size_t>(state.options.maximumPanelSize.height)))};
+    }
+
+    state.prepared = std::move(*incoming);
+    if (changed) {
+      *changed = true;
+    }
+    return {};
+  } catch (...) {
+    restore();
+    throw;
+  }
+} catch (const std::bad_alloc &) {
+  return std::unexpected(TreeError::NO_MEMORY);
+}
+
 std::expected<void, ManagedError> ActionAccess::popupLayout(ManagedScene &scene, Node<PopupMenu> node,
                                                             std::shared_ptr<ui::detail::PopupLayout> layout) {
   auto bound = scene.app_.tree().edit(node, [&](PopupMenu &menu) {

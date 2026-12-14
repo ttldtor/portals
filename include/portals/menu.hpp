@@ -46,6 +46,7 @@ protected:
   /// @cond INTERNAL
   // Built-in PopupMenu override glue, not a public extension interface.
   friend struct ui::detail::ActionAccess;
+  friend struct ui::detail::MenuBarAccess;
   friend class ManagedScene;
   struct Prepared;
 
@@ -54,6 +55,7 @@ protected:
     std::optional<ui::ActionRef> action;
     ui::ActionInvocation invocation;
     Node<Dialog> dismiss; ///< Optional existing scope to close before action invocation.
+    int headerDirection{}; ///< Private MenuBar root-navigation intent; zero for standalone menus.
   };
 
   virtual std::expected<void, TreeError> prepare(WidgetTree &, Node<Menu>, WidthPolicy);

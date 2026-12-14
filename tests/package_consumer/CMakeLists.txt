@@ -1641,6 +1641,33 @@ endif()
 add_test(NAME consumer.raster COMMAND portals_raster_consumer)
 set_tests_properties(consumer.raster PROPERTIES TIMEOUT 15)
 
+add_executable(portals_menu_bar_consumer menu_bar.cpp)
+target_link_libraries(portals_menu_bar_consumer PRIVATE portals::core)
+set_target_properties(portals_menu_bar_consumer PROPERTIES CXX_EXTENSIONS OFF)
+if(WIN32)
+  target_sources(portals_menu_bar_consumer PRIVATE no_dialogs.cpp)
+endif()
+if(MSVC)
+  target_compile_options(portals_menu_bar_consumer PRIVATE /utf-8)
+endif()
+add_test(NAME consumer.menu-bar COMMAND portals_menu_bar_consumer)
+set_tests_properties(consumer.menu-bar PROPERTIES TIMEOUT 20)
+foreach(pair IN ITEMS "portals_docs_menu_bar_consumer;docs/examples/guide_menu_bar.cpp"
+                      "portals_menu_bar_resource_guide_consumer;docs/examples/guide_menu_bar_resource.cpp"
+                      "portals_menu_bar_full_consumer;examples/menu_bar/main.cpp")
+  list(GET pair 0 target)
+  list(GET pair 1 source)
+  add_executable(${target} ${source})
+  target_link_libraries(${target} PRIVATE portals::core)
+  set_target_properties(${target} PROPERTIES CXX_EXTENSIONS OFF)
+  if(WIN32)
+    target_sources(${target} PRIVATE no_dialogs.cpp)
+  endif()
+  if(MSVC)
+    target_compile_options(${target} PRIVATE /utf-8)
+  endif()
+endforeach()
+
 # Keep this block last: package_fixture.cmake extracts its tail into an isolated project.
 # Snapshot all declarations at the end of directory processing.
 function(portalsDefinePackageGroups)

@@ -161,6 +161,89 @@ jobs:
                   raise SystemExit(f'Selected CTest registrations differ: expected={expected}, observed={selected}')
               command += ['-R', pattern]
           subprocess.run(command, check=True)
+      - name: Retain completed package evidence and release fixture disk
+        if: success() && runner.os == 'Linux' && needs.changes.outputs.native_profile == 'full'
+        shell: python
+        env:
+          BUILD_PRESET: ${{ matrix.preset }}
+        run: |
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import re
+          import shutil
+
+          workspace = Path(os.environ['GITHUB_WORKSPACE']).resolve(strict=True)
+          if workspace != Path.cwd().resolve() or os.environ['BUILD_PRESET'] != 'linux-gcc-debug':
+              raise RuntimeError('Unexpected native workspace or preset')
+          build = (workspace / 'build' / os.environ['BUILD_PRESET']).resolve(strict=True)
+          if not build.is_relative_to(workspace / 'build'):
+              raise RuntimeError('Native build resolves outside its workspace')
+          markers = sorted(build.glob('portals.package-install-*.ready.built'))
+          if not markers:
+              raise RuntimeError('No completed package fixture state found')
+          fixtures = []
+          for marker in markers:
+              ready = marker.with_suffix('')
+              if marker.is_symlink() or ready.is_symlink() or not marker.is_file() or not ready.is_file():
+                  raise RuntimeError('Package state must be a regular file')
+              state = marker.read_text(encoding='utf-8').splitlines()
+              if len(state) != 2 or state != ready.read_text(encoding='utf-8').splitlines():
+                  raise RuntimeError('Completed package state does not match preparation')
+              consumer = Path(state[1])
+              fixture = consumer.parent
+              if (not consumer.is_absolute() or consumer.name != 'consumer build' or fixture.is_symlink()
+                      or fixture.resolve(strict=True).parent != build
+                      or not re.fullmatch(r'package-install-(Debug|Release)-[0-9a-f]{12}', fixture.name)):
+                  raise RuntimeError('Package cleanup target is not an owned fixture')
+              fixtures.append((fixture, ready, marker))
+          if len({fixture.resolve() for fixture, _, _ in fixtures}) != len(fixtures):
+              raise RuntimeError('Duplicate package cleanup target')
+
+          timings = build / 'build-timings'
+          if timings.is_symlink() or timings.resolve(strict=True).parent != build:
+              raise RuntimeError('Native evidence resolves outside its build')
+          evidence = timings / 'completed-packages'
+          evidence.mkdir(parents=True, exist_ok=False)
+          receipt = {'schema': 1, 'source': os.environ['GITHUB_SHA'], 'preset': os.environ['BUILD_PRESET'],
+                     'free_before_bytes': shutil.disk_usage(workspace).free, 'removed': []}
+          names = {'.ninja_log', 'compile_commands.json', 'CMakeCache.txt', 'LastTest.log', 'LastTestsFailed.log'}
+          for fixture, ready, marker in fixtures:
+              saved = evidence / fixture.name
+              saved.mkdir()
+              files = 0
+              logical_bytes = 0
+              metadata_files = 0
+              archives = []
+              for directory, _, filenames in os.walk(fixture, followlinks=False):
+                  for name in filenames:
+                      path = Path(directory) / name
+                      if path.is_symlink() or not path.is_file():
+                          continue
+                      files += 1
+                      logical_bytes += path.stat().st_size
+                      if name in names:
+                          target = saved / path.relative_to(fixture)
+                          target.parent.mkdir(parents=True, exist_ok=True)
+                          shutil.copy2(path, target)
+                          metadata_files += 1
+                      if path.suffix == '.a' and 'relocated package é' in path.parts:
+                          with path.open('rb') as stream:
+                              digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+                          archives.append({'path': path.relative_to(fixture).as_posix(), 'sha256': digest})
+              shutil.copy2(ready, saved / ready.name)
+              shutil.copy2(marker, saved / marker.name)
+              entry = {'path': fixture.relative_to(workspace).as_posix(), 'files': files,
+                  'logical_bytes': logical_bytes, 'metadata_files': metadata_files, 'sdk_archives': archives}
+              (saved / 'fixture.json').write_text(json.dumps(entry, indent=2) + '\n', encoding='utf-8')
+              shutil.rmtree(fixture)
+              ready.unlink()
+              marker.unlink()
+              receipt['removed'].append(entry)
+          receipt['free_after_bytes'] = shutil.disk_usage(workspace).free
+          (evidence / 'receipt.json').write_text(json.dumps(receipt, indent=2) + '\n', encoding='utf-8')
+          print(json.dumps(receipt))
       - name: Configure standalone consumer
         if: needs.changes.outputs.native_profile == 'full'
         run: cmake -S examples/consumer -B build/consumer -G Ninja -DCMAKE_BUILD_TYPE=Debug

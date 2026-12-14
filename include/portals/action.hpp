@@ -5,6 +5,10 @@
 #include <portals/input.hpp>
 #include <portals/widget.hpp>
 
+namespace portals::ui::detail {
+struct MenuBarAccess;
+}
+
 namespace portals {
 /** @brief Frontend-independent commands; text and paste remain distinct data events. */
 enum class Action {
@@ -391,6 +395,7 @@ public:
 
 private:
   friend class ManagedScene;
+  friend struct ui::detail::MenuBarAccess;
   friend struct detail::RowTreeAccess;
   friend struct detail::EventRouterAccess;
   std::uint64_t focusGeneration() const noexcept;

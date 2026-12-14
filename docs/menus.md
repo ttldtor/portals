@@ -40,8 +40,8 @@ example, `minWidth(12)` and `maxWidth(32)` bound the complete framed block,
 including its border. Short captions stay compact; longer captions grow the block
 up to its cap. See [sizing modes and bounds](compact-primitives.md).
 It starts visible and
-does not open a popup. A menu bar, nested menus and a searchable command palette
-are outside this API.
+does not open a popup. Use [MenuBar](menu-bar.md) for a horizontal application menu and the PopupMenu
+API below for nested choices. A searchable command palette is outside this API.
 
 ## Share state and presentation
 

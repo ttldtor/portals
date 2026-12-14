@@ -89,6 +89,7 @@ public:
 
 private:
   friend struct ui::detail::ActionAccess;
+  friend struct ui::detail::MenuBarAccess;
   struct State;
   std::unique_ptr<State> state_;
   Node<Dialog> layer_;

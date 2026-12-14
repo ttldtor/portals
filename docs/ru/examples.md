@@ -33,6 +33,7 @@
 | Основы | [Булев Switch](switch.md), `portals_switch_example` | Модель, readOnly и короткие программные присваивания. |
 | Основы | [Числовой Slider](sliders.md), `portals_slider_example` | Громкость и баланс, live preview, Reset и завершение жеста. |
 | Основы | [Command desk](menus.md), `portals_commands_example` | Одна команда Save в меню, кнопке и сочетании клавиш; редактируемый черновик и сохранённая подпись. Без CLI. |
+| Основы | [MenuBar](menu-bar.md), `portals_docs_menu_bar_full` | Горизонтальная строка, Export / Format, переполнение узкого окна и две темы. Файлы не записываются. |
 | Витрина | [Служба доставки](choices.md), `portals_choices_example` | Редактируемый выбор города, просмотр всего источника, способ доставки и смена тёмной/светлой палитры. Без CLI. |
 | Витрина | [Unicode-панели](../../examples/unicode_panels/main.cpp), `portals_unicode_panels` | Две таблицы искусственных имён с кириллицей, CJK, emoji и комбинируемыми символами, рамки и привязанная всплывающая панель. Без доступа к файлам. [Проверка Unicode](#unicode-panels-ru). |
 | Пользователь | [Журнал прогресса](../../examples/progress_workbench/main.cpp), `portals_progress_workbench` | Название работы, дробные шаги, сброс и завершение, запись принятых действий в ограниченный журнал. [Контракты команд Gauge](compact-primitives.md#gauge-ref-commands-ru) объясняют ошибки диапазона; F10 завершает приложение. |

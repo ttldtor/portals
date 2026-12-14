@@ -4,7 +4,10 @@
 
 #include <portals/dialog.hpp>
 
-namespace portals { class Menu; }
+namespace portals {
+class Menu;
+class MenuBar;
+} // namespace portals
 
 namespace portals::ui::detail {
 struct SceneActivity;
@@ -40,6 +43,7 @@ struct DialogRecord {
   Node<Widget> anchor;
   Node<Widget> initialFocus;
   Node<Menu> popupMenu; ///< Optional logical popup plane; ordinary dialogs retain their existing policy.
+  Node<MenuBar> menuBar; ///< Optional body owner; only its own top activation admits header input.
   DialogOptions options;
   std::uint64_t activationRevision{};
   std::uint64_t normalizedInputGeneration{};

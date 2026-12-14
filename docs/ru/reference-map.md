@@ -52,6 +52,7 @@
 - [Индексированные подсказки](live-search.md), [валидация полей](form-fields.md), [формы текущей записи](model-forms.md).
 - [Выбор из модели](choices.md): ComboBox и DropDown.
 - [Меню](menus.md): общие команды с выбором клавиатурой и мышью.
+- [MenuBar](menu-bar.md): горизонтальная строка, переполнение и общие действия.
 - [Виртуальные списки](virtual-list.md), [виртуальные таблицы](virtual-table.md), [интерактивные виртуальные строки](virtual-rows.md).
 - [Прокрутка обычного содержимого](scroll-controls.md), [виртуальных данных](scroll.md).
 - [Подсказки](tooltips.md), [Диалоги](dialogs.md), [уведомления](notifications.md), [подсказки клавиш](key-help.md).

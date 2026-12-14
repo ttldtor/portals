@@ -9,6 +9,7 @@
 #include <portals/ui_layout.hpp>
 #include <portals/ui_masked_input.hpp>
 #include <portals/ui_menu.hpp>
+#include <portals/ui_menu_bar.hpp>
 #include <portals/ui_modifiers.hpp>
 #include <portals/ui_password_controls.hpp>
 #include <portals/ui_primitives.hpp>
@@ -126,6 +127,60 @@ public:
       });
   }
 
+  /** @brief Bind a code-owned horizontal menu graph to a loaded body control.
+   * @param name Unique case-sensitive resource type name copied now.
+   * @param reference Unified observing bar slot, published only after companion finalization.
+   * @param groups Finite structural groups copied now; caller span storage is not retained.
+   * @param options Code-owned immutable bounds and behavior; copying may allocate.
+   * @return Registration result; group/header/graph bounds are checked before deep copying.
+   * Invalid graph/options reject registration; action attachment errors retain their checked
+   * recipe cause at prepare. Capture construction/allocation may throw.
+   * Resources set ordinary presentation only, never commands, callbacks or group structure.
+   */
+  std::expected<void, SceneResourceErrorCode> menuBar(std::string_view name, Ref<MenuBar> reference,
+                                                      std::span<const PopupEntry> groups,
+                                                      const MenuBarOptions &options = {}) {
+    if (options.maxGroups == 0 || options.maxHeaderBytes == 0) {
+      return std::unexpected(SceneResourceErrorCode::INVALID_LIMIT);
+    }
+    if (groups.size() > options.maxGroups) {
+      return std::unexpected(SceneResourceErrorCode::NODE_LIMIT);
+    }
+
+    const auto valid = detail::validateMenuBarEntries(groups, options, {});
+
+    if (!valid) {
+      switch (valid.error()) {
+      case TreeError::NO_MEMORY:
+        return std::unexpected(SceneResourceErrorCode::NO_MEMORY);
+      case TreeError::NODE_LIMIT:
+        return std::unexpected(SceneResourceErrorCode::NODE_LIMIT);
+      case TreeError::DEPTH_LIMIT:
+        return std::unexpected(SceneResourceErrorCode::DEPTH_LIMIT);
+      default:
+        return std::unexpected(SceneResourceErrorCode::INVALID_VALUE);
+      }
+    }
+
+    auto declarations = std::make_shared<Description<MenuBar>>(ui::menuBar(groups, options));
+    std::vector<PopupEntry> owning(groups.begin(), groups.end());
+
+    return add<MenuBar>(
+      name,
+      [reference, owning = std::move(owning), options, declarations](SceneResourceArguments) -> Description<MenuBar> {
+        // Retain cold action declarations even when registration's local ActionSet has returned.
+        (void)declarations;
+        return ui::menuBar(reference, std::span<const PopupEntry>(owning), options);
+      });
+  }
+
+  /** @copydoc menuBar(std::string_view, Ref<MenuBar>, std::span<const PopupEntry>, const MenuBarOptions &) */
+  std::expected<void, SceneResourceErrorCode> menuBar(std::string_view name, Ref<MenuBar> reference,
+                                                      std::initializer_list<PopupEntry> groups,
+                                                      const MenuBarOptions &options = {}) {
+    return menuBar(name, std::move(reference), std::span(groups.begin(), groups.size()), options);
+  }
+
   /** @brief Register the safe builtin recipe adapters without mounting anything. */
   SceneResourceRegistry();
 
@@ -240,7 +295,7 @@ private:
     entry.declaredHost = std::derived_from<T, OverlayHost>;
     entry.declaredChoice = std::derived_from<T, ComboBox>;
     entry.declaredRadio = std::same_as<T, RadioGroup>;
-    if constexpr (std::same_as<T, RadioGroup>) {
+    if constexpr (std::same_as<T, RadioGroup> || std::same_as<T, MenuBar>) {
       entry.text = false;
     }
     entry.unknownDialog = std::same_as<T, Widget>;
@@ -519,6 +574,73 @@ struct SceneResourceOptions {
   SceneResourceFormat format{
     SceneResourceFormat::LEGACY};           ///< Explicit grammar; ordinary resources retain their syntax.
   std::optional<ControlContext> controls{}; ///< Local immutable snapshot; absent inherits the containing scene context.
+
+  /** @brief Bind a horizontal menu and retain the first checked registration failure.
+   * @param name Unique owning registry name. @param reference Unified observing bar slot.
+   * @param groups Code-owned structural graph copied within the checked boundary.
+   * @param options Immutable finite configuration borrowed only during this call.
+   * @return This configuration. Registration/capture allocation uses NO_MEMORY; other
+   * exceptions use FACTORY/CALLBACK_FAILED. Caller argument evaluation may still throw.
+   * A sticky failure prevents subsequent factories, file reads and terminal entry.
+   */
+  SceneResourceOptions &menuBar(std::string_view name, Ref<MenuBar> reference, std::span<const PopupEntry> groups,
+                                const MenuBarOptions &options = {}) & noexcept {
+    if (registration.failure_) {
+      return *this;
+    }
+    try {
+      const auto added = registry.menuBar(name, std::move(reference), groups, options);
+      if (!added) {
+        auto cause = TreeError::INVALID_ARGUMENT;
+
+        switch (added.error()) {
+        case SceneResourceErrorCode::NO_MEMORY:
+          cause = TreeError::NO_MEMORY;
+          break;
+        case SceneResourceErrorCode::NODE_LIMIT:
+          cause = TreeError::NODE_LIMIT;
+          break;
+        case SceneResourceErrorCode::DEPTH_LIMIT:
+          cause = TreeError::DEPTH_LIMIT;
+          break;
+        default:
+          break;
+        }
+
+        registration.failure_ = std::pair{added.error(), cause};
+      }
+    } catch (const std::bad_alloc &) {
+      registration.failure_ = std::pair{SceneResourceErrorCode::NO_MEMORY, TreeError::NO_MEMORY};
+    } catch (...) {
+      registration.failure_ = std::pair{SceneResourceErrorCode::FACTORY, TreeError::CALLBACK_FAILED};
+    }
+    return *this;
+  }
+
+  /** @copydoc menuBar(std::string_view, Ref<MenuBar>, std::span<const PopupEntry>, const MenuBarOptions &) & */
+  SceneResourceOptions &menuBar(std::string_view name, Ref<MenuBar> reference, std::initializer_list<PopupEntry> groups,
+                                const MenuBarOptions &options = {}) & noexcept {
+    return menuBar(name, std::move(reference), std::span(groups.begin(), groups.size()), options);
+  }
+
+  /** @brief Bind a horizontal menu on a temporary configuration without copying the registry.
+   * @param name Unique owning registry name. @param reference Observing bar slot.
+   * @param groups Code-owned structural graph copied now. @param options Borrowed immutable settings.
+   * @return This rvalue with the same sticky checked-error contract as the lvalue overload.
+   */
+  SceneResourceOptions &&menuBar(std::string_view name, Ref<MenuBar> reference, std::span<const PopupEntry> groups,
+                                 const MenuBarOptions &options = {}) && noexcept {
+    menuBar(name, std::move(reference), groups, options);
+    return std::move(*this);
+  }
+
+  /** @copydoc menuBar(std::string_view, Ref<MenuBar>, std::span<const PopupEntry>, const MenuBarOptions &) && */
+  SceneResourceOptions &&menuBar(std::string_view name, Ref<MenuBar> reference,
+                                 std::initializer_list<PopupEntry> groups,
+                                 const MenuBarOptions &options = {}) && noexcept {
+    menuBar(name, std::move(reference), std::span(groups.begin(), groups.size()), options);
+    return std::move(*this);
+  }
 
   /** @brief Bind a loaded popup and retain the first registration failure for checked prepare/runApp.
    * @param name Unique case-sensitive resource type name copied now.

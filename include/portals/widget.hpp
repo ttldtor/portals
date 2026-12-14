@@ -16,6 +16,7 @@
 namespace portals {
 namespace ui::detail {
 struct NamedAccess;
+struct MenuBarAccess;
 }
 
 namespace detail {
@@ -576,6 +577,7 @@ public:
 
 private:
   friend struct detail::LayoutTraversalAccess;
+  friend struct ui::detail::MenuBarAccess;
   friend struct detail::RowTreeAccess;
   friend class EventRouter;
   friend class RadioGroup;

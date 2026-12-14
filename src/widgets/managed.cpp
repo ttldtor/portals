@@ -3,6 +3,7 @@
 #include "key_binding_state.hpp"
 #include "line_edit_source.hpp"
 #include "managed_error_helpers.hpp"
+#include "menu_bar_state.hpp"
 #include "message_box_state.hpp"
 #include "scroll_preparation_state.hpp"
 #include <portals/detail/setup_failure.hpp>
@@ -2682,6 +2683,15 @@ std::expected<void, TreeError> ManagedScene::prepare(Application &app, CellSize)
     return actions;
   }
 
+  const auto menuBarLifetime = std::weak_ptr(lifetime_);
+  auto bars = ui::detail::MenuBarAccess::prepare(*this);
+  if (!bars) {
+    return bars;
+  }
+  if (menuBarLifetime.expired() || closed_) {
+    return {};
+  }
+
   auto selector = prepareThemeSelector();
   if (!selector) {
     return std::unexpected(bridge(selector.error()));
@@ -3035,6 +3045,17 @@ std::expected<void, TreeError> ManagedScene::prepareViews(Application &app, cons
     return app_.tree().invalidate(app_.root(), Invalidation::LAYOUT);
   }
 
+  auto menuPending = ui::detail::MenuBarAccess::preparePending(*this);
+  if (lifetime.expired() || closed_) {
+    return {};
+  }
+  if (!menuPending) {
+    return std::unexpected(menuPending.error());
+  }
+  if (*menuPending) {
+    return app_.tree().invalidate(app_.root(), Invalidation::LAYOUT);
+  }
+
   if (tooltips_) {
     auto before = app_.tree().geometryRevision();
 
@@ -3074,6 +3095,10 @@ std::expected<void, TreeError> ManagedScene::prepareViews(Application &app, cons
 
   preparing_ = true;
 
+  auto menuBars = ui::detail::MenuBarAccess::prepare(*this);
+  if (!menuBars) {
+    return menuBars;
+  }
   auto dialogs = prepareDialogs();
   if (!dialogs) {
     remember(error(ManagedPhase::PREPARE, root_, dialogs.error()));
@@ -3158,6 +3183,11 @@ std::expected<bool, TreeError> ManagedScene::input(Application &app, const Input
   }
 
   try {
+    auto menu = ui::detail::MenuBarAccess::input(*this, event);
+    if (!menu || *menu) {
+      return menu;
+    }
+
     auto tips = tooltipInput(event);
 
     if (!tips) {

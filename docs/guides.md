@@ -27,6 +27,7 @@ The [first application](first-application.md) develops a quick-note form in four
 | Change the palette | [Themes](themes-guide.md) |
 | Load a scene from text or a file | [Scene loading](scene-loading-guide.md) |
 | Connect events and state | [Bindings and events](bindings-guide.md) |
+| Add horizontal application menus | [MenuBar](menu-bar.md) |
 | Bind numbers, records and live captions | [Value models](value-models.md) |
 | Edit the selected model record | [Record edit sessions](record-edit.md), [typed forms](model-forms.md) |
 | Arrange controls | [Layout](layout.md) |

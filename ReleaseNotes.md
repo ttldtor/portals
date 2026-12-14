@@ -5,6 +5,16 @@ planned work is not included. An **Unreleased** heading has no publication date.
 
 ## Unreleased
 
+### Added
+
+- MenuBar presents shared actions in a horizontal row with nested popup menus,
+  explicit keyboard activation, pointer switching and accessible narrow-window
+  overflow. Declarative and loaded scenes share the same Ref and action graph.
+  Complete runnable examples include two themes. Update the library and consumers
+  together; the standalone PopupMenu behavior remains available.
+
+### Fixed
+
 - Keep naming checks limited to affected sources when C++ changes include release
   notes or Markdown documentation; retain dependency and unknown-input safeguards.
 

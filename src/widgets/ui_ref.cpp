@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: BSL-1.0
 #include "line_edit_source.hpp"
 #include "managed_error_helpers.hpp"
+#include "menu_bar_state.hpp"
 #include <portals/detail/line_edit_text.hpp>
 #include <portals/detail/setup_failure.hpp>
 #include <portals/message_box.hpp>
@@ -90,6 +91,31 @@ ManagedError textFailure(Node<Widget> node, TextValueError cause) {
 
 /** @brief Checked bridge to existing scene ownership and standard retained setters. */
 struct RefAccess {
+  static EditorCommandResult activateMenuBar(const std::shared_ptr<RefTarget> &target, std::source_location origin) {
+    auto owner = eventScene(target);
+    auto collector =
+      target && target->owner == std::this_thread::get_id() ? target->lifetime : std::weak_ptr<const void>{};
+    std::expected<void, ManagedError> result;
+
+    try {
+      if (!owner) {
+        result = std::unexpected(owner.error());
+      } else {
+        auto current = MenuBarAccess::record(**owner, target->node);
+        result = current ? MenuBarAccess::activate(*current) : std::unexpected(current.error());
+      }
+    } catch (const std::bad_alloc &) {
+      result = std::unexpected(ManagedError{ManagedPhase::INPUT, {}, TreeError::NO_MEMORY, {}, {}});
+    }
+
+    if (!result) {
+      report(result.error(), target, "MenuBar.activate", {}, "MenuBar", origin);
+    }
+
+    return EditorCommandResult(result ? std::expected<void, TreeError>{} : std::unexpected(bridge(result.error())),
+                               std::move(collector), !result && ManagedScene::focusReported(result.error()));
+  }
+
   static WidgetTree &tree(ManagedScene &scene) {
     return scene.app_.tree();
   }
@@ -760,6 +786,55 @@ connectDelivery(const std::shared_ptr<RefTarget> &target, DeliveryCallback callb
 
 EditorCommandResult activateButton(const std::shared_ptr<RefTarget> &target, std::source_location origin) {
   return RefAccess::activate(target, origin);
+}
+
+EditorCommandResult activateMenuBar(const std::shared_ptr<RefTarget> &target, std::source_location origin) {
+  return RefAccess::activateMenuBar(target, origin);
+}
+
+std::expected<bool, ManagedError> menuBarActivated(const std::shared_ptr<RefTarget> &target, bool dropdown) {
+  auto owner = eventScene(target);
+  if (!owner) {
+    return std::unexpected(owner.error());
+  }
+  auto current = MenuBarAccess::record(**owner, target->node);
+  if (!current) {
+    return std::unexpected(current.error());
+  }
+  if (dropdown) {
+    return MenuBarAccess::opened(*current);
+  }
+  auto eligible = RefAccess::tree(**owner).inputEligible(target->node);
+  if (!eligible) {
+    return std::unexpected(ManagedError{ManagedPhase::INPUT, target->node.id(), eligible.error(), {}, {}});
+  }
+  if (!*eligible) {
+    return false;
+  }
+  return (*current)->armed;
+}
+
+DialogCommandResult menuBarCommand(const std::shared_ptr<RefTarget> &target, std::optional<std::size_t> index,
+                                   bool dismiss, std::source_location origin) {
+  auto owner = eventScene(target);
+  std::expected<void, ManagedError> result;
+  try {
+    if (!owner) {
+      result = std::unexpected(owner.error());
+    } else {
+      auto current = MenuBarAccess::record(**owner, target->node);
+      result = !current  ? std::expected<void, ManagedError>(std::unexpected(current.error()))
+               : dismiss ? MenuBarAccess::dismiss(*current)
+                         : MenuBarAccess::open(*current, index);
+    }
+  } catch (const std::bad_alloc &) {
+    result = std::unexpected(ManagedError{ManagedPhase::INPUT, {}, TreeError::NO_MEMORY, {}, {}});
+  }
+
+  if (!result && !RefAccess::focusReported(result.error())) {
+    RefAccess::reportDialog(result.error(), target, dismiss ? "MenuBar.dismiss" : "MenuBar.open", origin);
+  }
+  return RefAccess::dialogResult(std::move(result));
 }
 
 std::expected<PropertyUpdate<bool>, ManagedError> failedChecked(std::shared_ptr<RefTarget> target, ManagedError failure,
