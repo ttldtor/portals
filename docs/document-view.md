@@ -493,6 +493,22 @@ window without claiming global alignment; it does not scan an enormous prefix
 merely to establish that phase. Byte bookmarks remain original-byte anchors and
 retain the existing bounded scalar-boundary proof rules.
 
+Accepted relative commands in requested-two-column TEXT keep FIFO order, including
+mixed row/page commands and opposite directions at head or EOF boundaries. Only
+adjacent commands with the same units and direction coalesce. The fixed queue
+holds at most 64 segments, including its running head. A new segment that cannot
+fit is rejected atomically with `TreeError::WOULD_BLOCK` through `ManagedError`;
+checked callers may retry after accepted navigation progresses. Coalescing
+integer overflow reports `INVALID_ARGUMENT`. Rejected admission changes no
+pending command or navigation state.
+
+The running head remains retained until a qualified layout commit. Reflow and
+explicit refresh retry its original units exactly once; an absolute seek,
+Home/End, source replacement or HEX switch supersedes unresolved commands.
+Switching back to requested one-column mode retains older semantic commands,
+while new one-column page commands keep their admission-time row meaning.
+The ordinary one-column path without pending typed commands remains unchanged.
+
 ## Optional decoded-NUL rejection
 
 `DocumentDecoderOptions.rejectNul` defaults to `false` for compatibility. Enable

@@ -1,5 +1,6 @@
 // Copyright (c) 2026 ttldtor.
 // SPDX-License-Identifier: BSL-1.0
+#include "document_view_navigation.hpp"
 #include "document_view_state.hpp"
 #include <algorithm>
 #include <array>
@@ -365,7 +366,8 @@ public:
           return;
         }
         if (state->config.mode == DocumentViewMode::TEXT && state->config.columnCount == 2) {
-          result = queuePages(*state, scroll.geometry.viewport, scroll.area.pageOverlap, amount);
+          result = queueOrdered(*state, DocumentRelativeUnit::PAGES, amount, scroll.geometry.viewport,
+                                scroll.area.pageOverlap);
 
           return;
         }
@@ -381,7 +383,13 @@ public:
       }
 
       if (command == DocumentNavigation::ROWS || command == DocumentNavigation::PAGES) {
-        result = queueRows(*state, scroll.arranged, scroll.geometry.viewport, delta);
+        if (state->config.mode == DocumentViewMode::TEXT && (state->config.columnCount == 2 || !ordered_.empty())) {
+          result =
+            queueOrdered(*state, DocumentRelativeUnit::ROWS, delta, scroll.geometry.viewport, scroll.area.pageOverlap);
+        } else {
+          result = queueRows(*state, scroll.arranged, scroll.geometry.viewport, delta);
+        }
+
         return;
       }
       if (command != DocumentNavigation::HOME && command != DocumentNavigation::END) {
@@ -553,7 +561,7 @@ public:
       return false;
     }
 
-    if (navigationSerial_ != state->serial) {
+    if (navigationSerial_ != state->serial && (state->orderedRefreshSerial != state->serial || ordered_.empty())) {
       clearRelative(state->serial);
     } else {
       restoreRelative();
@@ -800,7 +808,7 @@ private:
       return std::unexpected(TreeError::INVALID_ARGUMENT);
     }
     const bool sameTarget = navigationSerial_ == state.serial;
-    const auto flight = sameTarget && !inFlightPages_ ? inFlightRows_ : 0;
+    const auto flight = sameTarget ? inFlightRows_ : 0;
     const auto pending = checkedRowSum(sameTarget ? pendingRows_ : 0, delta);
     const auto outstanding = pending ? checkedRowSum(*pending, flight) : std::nullopt;
 
@@ -846,61 +854,79 @@ private:
     }
     if (state.status.waiting || state.status.error) {
       // Explicit input may retry a stopped provider; idle preparation may not.
-      if (inFlightPages_) {
-        restoreRelative();
-      }
-
       pendingRows_ = bounded;
       inFlightRows_ = 0;
       state.rowDelta = 0;
       state.refresh = true;
       state.status.preparing = true;
     } else if (!commandPending_ && !state.refresh && state.serial == serial_) {
-      state.status.preparing = pendingRows_ != 0 || pendingPages_ != 0;
+      state.status.preparing = pendingRows_ != 0 || !ordered_.empty();
     }
     return {};
   }
 
-  std::expected<void, TreeError> queuePages(DocumentViewState &state, CellSize inputViewport, std::uint64_t overlap,
-                                            std::int64_t pages) {
-    if (!state.source->capabilities().seekable && pages < 0) {
+  std::expected<void, TreeError> queueOrdered(DocumentViewState &state, DocumentRelativeUnit unit, std::int64_t amount,
+                                              CellSize inputViewport, std::uint64_t overlap) {
+    if (!state.source->capabilities().seekable && amount < 0) {
       return std::unexpected(TreeError::INVALID_ARGUMENT);
+    }
+
+    if (unit == DocumentRelativeUnit::PAGES) {
+      const auto layout = documentColumnLayout(inputViewport, state.config);
+      const auto page =
+        static_cast<std::int64_t>(layout.count == 2                                     ? layout.capacity
+                                  : static_cast<std::uint64_t>(layout.height) > overlap ? layout.height - overlap
+                                                                                        : 1);
+
+      if (page <= 0 || amount > std::numeric_limits<std::int64_t>::max() / page ||
+          amount < std::numeric_limits<std::int64_t>::min() / page) {
+        return std::unexpected(TreeError::INVALID_ARGUMENT);
+      }
     }
 
     const bool sameTarget = navigationSerial_ == state.serial;
-    const auto pending = checkedRowSum(sameTarget ? pendingPages_ : 0, pages);
-    const auto outstanding = pending ? checkedRowSum(*pending, sameTarget ? inFlightPages_ : 0) : std::nullopt;
-    const auto layout = documentColumnLayout(inputViewport, state.config);
-    const auto page =
-      static_cast<std::int64_t>(layout.count == 2                                     ? layout.capacity
-                                : static_cast<std::uint64_t>(layout.height) > overlap ? layout.height - overlap
-                                                                                      : 1);
+    const bool retainedRefresh = state.orderedRefreshSerial == state.serial && !ordered_.empty();
 
-    if (!outstanding || page <= 0 || *outstanding > std::numeric_limits<std::int64_t>::max() / page ||
-        *outstanding < std::numeric_limits<std::int64_t>::min() / page) {
-      return std::unexpected(TreeError::INVALID_ARGUMENT);
-    }
+    if (sameTarget || retainedRefresh) {
+      const auto accepted = ordered_.push(unit, amount);
 
-    if (!sameTarget) {
+      if (!accepted) {
+        return accepted;
+      }
+
+      if (retainedRefresh && !sameTarget) {
+        restoreRelative();
+        state.rowDelta = 0;
+        navigationSerial_ = state.serial;
+      }
+    } else {
+      DocumentCommandQueue replacement;
+      const auto accepted = replacement.push(unit, amount);
+
+      if (!accepted) {
+        return accepted;
+      }
+
       clearRelative(state.serial);
+      ordered_ = replacement;
       state.rowDelta = 0;
     }
 
-    pendingPages_ = *pending;
     pageOverlap_ = overlap;
 
-    if (pendingPages_ && intent_.kind == DocumentPreparationKind::HIGHLIGHT) {
+    if (intent_.kind == DocumentPreparationKind::HIGHLIGHT) {
       supersede();
       intent_.kind = DocumentPreparationKind::LAYOUT;
     }
 
     if (state.status.waiting || state.status.error) {
+      // A fresh admitted command retries a stopped source; an idle queue does not.
       restoreRelative();
       state.rowDelta = 0;
       state.refresh = true;
       state.status.preparing = true;
     } else if (!commandPending_ && !state.refresh && state.serial == serial_) {
-      state.status.preparing = pendingRows_ != 0 || pendingPages_ != 0;
+      state.status.preparing = pendingRows_ != 0 || !ordered_.empty();
     }
 
     return {};
@@ -909,16 +935,18 @@ private:
   void clearRelative(std::uint64_t serial) noexcept {
     pendingRows_ = 0;
     inFlightRows_ = 0;
-    pendingPages_ = 0;
-    inFlightPages_ = 0;
+    ordered_.clear();
+    orderedFlight_ = false;
+    orderedUnits_ = 0;
     navigationSerial_ = serial;
   }
 
   void restoreRelative() noexcept {
-    // Input checked pending + in-flight together before accepting each event.
-    if (inFlightPages_) {
-      pendingPages_ += inFlightPages_;
-      inFlightPages_ = 0;
+    if (orderedFlight_) {
+      // The FIFO head was never removed. Reflow must resolve its original units
+      // again, without adding an obsolete converted row delta or duplicating it.
+      orderedFlight_ = false;
+      orderedUnits_ = 0;
     } else {
       pendingRows_ += inFlightRows_;
     }
@@ -926,56 +954,81 @@ private:
     inFlightRows_ = 0;
   }
 
+  std::optional<std::int64_t> beginOrdered(DocumentViewState &state) {
+    const auto &frame = *state.frame;
+
+    if (frame.viewport != viewport_ || frame.columns != documentColumnLayout(viewport_, state.config) ||
+        frame.status.byteOffset != state.anchor || frame.status.mode != state.config.mode ||
+        frame.status.revision.source != state.source->stamp() || state.refresh || state.serial != serial_ ||
+        navigationSerial_ != state.serial) {
+      return std::nullopt;
+    }
+
+    // Only the outward head may retire at a proven boundary. Later opposite
+    // commands keep their order; a service turn examines at most CAPACITY heads.
+    for (std::size_t retired = 0; retired < DocumentCommandQueue::CAPACITY; ++retired) {
+      const auto head = ordered_.front();
+
+      if (!head) {
+        return std::nullopt;
+      }
+
+      if ((head->amount < 0 && state.anchor == 0) || (head->amount > 0 && frame.finalEndVisible)) {
+        ordered_.discardFront();
+        continue;
+      }
+
+      const auto &layout = frame.columns;
+      const auto capacity = static_cast<std::int64_t>(std::max(1, layout.capacity));
+      const auto page = layout.count == 2 ? capacity
+                        : static_cast<std::uint64_t>(layout.height) > pageOverlap_
+                          ? static_cast<std::int64_t>(layout.height - pageOverlap_)
+                          : 1;
+      orderedUnit_ = head->unit;
+      orderedUnits_ = head->unit == DocumentRelativeUnit::PAGES ? (head->amount > 0 ? 1 : -1)
+                                                                : std::clamp(head->amount, -capacity, capacity);
+      orderedFlight_ = true;
+
+      return head->unit == DocumentRelativeUnit::PAGES ? orderedUnits_ * page : orderedUnits_;
+    }
+
+    return std::nullopt;
+  }
+
   void beginRelative(DocumentViewState &state) {
     if (commandPending_ || busy_ || continuation_ || capacityBlocked_ || state.status.error ||
-        (!pendingRows_ && !pendingPages_) || !state.frame) {
+        (!pendingRows_ && ordered_.empty()) || !state.frame) {
       return;
     }
 
-    if (pendingPages_) {
-      const auto &frame = *state.frame;
-
-      // Page units admitted for requested two-column mode survive reflow as
-      // units. Never multiply them against the preceding layout's row count.
-      if (frame.viewport != viewport_ || frame.columns != documentColumnLayout(viewport_, state.config) ||
-          frame.status.byteOffset != state.anchor || frame.status.revision.source != state.source->stamp() ||
-          state.refresh || state.serial != serial_) {
-        return;
-      }
-
-      if ((pendingPages_ < 0 && state.anchor == 0) || (pendingPages_ > 0 && frame.finalEndVisible)) {
-        pendingPages_ = 0;
-      }
-    }
-
+    // Already admitted legacy rows precede commands subsequently admitted in
+    // requested-two-column mode. Ordinary requested-one-column behavior stays intact.
     if (pendingRows_ < 0 && state.anchor == 0) {
       pendingRows_ = 0;
     } else if (pendingRows_ > 0 && state.frame->finalEndVisible) {
       pendingRows_ = 0;
     }
 
-    if (!pendingRows_ && !pendingPages_) {
-      state.status.preparing = false;
-      return;
-    }
-
-    // Backward preparation retains at most one viewport of preceding rows.
-    // Drain rather than enlarging that retained window with the event count.
-    const auto &layout = state.frame->columns;
-    const auto limit =
-      static_cast<std::int64_t>(layout.count == 2 ? layout.capacity : std::max(1, viewport_.height - 1));
-    auto batch = std::clamp(pendingRows_, -limit, limit);
+    std::int64_t batch{};
 
     if (pendingRows_) {
+      const auto &layout = state.frame->columns;
+      const auto limit =
+        static_cast<std::int64_t>(layout.count == 2 ? layout.capacity : std::max(1, viewport_.height - 1));
+      batch = std::clamp(pendingRows_, -limit, limit);
       pendingRows_ -= batch;
     } else {
-      const auto page = layout.count == 2 ? static_cast<std::int64_t>(layout.capacity)
-                        : static_cast<std::uint64_t>(layout.height) > pageOverlap_
-                          ? static_cast<std::int64_t>(layout.height - pageOverlap_)
-                          : 1;
-      inFlightPages_ = pendingPages_ > 0 ? 1 : -1;
-      pendingPages_ -= inFlightPages_;
-      batch = inFlightPages_ * page;
+      const auto next = beginOrdered(state);
+
+      if (!next) {
+        if (ordered_.empty()) {
+          state.status.preparing = false;
+        }
+
+        return;
+      }
+
+      batch = *next;
     }
 
     inFlightRows_ = batch;
@@ -1070,7 +1123,14 @@ private:
     }
     if (navigationSerial_ != state->serial) {
       dragByteRange_.reset();
-      clearRelative(state->serial);
+
+      if (state->orderedRefreshSerial == state->serial && !ordered_.empty()) {
+        restoreRelative();
+        navigationSerial_ = state->serial;
+      } else {
+        clearRelative(state->serial);
+      }
+
       state->rowDelta = 0;
     }
 
@@ -1093,6 +1153,7 @@ private:
     const auto read = app_.tree().read(node_, [&](const DocumentView &widget) {
       const auto &scroll = ScrollWidgetAccess::state(widget);
       viewport = area.placement.viewport;
+      pageOverlap_ = scroll.area.pageOverlap;
       dragging = scroll.drag && scroll.drag->axis == ScrollAxis::VERTICAL && scroll.capture.connected();
       if (const auto intent = scroll.intent.lock()) {
         scrollSerial = intent->serial;
@@ -1301,7 +1362,7 @@ private:
 
         const auto previousAnchor = state->anchor;
         const auto batch = std::exchange(inFlightRows_, 0);
-        inFlightPages_ = 0;
+        const bool orderedFlight = orderedFlight_;
         commandPending_ = false;
         state->frame = completed->frame;
         state->status = completed->frame->status;
@@ -1323,10 +1384,16 @@ private:
           if ((batch < 0 && pendingRows_ < 0) || (batch > 0 && pendingRows_ > 0)) {
             pendingRows_ = 0;
           }
+        }
 
-          if ((batch < 0 && pendingPages_ < 0) || (batch > 0 && pendingPages_ > 0)) {
-            pendingPages_ = 0;
+        if (orderedFlight) {
+          if (!ordered_.consume(orderedUnit_, orderedUnits_)) {
+            fail({SourceError::INVALID_REPLY, {}, {}});
+            return;
           }
+
+          orderedFlight_ = false;
+          orderedUnits_ = 0;
         }
 
         (void)app_.tree().invalidate(node_, Invalidation::LAYOUT);
@@ -1602,8 +1669,10 @@ private:
   std::uint64_t navigationSerial_{};
   std::int64_t pendingRows_{};
   std::int64_t inFlightRows_{};
-  std::int64_t pendingPages_{};
-  std::int64_t inFlightPages_{};
+  DocumentCommandQueue ordered_;
+  DocumentRelativeUnit orderedUnit_{DocumentRelativeUnit::ROWS};
+  std::int64_t orderedUnits_{};
+  bool orderedFlight_{};
   std::uint64_t pageOverlap_{1};
   bool commandPending_{};
   bool visible_{};
@@ -1611,6 +1680,10 @@ private:
   bool continuation_{};
   bool closed_{};
 };
+
+// The fixed FIFO is embedded in the activity's existing metadata reservation.
+static_assert(sizeof(DocumentActivity) + sizeof(DocumentViewState) + sizeof(ui::detail::DocumentSourceData) <
+              VIEW_METADATA_BYTES);
 
 std::expected<void, ManagedError> attachDocument(ManagedScene &scene, Node<DocumentView> node,
                                                  ui::DocumentSource source) {

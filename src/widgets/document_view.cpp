@@ -337,6 +337,7 @@ std::expected<void, SourceError> refreshDocument(WidgetTree &tree, Node<Document
     state.refresh = true;
     state.status.preparing = true;
     ++state.serial;
+    state.orderedRefreshSerial = state.serial;
   });
   if (!edited) {
     return std::unexpected(documentTreeError(edited.error()));

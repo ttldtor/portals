@@ -392,6 +392,7 @@ struct DocumentViewState {
   std::uint64_t anchor{};
   std::uint64_t horizontal{};
   std::uint64_t serial{};
+  std::uint64_t orderedRefreshSerial{}; // Explicit refresh may retry a retained typed head; seek may not.
   std::int64_t rowDelta{};
   bool tail{};
   bool refresh{true};
