@@ -11,7 +11,8 @@ namespace portals {
 MixedDocumentView::MixedDocumentView(WidthPolicy width, MixedDocumentViewConfig config, ControlStyle style)
     : SizedWidget(DEFAULT_VIEWPORT_POLICY), state_(std::make_shared<detail::MixedViewState>()) {
   if (!config.maxFrameCells || !config.maxFrameBytes || !config.maxClusterBytes || !config.workBytes ||
-      !config.workerQuanta || config.maxPendingRows <= 0 || config.imageMaxWidth < 0) {
+      !config.workerQuanta || config.maxPendingRows <= 0 || config.imageMaxWidth < 0 ||
+      (config.columnCount != 1 && config.columnCount != 2) || config.columnGapCells < 0 || config.minColumnCells <= 0) {
     throw std::invalid_argument("Invalid mixed document capacities");
   }
 
@@ -45,7 +46,10 @@ ComputedStyle MixedDocumentView::styleDefaults() const {
 }
 
 std::expected<void, TreeError> MixedDocumentView::paint(PaintContext &context) {
-  const auto &state = *state_;
+  // A synchronous sink callback must not retire the frame currently being emitted.
+  const auto stateOwner = state_;
+  const auto frameOwner = stateOwner->frame;
+  const auto &state = *stateOwner;
   const auto area = CellRect::from({}, state.size);
 
   if (!area || area->empty()) {
@@ -72,9 +76,9 @@ std::expected<void, TreeError> MixedDocumentView::paint(PaintContext &context) {
   }
 
   const bool matchingSource =
-    state.frame && state.source && state.frame->intent.request.resource == state.source->resource();
+    frameOwner && state.source && frameOwner->intent.request.resource == state.source->resource();
 
-  if (!matchingSource || state.size.width <= 1 || state.frame->intent.width != state.width) {
+  if (!matchingSource || state.size.width <= 1 || frameOwner->intent.width != state.width) {
     if (!state.frame && state.status.error && state.errorCaption && state.size.width > 1) {
       const RenderCommand error = TextCommand{{1, 0}, *state.errorCaption, *area, body};
 
@@ -84,22 +88,41 @@ std::expected<void, TreeError> MixedDocumentView::paint(PaintContext &context) {
     return {};
   }
 
-  const auto clip = CellRect::from({1, 0}, {state.size.width - 1, state.size.height});
-  const auto &frame = *state.frame;
-  const auto count = std::min(frame.rows.size(), static_cast<std::size_t>(state.size.height));
+  const auto &frame = *frameOwner;
+  const auto &presentation = frame.intent.presentation;
+  const auto columns = presentation.columnCount;
+  const auto columnRows =
+    presentation.viewport.height > 0 ? presentation.viewport.height : frame.intent.viewport.height;
+  const auto columnWidth = frame.intent.viewport.width;
+  const auto gap = presentation.columnGapCells;
+  const auto count = std::min(frame.rows.size(), static_cast<std::size_t>(frame.intent.viewport.height));
   detail::MixedLinkGroups links;
   const auto selection =
     frame.intent.request.revision.dataRevision == state.status.revision ? state.selectedLink : std::nullopt;
 
   for (std::size_t index = 0; index < count;) {
-    const auto y = static_cast<std::int32_t>(index);
+    const auto column = static_cast<std::int32_t>(index / static_cast<std::size_t>(columnRows));
+    const auto y = static_cast<std::int32_t>(index % static_cast<std::size_t>(columnRows));
+    if (column >= columns) {
+      break;
+    }
+
+    const auto left = 1 + column * (columnWidth + gap);
+    const auto columnArea = CellRect::from({left, 0}, {columnWidth, columnRows});
+
+    if (!columnArea) {
+      return std::unexpected(TreeError::INVALID_GEOMETRY);
+    }
+
+    const auto clip = columnArea->intersection(*area);
+    const bool rowVisible = y < state.size.height && !clip.empty();
 
     if (const auto *text = std::get_if<detail::MixedProjectionTextRow>(&frame.rows[index])) {
-      if (text->rowBackground) {
+      if (text->rowBackground && rowVisible) {
         auto rowStyle = body;
         rowStyle.background = *text->rowBackground;
-        const auto row = CellRect::from({1, y}, {state.size.width - 1, 1});
-        const RenderCommand fill = FillCommand{*row, *clip, rowStyle};
+        const auto row = CellRect::from({left, y}, {columnWidth, 1});
+        const RenderCommand fill = FillCommand{*row, clip, rowStyle};
 
         painted = context.submit(std::span(&fill, 1));
         if (!painted) {
@@ -120,13 +143,15 @@ std::expected<void, TreeError> MixedDocumentView::paint(PaintContext &context) {
           }
         }
 
-        const RenderCommand command =
-          TextCommand{{1 + run.column, y}, text->text, *clip, style, 0, run.first, run.count};
+        if (rowVisible) {
+          const RenderCommand command =
+            TextCommand{{left + run.column, y}, text->text, clip, style, 0, run.first, run.count};
 
-        painted = context.submit(std::span(&command, 1));
+          painted = context.submit(std::span(&command, 1));
 
-        if (!painted) {
-          return painted;
+          if (!painted) {
+            return painted;
+          }
         }
       }
 
@@ -139,8 +164,11 @@ std::expected<void, TreeError> MixedDocumentView::paint(PaintContext &context) {
 
     const auto &image = std::get<detail::MixedProjectionImageRow>(frame.rows[index]);
     auto end = index + 1;
+    const auto columnEnd = std::min(count, index + static_cast<std::size_t>(columnRows - y));
 
-    while (end < count) {
+    // The same owning image may continue in the next column, with a separate
+    // physical clip and origin. Never combine a raster command across the gutter.
+    while (end < columnEnd) {
       const auto *next = std::get_if<detail::MixedProjectionImageRow>(&frame.rows[end]);
 
       if (!next || next->block != image.block || next->image.id() != image.image.id() ||
@@ -162,24 +190,25 @@ std::expected<void, TreeError> MixedDocumentView::paint(PaintContext &context) {
 
     // Keep the old owning frame while reflow prepares, but never submit pixels
     // under a different captured metric/domain revision.
-    if (geometry.units_per_cell.width == expected.units_per_cell.width &&
+    if (rowVisible && geometry.units_per_cell.width == expected.units_per_cell.width &&
         geometry.units_per_cell.height == expected.units_per_cell.height && geometry.revision == expected.revision &&
         geometry.resource_domain == expected.resource_domain && geometry.provenance == expected.provenance) {
-      const auto originY = (static_cast<std::int64_t>(index) - static_cast<std::int64_t>(image.rowWithinImage)) *
+      const auto originY = (static_cast<std::int64_t>(y) - static_cast<std::int64_t>(image.rowWithinImage)) *
                            geometry.units_per_cell.height;
 
       if (originY < std::numeric_limits<std::int32_t>::min() || originY > std::numeric_limits<std::int32_t>::max()) {
         return std::unexpected(TreeError::INVALID_GEOMETRY);
       }
 
-      const auto originX = static_cast<std::int64_t>(geometry.units_per_cell.width) + image.horizontalOffset;
+      const auto originX = static_cast<std::int64_t>(left) * geometry.units_per_cell.width + image.horizontalOffset;
 
       if (originX > std::numeric_limits<std::int32_t>::max() || originX < 0) {
         return std::unexpected(TreeError::INVALID_GEOMETRY);
       }
 
-      const auto imageClip = CellRect::from({1, y}, {state.size.width - 1, static_cast<std::int32_t>(end - index)});
-      Canvas canvas(context, *imageClip);
+      const auto imageArea = CellRect::from({left, y}, {columnWidth, static_cast<std::int32_t>(end - index)});
+      const auto imageClip = imageArea->intersection(clip);
+      Canvas canvas(context, imageClip);
       const auto submitted =
         canvas.image(image.image, {static_cast<std::int32_t>(originX), static_cast<std::int32_t>(originY),
                                    image.destination.width, image.destination.height});

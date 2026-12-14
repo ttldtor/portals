@@ -109,10 +109,23 @@ int main() {
   }
 
   ui::Ref<MixedDocumentView> view;
-  auto node = ui::mount(**scene, ui::mixedDocument(view, *source));
+  MixedDocumentViewConfig viewConfig;
+
+  viewConfig.columnCount = 2;
+  auto node = ui::mount(**scene, ui::mixedDocument(view, *source, 1, viewConfig));
 
   if (!node || view.node() != *node || !mixedDocumentViewStatus((*app)->tree(), *node) ||
       !(*scene)->usesPreparedLayout() || !(*scene)->usesGeometrySnapshot()) {
+    return EXIT_FAILURE;
+  }
+
+  const auto status = mixedDocumentViewStatus((*app)->tree(), *node);
+
+  if (!status || status->effectiveColumnCount || status->rowsPerColumn || status->visibleRowCapacity) {
+    return EXIT_FAILURE;
+  }
+
+  if (!setMixedDocumentColumns(**scene, *node, 1) || setMixedDocumentColumns(**scene, *node, 3)) {
     return EXIT_FAILURE;
   }
 

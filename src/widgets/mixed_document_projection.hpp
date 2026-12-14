@@ -33,6 +33,15 @@ struct MixedProjectionOrigin {
   bool operator==(const MixedProjectionOrigin &) const = default;
 };
 
+// Physical column mapping captured with the immutable logical flow frame.
+// A zero viewport is the legacy one-column projection-only form used by scanner clients.
+struct MixedProjectionPresentation {
+  CellSize viewport;
+  std::uint8_t columnCount{1};
+  std::int32_t columnGapCells{};
+  bool operator==(const MixedProjectionPresentation &) const = default;
+};
+
 struct MixedProjectionIntent {
   MixedReadRequest request;
   CellSize viewport;
@@ -43,6 +52,7 @@ struct MixedProjectionIntent {
   std::optional<std::uint64_t> absoluteTopRow;
   bool tail{};
   std::optional<MixedProjectionOrigin> origin;
+  MixedProjectionPresentation presentation;
 };
 
 struct MixedProjectionRun {

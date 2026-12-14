@@ -64,7 +64,19 @@ std::int64_t queuedRows(const MixedViewState &state, std::int64_t rows) noexcept
 }
 
 bool moveRows(MixedViewState &state, std::int64_t rows) noexcept {
-  const auto next = queuedRows(state, rows);
+  auto next = queuedRows(state, rows);
+  const bool columnsAtEnd = state.frame && state.source && state.status.finalEnd &&
+                            state.frame->intent.presentation.columnCount == 2 &&
+                            state.frame->intent.request.resource == state.source->resource() &&
+                            state.frame->intent.request.revision.dataRevision == state.status.revision;
+
+  if (columnsAtEnd) {
+    next = std::min<std::int64_t>(0, next);
+
+    if (next == state.rows) {
+      return true;
+    }
+  }
 
   if (!bump(state)) {
     return false;
@@ -190,7 +202,9 @@ EventReply mixedInput(MixedViewState &state, const RoutedEvent &event) {
     return EventReply::IGNORED;
   }
 
-  const auto page = std::max(1, state.size.height - 1);
+  const auto layout = mixedViewLayout(state.size, state.config);
+  const auto page =
+    layout.presentation.columnCount == 2 ? std::max(1, layout.flow.height) : std::max(1, state.size.height - 1);
 
   switch (key->key) {
   case InputKey::UP:
@@ -445,7 +459,9 @@ public:
       }
 
       const auto size = layout->geometry.local.size();
-      const CellSize viewport{std::max(0, size.width - 1), size.height};
+      const auto targetLayout = mixedViewLayout(size, state->config);
+      const auto viewport = targetLayout.flow;
+      const auto presentation = targetLayout.presentation;
       const auto geometry = app_.rasterGeometry().value_or(RasterPaintGeometry{});
 
       if (viewport.width <= 0 || viewport.height <= 0) {
@@ -455,7 +471,7 @@ public:
       }
 
       const bool sameTarget = visible_ && !retry_ && serial_ == state->navigationSerial && viewport == viewport_ &&
-                              sameGeometry(geometry, geometry_);
+                              presentation == presentation_ && sameGeometry(geometry, geometry_);
       if (sameTarget && retainsBatch(*state) && (!state->status.error || inputSerial_ == state->serial)) {
         applyCompletion(state);
 
@@ -469,6 +485,7 @@ public:
       visible_ = true;
       retry_ = false;
       viewport_ = viewport;
+      presentation_ = presentation;
       geometry_ = geometry;
       serial_ = state->navigationSerial;
       inputSerial_ = state->serial;
@@ -507,13 +524,17 @@ public:
         return;
       }
 
-      const auto requestedRows = state->rows;
+      // A forward batch cannot jump over an entire unobserved final spread.
+      // Its remaining intent stays queued until this exact frame commits.
+      const auto requestedRows =
+        presentation.columnCount == 2 ? std::min<std::int64_t>(state->rows, viewport.height) : state->rows;
       MixedProjectionIntent intent{.request = *request,
                                    .viewport = viewport,
                                    .width = state->width,
                                    .geometry = geometry,
                                    .rowDelta = requestedRows,
-                                   .tail = state->tail};
+                                   .tail = state->tail,
+                                   .presentation = presentation};
 
       if (state->reveal) {
         intent.anchor = state->reveal;
@@ -636,7 +657,9 @@ private:
 
     const auto size = layout->local.size();
 
-    return CellSize{std::max(0, size.width - 1), size.height} == viewport_;
+    const auto targetLayout = mixedViewLayout(size, state.config);
+
+    return targetLayout.flow == viewport_ && targetLayout.presentation == presentation_;
   }
 
   void applyCompletion(const std::shared_ptr<MixedViewState> &state) {
@@ -654,16 +677,24 @@ private:
 
           if (frame.intent.request.resource == state->source->resource() &&
               frame.intent.request.revision.dataRevision == state->status.revision &&
-              frame.intent.viewport == viewport_ && frame.intent.width == state->width &&
-              sameGeometry(frame.intent.geometry, geometry_)) {
+              frame.intent.viewport == viewport_ && frame.intent.presentation == presentation_ &&
+              frame.intent.width == state->width && sameGeometry(frame.intent.geometry, geometry_)) {
             state->frame = completed->step.frame;
             state->status.anchor = frame.firstAnchor;
             state->status.firstRow = frame.globalTopRow;
             state->status.finalEnd = frame.finalEnd;
+            state->status.effectiveColumnCount = frame.intent.presentation.columnCount;
+            state->status.rowsPerColumn = frame.intent.presentation.viewport.height;
+            state->status.visibleRowCapacity = frame.intent.viewport.height;
             state->status.error.reset();
             // layoutPrepared accepts this batch only while it remains part of
             // the bounded outstanding target. A reversal supersedes it instead.
             state->rows -= inFlightRows_;
+
+            if (frame.intent.presentation.columnCount == 2 && frame.finalEnd && state->rows > 0) {
+              state->rows = 0;
+            }
+
             state->status.preparing = state->rows != 0;
             inFlightRows_ = 0;
             state->home = false;
@@ -728,7 +759,7 @@ private:
     }
 
     auto job = std::make_unique<MixedJob>(work_, generation_, std::move(*credit), connection_.publisher,
-                                         state.config.workerQuanta);
+                                          state.config.workerQuanta);
     const auto admitted = latest_->replace(std::move(job));
 
     if (!admitted) {
@@ -751,6 +782,7 @@ private:
   std::shared_ptr<MixedProjectionWork> work_;
   std::shared_ptr<const MixedCompletion> completion_;
   CellSize viewport_;
+  MixedProjectionPresentation presentation_;
   RasterPaintGeometry geometry_;
   ModelResource resource_;
   WidthPolicy width_;
@@ -927,6 +959,9 @@ std::expected<void, ManagedError> setMixedDocumentModel(ManagedScene &scene, Nod
       state.selectedLink.reset();
       state.status.anchor.reset();
       state.status.firstRow.reset();
+      state.status.effectiveColumnCount = 0;
+      state.status.rowsPerColumn = 0;
+      state.status.visibleRowCapacity = 0;
       state.status.finalEnd = false;
     }
 
@@ -951,6 +986,42 @@ std::expected<void, ManagedError> scrollMixedDocument(ManagedScene &scene, Node<
   if (!edited || !admitted) {
     return std::unexpected(
       detail::mixedError(node, edited ? SourceError::IDENTITY_EXHAUSTED : SourceError::CONTEXT_ERROR));
+  }
+
+  return {};
+}
+
+std::expected<void, ManagedError> setMixedDocumentColumns(ManagedScene &scene, Node<MixedDocumentView> node,
+                                                          std::uint8_t count) {
+  auto &tree = ui::detail::SceneAccess::application(scene).tree();
+  SourceError error = SourceError::INVALID_ARGUMENT;
+  bool admitted{};
+  const auto edited = tree.edit(node, [&](MixedDocumentView &view) {
+    auto &state = detail::MixedViewAccess::state(view);
+
+    if (count != 1 && count != 2) {
+      return;
+    }
+
+    if (state.config.columnCount == count) {
+      admitted = true;
+
+      return;
+    }
+
+    if (!detail::bumpNavigation(state)) {
+      error = SourceError::IDENTITY_EXHAUSTED;
+
+      return;
+    }
+
+    state.config.columnCount = count;
+    state.rows = 0;
+    admitted = true;
+  });
+
+  if (!edited || !admitted) {
+    return std::unexpected(detail::mixedError(node, edited ? error : SourceError::CONTEXT_ERROR));
   }
 
   return {};

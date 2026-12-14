@@ -5,6 +5,9 @@
 #include "mixed_document_projection.hpp"
 #include <portals/mixed_document_view.hpp>
 
+#include <algorithm>
+#include <limits>
+
 namespace portals::ui::detail {
 struct SceneActivity;
 }
@@ -37,6 +40,25 @@ struct MixedLinkGroups {
     previous = nullptr;
   }
 };
+
+struct MixedViewLayout {
+  CellSize flow;
+  MixedProjectionPresentation presentation;
+};
+
+// Only the physical allocation and immutable configuration determine this mapping.
+// All columns have the same wrap width; an odd spare cell remains background.
+inline MixedViewLayout mixedViewLayout(CellSize size, const MixedDocumentViewConfig &config) noexcept {
+  const CellSize physical{size.width > 0 ? size.width - 1 : 0, std::max(0, size.height)};
+  const auto minimum = static_cast<std::int64_t>(config.minColumnCells) * 2 + config.columnGapCells;
+  const bool two = config.columnCount == 2 && physical.width >= minimum &&
+                   physical.height <= std::numeric_limits<std::int32_t>::max() / 2;
+  const auto count = static_cast<std::uint8_t>(two ? 2 : 1);
+  const auto gap = two ? config.columnGapCells : 0;
+  const auto width = two ? (physical.width - gap) / 2 : physical.width;
+
+  return {{width, physical.height * count}, {physical, count, gap}};
+}
 
 struct MixedViewState {
   SourceCredit credit;
