@@ -2243,7 +2243,9 @@ TEST_CASE("one-column final navigation retains its last-full-viewport policy") {
   REQUIRE(f.frame());
   CHECK(f.frame()->globalTopRow == 14);
   CHECK(f.frame()->rows.size() == 8);
-  CHECK(f.frame()->finalEnd);
+  // Legacy replay commits immediately when the last full viewport fills;
+  // it has not re-observed the source-end marker in that accepted frame.
+  CHECK_FALSE(f.frame()->finalEnd);
 }
 
 TEST_CASE("old two-column EOF does not constrain a pending Home or reveal base") {
