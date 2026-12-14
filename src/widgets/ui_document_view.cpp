@@ -1661,12 +1661,6 @@ private:
   bool closed_{};
 };
 
-void refreshDocumentRelative(DocumentViewState &state, std::uint64_t previousSerial) noexcept {
-  if (state.activity) {
-    std::static_pointer_cast<DocumentActivity>(state.activity)->refreshRelative(state, previousSerial);
-  }
-}
-
 // The fixed FIFO is embedded in the activity's existing metadata reservation.
 static_assert(sizeof(DocumentActivity) + sizeof(DocumentViewState) + sizeof(ui::detail::DocumentSourceData) <
               VIEW_METADATA_BYTES);
@@ -1709,6 +1703,12 @@ std::expected<void, ManagedError> attachDocument(ManagedScene &scene, Node<Docum
   return {};
 }
 } // namespace
+
+void refreshDocumentRelative(DocumentViewState &state, std::uint64_t previousSerial) noexcept {
+  if (state.activity) {
+    std::static_pointer_cast<DocumentActivity>(state.activity)->refreshRelative(state, previousSerial);
+  }
+}
 
 std::expected<void, ManagedError> setDocumentSearchSelection(ManagedScene &scene, Node<DocumentView> node,
                                                              std::optional<DocumentSearchSelection> selection,
