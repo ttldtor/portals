@@ -141,7 +141,8 @@ TEST_CASE("line record quota failure preserves committed index and move ownershi
 TEST_CASE("paged styles preserve zero gaps backward restyles and unwritten tails") {
   constexpr auto MAX = std::numeric_limits<std::uint64_t>::max();
   auto budget = makeSourceBudget();
-  auto disk = makeDiskBudget(128);
+  constexpr auto PHYSICAL_QUOTA = CodeStyleStore::TRANSFER_BYTES + CodeStyleStore::DESCRIPTOR_BYTES;
+  auto disk = makeDiskBudget(PHYSICAL_QUOTA);
   const auto baseline = budget->usage();
 
   {
@@ -186,7 +187,7 @@ TEST_CASE("paged styles preserve zero gaps backward restyles and unwritten tails
     }
 
     CHECK(styles.size() == 71);
-    CHECK(disk->usedBytes() == 71);
+    CHECK(disk->usedBytes() == PHYSICAL_QUOTA);
     REQUIRE(styles.set(MAX, 0, 7));
     REQUIRE(styles.write(MAX, {}));
     REQUIRE(styles.read(MAX, {}));
@@ -199,8 +200,11 @@ TEST_CASE("paged styles preserve zero gaps backward restyles and unwritten tails
     CHECK(styles.read(MAX, one).error() == SourceError::INVALID_ARGUMENT);
     CHECK(one.front() == std::byte{91});
     CHECK(styles.size() == 71);
-    CHECK(styles.set(128, 1, 4).error() == SourceError::PAGE_TOO_LARGE);
-    CHECK(styles.write(128, one).error() == SourceError::PAGE_TOO_LARGE);
+    constexpr auto IMPOSSIBLE_OFFSET =
+      CodeStyleStore::TRANSFER_BYTES * (PHYSICAL_QUOTA / CodeStyleStore::DESCRIPTOR_BYTES + 1);
+
+    CHECK(styles.set(IMPOSSIBLE_OFFSET, 1, 4).error() == SourceError::PAGE_TOO_LARGE);
+    CHECK(styles.write(IMPOSSIBLE_OFFSET, one).error() == SourceError::PAGE_TOO_LARGE);
     CHECK(styles.size() == 71);
   }
 
@@ -212,7 +216,7 @@ TEST_CASE("paged styles preserve zero gaps backward restyles and unwritten tails
 TEST_CASE("style transfer loops cross their fixed chunk and cache boundaries") {
   constexpr std::size_t EXTENT = 2 * CodeStyleStore::TRANSFER_BYTES + 37;
   auto budget = makeSourceBudget();
-  auto disk = makeDiskBudget(EXTENT + 13);
+  auto disk = makeDiskBudget(3 * (CodeStyleStore::TRANSFER_BYTES + CodeStyleStore::DESCRIPTOR_BYTES));
   auto styles = take(CodeStyleStore::create(budget, disk, {.pageBytes = 257}));
   std::array<std::byte, EXTENT> input;
   std::array<std::byte, EXTENT> output{};
@@ -253,32 +257,37 @@ TEST_CASE("cancelled style operations preserve staged extent and caller output")
     return value == std::byte{99};
   }));
   CHECK(styles.size() == 10);
-  CHECK(disk->usedBytes() == 10);
+  CHECK(disk->usedBytes() == CodeStyleStore::DESCRIPTOR_BYTES);
   CHECK(take(styles.styleAt(9)) == 4);
   CHECK(take(styles.styleAt(10)) == 0);
 }
 
-TEST_CASE("aggregate quota refusal can retain only initialized compound style prefix") {
+TEST_CASE("aggregate physical quota refusal retains dirty styles for an admitted retry") {
+  constexpr auto PHYSICAL_QUOTA = CodeStyleStore::TRANSFER_BYTES + CodeStyleStore::DESCRIPTOR_BYTES;
   auto budget = makeSourceBudget();
-  auto disk = makeDiskBudget(128);
+  auto disk = makeDiskBudget(PHYSICAL_QUOTA);
   const auto baseline = budget->usage();
 
   {
     auto styles = take(CodeStyleStore::create(budget, disk, {.pageBytes = 16}));
     std::optional<CodeStyleStore> competitor(take(CodeStyleStore::create(budget, disk, {.pageBytes = 16})));
+    std::array<std::byte, CodeStyleStore::TRANSFER_BYTES> dense;
 
-    REQUIRE(competitor->set(0, 80, 5));
-    CHECK(styles.set(48, 1, 7).error() == SourceError::WOULD_BLOCK);
-    CHECK(styles.size() == 48);
-    CHECK(disk->usedBytes() == 128);
-    CHECK(take(styles.styleAt(47)) == 0);
-    CHECK(take(styles.styleAt(48)) == 0);
+    for (std::size_t index = 0; index < dense.size(); ++index) {
+      dense[index] = static_cast<std::byte>(index % 2);
+    }
+
+    REQUIRE(competitor->set(0, CodeStyleStore::TRANSFER_BYTES, 5));
+    REQUIRE(competitor->flush());
+    REQUIRE(styles.write(0, dense));
+    CHECK(styles.flush().error() == SourceError::WOULD_BLOCK);
+    CHECK(styles.size() == dense.size());
+    CHECK(take(styles.styleAt(1)) == 1);
+    CHECK(disk->usedBytes() == 2 * CodeStyleStore::DESCRIPTOR_BYTES);
     competitor.reset();
 
-    REQUIRE(styles.set(48, 1, 7));
-    CHECK(styles.size() == 49);
-    CHECK(take(styles.styleAt(48)) == 7);
-    CHECK(disk->usedBytes() == 49);
+    REQUIRE(styles.flush());
+    CHECK(disk->usedBytes() == PHYSICAL_QUOTA);
 
     auto moved = std::move(styles);
 
@@ -288,8 +297,8 @@ TEST_CASE("aggregate quota refusal can retain only initialized compound style pr
     CHECK(styles.read(0, {}).error() == SourceError::CLOSED);
     CHECK(styles.styleAt(0).error() == SourceError::CLOSED);
     CHECK(styles.flush().error() == SourceError::CLOSED);
-    CHECK(moved.size() == 49);
-    CHECK(take(moved.styleAt(48)) == 7);
+    CHECK(moved.size() == dense.size());
+    CHECK(take(moved.styleAt(1)) == 1);
   }
 
   CHECK(disk->usedBytes() == 0);
@@ -320,4 +329,156 @@ TEST_CASE("impossible signed style extents reject before gap materialization") {
   CHECK(styles.set(MAX - 1, 2, 7).error() == SourceError::INVALID_ARGUMENT);
   CHECK(styles.size() == 0);
   CHECK(disk->usedBytes() == 0);
+}
+
+TEST_CASE("sequential half-page uniform writes persist descriptors without dense payloads") {
+  constexpr std::uint64_t LOGICAL_BYTES = 8 * 1024 * 1024;
+  constexpr auto HALF_PAGE = CodeStyleStore::TRANSFER_BYTES / 2;
+  constexpr auto PHYSICAL_BYTES = LOGICAL_BYTES / CodeStyleStore::TRANSFER_BYTES * CodeStyleStore::DESCRIPTOR_BYTES;
+  auto budget = makeSourceBudget();
+  auto disk = makeDiskBudget(PHYSICAL_BYTES);
+  const auto baseline = budget->usage();
+
+  {
+    auto styles = take(CodeStyleStore::create(budget, disk));
+    const auto admitted = budget->usage();
+
+    for (std::uint64_t offset = 0; offset < LOGICAL_BYTES; offset += HALF_PAGE) {
+      REQUIRE(styles.set(offset, HALF_PAGE, 7));
+    }
+
+    REQUIRE(styles.flush());
+    CHECK(styles.size() == LOGICAL_BYTES);
+    CHECK(disk->usedBytes() == PHYSICAL_BYTES);
+    CHECK(budget->usage().bytes == admitted.bytes);
+    CHECK(budget->usage().pages == admitted.pages);
+    CHECK(take(styles.styleAt(0)) == 7);
+    CHECK(take(styles.styleAt(HALF_PAGE)) == 7);
+    CHECK(take(styles.styleAt(CodeStyleStore::TRANSFER_BYTES)) == 7);
+    CHECK(take(styles.styleAt(LOGICAL_BYTES - 1)) == 7);
+    CHECK(take(styles.styleAt(LOGICAL_BYTES)) == 0);
+    CHECK(disk->usedBytes() == PHYSICAL_BYTES);
+  }
+
+  CHECK(disk->usedBytes() == 0);
+  CHECK(budget->usage().bytes == baseline.bytes);
+  CHECK(budget->usage().pages == baseline.pages);
+}
+
+TEST_CASE("uniform partial-page reload zeroes unwritten tail and dense restyles reuse payload") {
+  constexpr auto PAGE = CodeStyleStore::TRANSFER_BYTES;
+  constexpr auto PHYSICAL_BYTES = 2 * CodeStyleStore::DESCRIPTOR_BYTES + PAGE;
+  auto budget = makeSourceBudget();
+  auto disk = makeDiskBudget(PHYSICAL_BYTES);
+  auto styles = take(CodeStyleStore::create(budget, disk));
+
+  REQUIRE(styles.set(0, 11, 7));
+  REQUIRE(styles.flush());
+  CHECK(disk->usedBytes() == CodeStyleStore::DESCRIPTOR_BYTES);
+  REQUIRE(styles.set(PAGE, 1, 9));
+  REQUIRE(styles.flush());
+  CHECK(styles.size() == PAGE + 1);
+  CHECK(disk->usedBytes() == 2 * CodeStyleStore::DESCRIPTOR_BYTES);
+
+  std::array<std::byte, 8> tail{};
+
+  REQUIRE(styles.read(8, tail));
+
+  const std::array expectedTail{std::byte{7}, std::byte{7}, std::byte{7}, std::byte{0},
+                                std::byte{0}, std::byte{0}, std::byte{0}, std::byte{0}};
+
+  CHECK(tail == expectedTail);
+  REQUIRE(styles.set(15, 2, 7));
+  REQUIRE(styles.flush());
+  CHECK(disk->usedBytes() == PHYSICAL_BYTES);
+  CHECK(take(styles.styleAt(10)) == 7);
+  CHECK(take(styles.styleAt(11)) == 0);
+  CHECK(take(styles.styleAt(14)) == 0);
+  CHECK(take(styles.styleAt(15)) == 7);
+  CHECK(take(styles.styleAt(16)) == 7);
+  CHECK(take(styles.styleAt(17)) == 0);
+
+  std::array<std::byte, PAGE> dense;
+
+  for (std::size_t index = 0; index < dense.size(); ++index) {
+    dense[index] = static_cast<std::byte>(index % 2);
+  }
+
+  for (unsigned attempt = 0; attempt < 4; ++attempt) {
+    REQUIRE(styles.set(0, PAGE, 5));
+    REQUIRE(styles.flush());
+    CHECK(disk->usedBytes() == PHYSICAL_BYTES);
+    CHECK(take(styles.styleAt(PAGE)) == 9);
+    REQUIRE(styles.write(0, dense));
+    REQUIRE(styles.flush());
+    CHECK(disk->usedBytes() == PHYSICAL_BYTES);
+    CHECK(take(styles.styleAt(0)) == 0);
+    CHECK(take(styles.styleAt(1)) == 1);
+    CHECK(take(styles.styleAt(PAGE - 1)) == 1);
+  }
+}
+
+TEST_CASE("logical gap above 4GiB stores real bounded metadata and only its nonuniform payload") {
+  constexpr std::uint64_t DISTANT_OFFSET = 4ULL * 1024 * 1024 * 1024 + 17;
+  constexpr auto DESCRIPTORS = (DISTANT_OFFSET / CodeStyleStore::TRANSFER_BYTES + 1) * CodeStyleStore::DESCRIPTOR_BYTES;
+  constexpr auto PHYSICAL_BYTES = DESCRIPTORS + CodeStyleStore::TRANSFER_BYTES;
+  auto budget = makeSourceBudget();
+  auto disk = makeDiskBudget(PHYSICAL_BYTES);
+  const auto baseline = budget->usage();
+
+  {
+    auto styles = take(CodeStyleStore::create(budget, disk));
+    const auto admitted = budget->usage();
+
+    REQUIRE(styles.set(DISTANT_OFFSET, 1, 123));
+    REQUIRE(styles.flush());
+    CHECK(styles.size() == DISTANT_OFFSET + 1);
+    CHECK(disk->usedBytes() == PHYSICAL_BYTES);
+    CHECK(budget->usage().bytes == admitted.bytes);
+    CHECK(budget->usage().pages == admitted.pages);
+    CHECK(take(styles.styleAt(0)) == 0);
+    CHECK(take(styles.styleAt(DISTANT_OFFSET - 1)) == 0);
+    CHECK(take(styles.styleAt(DISTANT_OFFSET)) == 123);
+    CHECK(take(styles.styleAt(DISTANT_OFFSET + 1)) == 0);
+
+    std::array<std::byte, 4> tail{};
+
+    REQUIRE(styles.read(DISTANT_OFFSET - 2, tail));
+
+    const std::array expected{std::byte{0}, std::byte{0}, std::byte{123}, std::byte{0}};
+
+    CHECK(tail == expected);
+  }
+
+  CHECK(disk->usedBytes() == 0);
+  CHECK(budget->usage().bytes == baseline.bytes);
+  CHECK(budget->usage().pages == baseline.pages);
+}
+
+TEST_CASE("impossible physical descriptor or dense minimum has a permanent quota result") {
+  auto budget = makeSourceBudget();
+
+  SUBCASE("one descriptor cannot fit") {
+    auto disk = makeDiskBudget(CodeStyleStore::DESCRIPTOR_BYTES - 1);
+    auto styles = take(CodeStyleStore::create(budget, disk));
+
+    CHECK(styles.set(0, 1, 7).error() == SourceError::PAGE_TOO_LARGE);
+    CHECK(styles.size() == 0);
+    CHECK(disk->usedBytes() == 0);
+  }
+
+  SUBCASE("own dense page plus its descriptor cannot fit") {
+    auto disk = makeDiskBudget(CodeStyleStore::TRANSFER_BYTES + CodeStyleStore::DESCRIPTOR_BYTES - 1);
+    auto styles = take(CodeStyleStore::create(budget, disk));
+    std::array<std::byte, CodeStyleStore::TRANSFER_BYTES> dense;
+
+    for (std::size_t index = 0; index < dense.size(); ++index) {
+      dense[index] = static_cast<std::byte>(index % 2);
+    }
+
+    REQUIRE(styles.write(0, dense));
+    CHECK(styles.flush().error() == SourceError::PAGE_TOO_LARGE);
+    CHECK(styles.size() == dense.size());
+    CHECK(disk->usedBytes() == CodeStyleStore::DESCRIPTOR_BYTES);
+  }
 }

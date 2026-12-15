@@ -32,6 +32,7 @@ this source revision; the installed SDK and the release HTML may contain an olde
 | Prepare a release PR | `tools/release/start.ps1` or `start.py` | [Release preparation](developer-tools-release.md) |
 | Verify reusable release qualification | `python tools/release/qualification.py --help` | [Release qualification](developer-tools-release.md#tool-release-qualification) |
 | Assemble and publish release assets | Release workflow | [CI release helpers](developer-tools-release.md) |
+| Generate private code lexers | `python tools/generate_code_lexers.py --help` | [Pinned lexer generation](developer-tools-build.md#tool-code-lexers) |
 
 ## Reading command examples
 

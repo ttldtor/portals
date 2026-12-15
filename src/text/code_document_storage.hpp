@@ -52,6 +52,11 @@ public:
   std::expected<void, SourceError> appendStart(std::uint64_t offset);
   /** @return Number of committed records; zero for an empty or moved-from index. */
   std::uint64_t lineCount() const noexcept;
+  /** @return This index's credited resident scratch workspace, including
+   * allowances, or zero after move. No I/O; take this snapshot under exclusive
+   * worker ownership, independently of other users of the shared budget root.
+   */
+  std::size_t workspaceBytes() const noexcept;
   /** @param position Canonical byte position, including logical positions above 4 GiB.
    * @return Greatest line whose start is <= position, ROW_NOT_FOUND if empty,
    * CLOSED after move, or the original scratch read error. The caller validates EOF.
@@ -86,21 +91,30 @@ private:
   CodeScratchStore store_;
 };
 
-/** @brief Worker-only paged canonical byte styles with zero for unwritten positions.
- * Styles occupy a dense scratch extent, never a source-sized RAM allocation.
- * Every gap is explicitly zero-filled in fixed-size chunks; no sparse-file or
- * uninitialized-byte assumption is used. Backward restyling is supported.
+struct CodeStyleStoreImpl;
+
+/** @brief Worker-only compressed canonical byte styles with zero for unwritten positions.
+ * One dirty 8192-byte logical page stays in RAM. A uniform page persists only
+ * a 16-byte descriptor; a nonuniform page uses one reusable 8192-byte payload
+ * block. A later uniform restyle retains that block for reuse without repeated
+ * payload growth. Sequential partial-page writes are coalesced before deciding
+ * whether a dense block is needed. No source-sized RAM allocation is retained.
+ * Gaps persist as explicitly initialized zero descriptors in bounded chunks;
+ * no sparse-file or uninitialized-byte assumption is used. Backward restyling
+ * and zero-filled unwritten last-page tails are supported.
  *
  * A compound write/set is staged, not transactional: cancellation, aggregate
  * quota contention or I/O failure can leave an initialized partial prefix.
- * Arithmetic errors and impossible own extents are rejected before mutation.
+ * Arithmetic errors and impossible physical descriptor minima are rejected
+ * before mutation. size() is logical; disk quota counts index/payload bytes.
  * The containing exact-result job must discard staged output on any failure.
  * CodeScratchStore retains the first fatal I/O cause. No callback, scheduler,
  * source/revision, UI destruction or concurrent-access guarantee is introduced.
  */
 class CodeStyleStore {
 public:
-  static constexpr std::size_t TRANSFER_BYTES = 8 * 1024; ///< Maximum stack fill/write chunk.
+  static constexpr std::size_t TRANSFER_BYTES = 8 * 1024; ///< Fixed logical page and dirty style cache bytes.
+  static constexpr std::size_t DESCRIPTOR_BYTES = 16;     ///< Physical index bytes per logical style page.
   static constexpr std::uint64_t MAX_EXTENT_BYTES =
     std::numeric_limits<std::int64_t>::max(); ///< Signed 64-bit canonical/scratch position ceiling.
 
@@ -113,20 +127,27 @@ public:
                                                            std::shared_ptr<CodeScratchBudget> diskBudget,
                                                            CodeScratchOptions options = {});
 
-  ~CodeStyleStore() = default;                          ///< Release only owned scratch storage on the worker.
-  CodeStyleStore(CodeStyleStore &&) noexcept = default; ///< Transfer storage without allocation.
+  ~CodeStyleStore();                          ///< Release only owned scratch storage on the worker.
+  CodeStyleStore(CodeStyleStore &&) noexcept; ///< Transfer storage without allocation.
   /** @return This store after retiring old storage and transferring ownership. */
-  CodeStyleStore &operator=(CodeStyleStore &&) noexcept = default;
+  CodeStyleStore &operator=(CodeStyleStore &&) noexcept;
   CodeStyleStore(const CodeStyleStore &) = delete;
 
-  /** @return Committed initialized style extent; zero after move. */
+  /** @return Logical initialized style extent, independent of physical quota; zero after move. */
   std::uint64_t size() const noexcept;
+  /** @return Own credited resident workspace, including the dirty cache and
+   * both scratch-store allowances/caches, or zero after move. No I/O; take this
+   * snapshot on the worker under exclusive ownership of the mutable store.
+   */
+  std::size_t workspaceBytes() const noexcept;
   /** @param offset First canonical byte to restyle.
    * @param length Number of bytes receiving style; zero performs no extension.
    * @param style Numeric style value.
    * @param stop Cooperative cancellation, checked between bounded chunks.
    * @return Success, CANCELLED, INVALID_ARGUMENT on offset+length overflow,
-   * PAGE_TOO_LARGE for an impossible own extent, CLOSED after move, or original scratch error.
+   * PAGE_TOO_LARGE for a signed logical overflow or impossible own physical
+   * minimum, CLOSED after move, or original scratch error. A dirty page may
+   * require additional dense payload admission on page switch or flush().
    */
   std::expected<void, SourceError> set(std::uint64_t offset, std::uint64_t length, std::uint8_t style,
                                        std::stop_token stop = {});
@@ -153,11 +174,8 @@ public:
   std::expected<void, SourceError> flush();
 
 private:
-  CodeStyleStore(std::shared_ptr<CodeScratchBudget> diskBudget, CodeScratchStore store) noexcept;
-  std::expected<void, SourceError> validateExtent(std::uint64_t offset, std::uint64_t length);
-  std::expected<void, SourceError> fillGap(std::uint64_t end, std::stop_token stop);
-  std::shared_ptr<CodeScratchBudget> diskBudget_;
-  CodeScratchStore store_;
+  explicit CodeStyleStore(std::unique_ptr<CodeStyleStoreImpl> impl) noexcept;
+  std::unique_ptr<CodeStyleStoreImpl> impl_;
 };
 
 } // namespace portals::detail

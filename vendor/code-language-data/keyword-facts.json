@@ -1,0 +1,57 @@
+{
+  "schemaVersion": 1,
+  "profiles": {
+    "dart": {
+      "sources": [
+        "https://dart.dev/language/keywords",
+        "https://dart.dev/language/built-in-types"
+      ],
+      "wordLists": {
+        "0": "abstract as assert async await base break case catch class const continue covariant default deferred do dynamic else enum export extends extension external factory false final finally for Function get hide if implements import in interface is late library mixin new null of on operator part required rethrow return sealed set show static super switch sync this throw true try type typedef var void when while with yield",
+        "3": "Function Never Null Object String bool double dynamic int num void"
+      }
+    },
+    "julia": {
+      "sources": [
+        "https://docs.julialang.org/en/v1/base/base/#Keywords"
+      ],
+      "wordLists": {
+        "0": "baremodule begin break catch const continue do else elseif end export false finally for function global if import let local macro module quote return struct true try using while abstract type mutable primitive where in isa public outer as"
+      }
+    },
+    "zig": {
+      "sources": [
+        "https://raw.githubusercontent.com/ziglang/zig/master/lib/std/zig/tokenizer.zig",
+        "https://ziglang.org/documentation/master/#Keyword-Reference"
+      ],
+      "wordLists": {
+        "0": "addrspace align allowzero and anyframe anytype asm bitpack break callconv catch comptime const continue defer else enum errdefer error export extern fn for if inline noalias noinline nosuspend opaque or orelse packed pub resume return linksection struct suspend switch test threadlocal try union unreachable var volatile while"
+      }
+    },
+    "nix": {
+      "sources": [
+        "https://nix.dev/manual/nix/2.33/language/identifiers"
+      ],
+      "wordLists": {
+        "0": "assert else if in inherit let or rec then with"
+      }
+    },
+    "gdscript": {
+      "sources": [
+        "https://docs.godotengine.org/en/stable/tutorials/scripting/gdscript/gdscript_basics.html#keywords"
+      ],
+      "wordLists": {
+        "0": "if elif else for while match when break continue pass return class class_name extends is in as self super signal func static const enum var await breakpoint preload assert void true false null"
+      }
+    },
+    "makefile": {
+      "sources": [
+        "https://www.gnu.org/software/make/manual/make.pdf#page=191"
+      ],
+      "wordLists": {
+        "0": "define endef undefine ifdef ifndef ifeq ifneq else endif include -include sinclude override export unexport vpath"
+      }
+    }
+  },
+  "description": "Primary language keyword facts for profiles absent from the pinned SciTE corpus. Contextual words are lexical highlighting hints, not a parser guarantee."
+}

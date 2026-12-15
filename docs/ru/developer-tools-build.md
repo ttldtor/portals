@@ -768,7 +768,9 @@ ProgramDatabase, а Release не получает дополнительный �
 `tools/generate_syntax_catalog.py` обновляет общие языковые профили и ключевые слова
 по явно указанным закреплённым исходникам Lexilla и SciTE. Загрузок из сети нет;
 меняются только указанный выходной файл и при необходимости его родительский каталог.
-Неполные входные данные вызывают отказ до перезаписи результата. Путей по умолчанию нет.
+Неполные входные данные вызывают отказ до перезаписи результата. Пути исходников
+обязательны; `--keyword-facts` по умолчанию читает локальный проверенный файл
+`vendor/code-language-data/keyword-facts.json`, без обращения к URL из него.
 
 ```powershell
 python tools/generate_syntax_catalog.py --help
@@ -779,3 +781,22 @@ python tests/generate_syntax_catalog.py
 Коды завершения:0 — успех/справка,1 — некорректные данные или I/O,2 — неверные аргументы.
 После генерации проверьте данные и обновите [manifest и лицензию](../../vendor/code-language-data/README.md).
 См. [API каталога](code-languages.md); наличие имени не доказывает runtime-поддержку.
+
+## Приватные лексеры кода {#tool-code-lexers}
+
+`tools/generate_code_lexers.py` создаёт зафиксированную реализацию лексеров
+в приватном пространстве имён из явно переданных исходников, доверенного manifest
+и проверенного patch. Все входы локальные; сборка не скачивает и не генерирует их.
+
+```powershell
+python tools/generate_code_lexers.py --help
+python tools/generate_code_lexers.py --lexilla-root PATH --trusted-inputs vendor/lexilla/trusted-inputs.json --dmis-patch vendor/lexilla/lexilla-dmis-in-place.patch --output NEW_PATH --dry-run
+python tests/generate_code_lexers.py --lexilla-root PATH --work-root TEMP_PATH
+```
+
+Пути генератора обязательны. Проверяющий скрипт выбирает входы относительно
+репозитория и системный временный каталог, если не указан `--work-root`.
+Код 0 означает успех или справку, 1 — ошибку данных или I/O, 2 — неверные аргументы.
+Проверка входов предшествует созданию выхода; ошибка записи может оставить
+частичный новый каталог. Существующий выход не заменяется. Подробности:
+[контракт, изменения и лицензии](../../vendor/lexilla/README.md).

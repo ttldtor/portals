@@ -748,7 +748,9 @@ not change the SDK producer or ordinary installed-package consumers.
 `tools/generate_syntax_catalog.py` regenerates the shared language/keyword data
 from explicit pinned Lexilla and SciTE source directories. It downloads nothing;
 only the requested output file and its parent directory may change. Missing or
-incomplete upstream inputs fail before replacing output. There are no path defaults.
+incomplete upstream inputs fail before replacing output. Upstream paths are required;
+`--keyword-facts` defaults to the reviewed local
+`vendor/code-language-data/keyword-facts.json` and never fetches its cited URLs.
 
 ```powershell
 python tools/generate_syntax_catalog.py --help
@@ -759,3 +761,22 @@ python tests/generate_syntax_catalog.py
 Exit0 means success/help,1 invalid source data or I/O,2 invalid arguments.
 After regeneration review the data and update the [manifest and license notice](../vendor/code-language-data/README.md).
 See [the catalogue API](code-languages.md); catalogue membership is not runtime qualification.
+
+## Private code lexers {#tool-code-lexers}
+
+`tools/generate_code_lexers.py` produces the pinned private-namespace lexer
+implementation from an explicit upstream tree, trusted input manifest and reviewed
+patch. All inputs are local; no build hook downloads or regenerates sources.
+
+```powershell
+python tools/generate_code_lexers.py --help
+python tools/generate_code_lexers.py --lexilla-root PATH --trusted-inputs vendor/lexilla/trusted-inputs.json --dmis-patch vendor/lexilla/lexilla-dmis-in-place.patch --output NEW_PATH --dry-run
+python tests/generate_code_lexers.py --lexilla-root PATH --work-root TEMP_PATH
+```
+
+All generator paths are required. The test driver defaults its repository inputs
+and uses system temporary storage unless `--work-root` is supplied. Exit 0 means
+success/help, 1 means validation or I/O failure, and 2 means invalid arguments.
+Validation precedes output creation; a write failure may leave a partial new
+output directory. Existing output is never replaced. See the [vendor contract,
+modifications and licenses](../vendor/lexilla/README.md).

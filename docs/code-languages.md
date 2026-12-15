@@ -24,9 +24,17 @@ The input directories must match the revisions in the checked-in manifest.
 The tool writes only the requested output file and creates its parent directory.
 It performs no downloads. Exit0 means success/help,1 invalid upstream data or I/O,
 and2 invalid arguments. Review regenerated content and update its manifest hash.
-There are no implicit input or output defaults.
+There are no implicit upstream-directory or output defaults.
 
 See the [data notice](../vendor/code-language-data/README.md) for provenance and license.
+
+
+Supplemental first-party keyword facts live in `vendor/code-language-data/keyword-facts.json`.
+The generator reads that local file by default; `--keyword-facts PATH` selects another
+reviewed file. Source URLs are provenance only and are never downloaded. Malformed
+JSON, list indices or tokens fail before the output is replaced. Upstream directory
+and output paths remain explicit. Review fact changes together with their sources,
+regenerate the catalogue, and update both incorporated-file hashes in the manifest.
 
 ## Shared style roles
 

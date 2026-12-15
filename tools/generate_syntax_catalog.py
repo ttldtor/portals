@@ -14,6 +14,8 @@ import json
 import re
 from pathlib import Path
 
+DEFAULT_KEYWORD_FACTS = Path(__file__).resolve().parents[1] / 'vendor/code-language-data/keyword-facts.json'
+
 NORMAL_NAMES = {'cs': 'csharp', 'js': 'javascript', 'py': 'python', 'rb': 'ruby',
                 'pl': 'perl', 'ps1': 'powershell', 'caml': 'ocaml', 'vb': 'visualbasic'}
 EXTRA_PROFILES = {
@@ -156,7 +158,46 @@ def legacy_styles(lexilla, registered):
     return sorted((name, style, suffix) for (name, style), suffix in result.items())
 
 
-def generate(lexilla, scite):
+def supplemental_word_lists(path):
+    """Load reviewed names from a local data file; never fetch the cited sources."""
+    def unique_object(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError(f'Duplicate keyword facts key: {key}')
+            result[key] = value
+        return result
+
+    try:
+        data = json.loads(path.read_text(encoding='utf-8'), object_pairs_hook=unique_object)
+    except (OSError, ValueError) as error:
+        raise ValueError(f'Cannot read keyword facts: {error}') from error
+    if (not isinstance(data, dict) or type(data.get('schemaVersion')) is not int or
+            data['schemaVersion'] != 1 or not isinstance(data.get('profiles'), dict)):
+        raise ValueError('Invalid keyword facts schema')
+    result = {}
+    for profile, record in sorted(data['profiles'].items()):
+        if not isinstance(profile, str) or not profile or not isinstance(record, dict):
+            raise ValueError('Invalid keyword facts profile')
+        sources, word_lists = record.get('sources'), record.get('wordLists')
+        if (not isinstance(sources, list) or not sources or
+                any(not isinstance(url, str) or not url.startswith('https://') for url in sources) or
+                not isinstance(word_lists, dict)):
+            raise ValueError(f'Invalid keyword facts sources/lists for {profile}')
+        checked = {}
+        for index, words in sorted(word_lists.items()):
+            if index not in tuple(str(value) for value in range(9)) or not isinstance(words, str):
+                raise ValueError(f'Invalid keyword facts list for {profile}')
+            tokens = words.split()
+            if not tokens or any(not re.fullmatch(r'-?[A-Za-z_][A-Za-z_0-9!?-]*', token) for token in tokens):
+                raise ValueError(f'Invalid keyword facts tokens for {profile}')
+            checked[int(index)] = ' '.join(dict.fromkeys(tokens))
+        result[profile] = checked
+    return result
+
+
+def generate(lexilla, scite, keyword_facts=DEFAULT_KEYWORD_FACTS):
+    reviewed_word_lists = supplemental_word_lists(keyword_facts)
     property_directory = scite / 'src'
     required_properties = ('SciTEGlobal.properties', 'cpp.properties', 'python.properties')
     if not property_directory.is_dir() or any(not (property_directory / name).is_file() or
@@ -275,6 +316,14 @@ def generate(lexilla, scite):
             words = [''] * 9
         words[0] = keywords
         records[name] = (lexer, words)
+    for name, additions in reviewed_word_lists.items():
+        if name not in records:
+            raise ValueError('Missing canonical profile for keyword facts: ' + name)
+        lexer, words = records[name]
+        words = list(words)
+        for index, keywords in additions.items():
+            words[index] = ' '.join(dict.fromkeys(words[index].split() + keywords.split()))
+        records[name] = (lexer, words)
     # Explicit language aliases select their own canonical entry, not a broad lexer family.
     aliases = dict(NORMAL_NAMES)
     aliases.update({'c++': 'cpp', 'cplusplus': 'cpp', 'cc': 'cpp', 'cxx': 'cpp',
@@ -331,10 +380,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--lexilla-dir', type=Path, required=True, help='Pinned Lexilla source directory')
     parser.add_argument('--scite-dir', type=Path, required=True, help='Pinned permissive SciTE source directory')
+    parser.add_argument('--keyword-facts', type=Path, default=DEFAULT_KEYWORD_FACTS,
+                        help='Local reviewed keyword fact JSON; defaults to vendor/code-language-data/keyword-facts.json; no network access')
     parser.add_argument('--output', type=Path, required=True, help='C++ include file to overwrite')
     args = parser.parse_args()
     try:
-        text, count, keywords = generate(args.lexilla_dir, args.scite_dir)
+        text, count, keywords = generate(args.lexilla_dir, args.scite_dir, args.keyword_facts)
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(text, encoding='utf-8', newline='\n')
         print(f'Generated {count} canonical modes; {keywords} have SciTE or first-party keyword lists.')

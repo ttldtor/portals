@@ -16,7 +16,7 @@ import unittest
 
 GENERATOR = Path(__file__).resolve().parents[1] / 'tools/generate_syntax_catalog.py'
 REQUIRED_LEXER_NAMES = ('cpp', 'lisp', 'bash', 'hypertext', 'null', 'caml', 'props', 'phpscript',
-                        'ruby', 'vb', 'python', 'pascal', 'makefile', 'SML', 'cil', 'forth', 'd', 'tex')
+                        'ruby', 'vb', 'python', 'pascal', 'makefile', 'SML', 'cil', 'forth', 'd', 'tex', 'dart', 'julia', 'zig', 'nix', 'gdscript')
 BASE_CPP_PROPERTIES = 'file.patterns.cpp=*.cpp\nlexer.$(file.patterns.cpp)=cpp\nkeywords.$(file.patterns.cpp)=int return\n'
 BASE_PYTHON_PROPERTIES = 'file.patterns.py=*.py\nlexer.$(file.patterns.py)=python\nkeywords.$(file.patterns.py)=def return\n'
 
@@ -102,6 +102,37 @@ class GeneratorContract(unittest.TestCase):
                                         capture_output=True, text=True, timeout=15)
                 self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
                 self.assertIn('SciTE', result.stderr)
+                self.assertEqual(output.read_bytes(), original)
+
+    def test_invalid_keyword_facts_leave_existing_output_untouched(self):
+        variants = [
+            b'not JSON',
+            b'[]',
+            b'null',
+            b'{"schemaVersion":true,"profiles":{}}',
+            b'{"schemaVersion":1,"profiles":{},"profiles":{}}',
+            b'{"schemaVersion":1,"profiles":{"dart":{"sources":["https://dart.dev/"],"wordLists":{"0":"class","0":"for"}}}}',
+            json.dumps({'schemaVersion': 2, 'profiles': {}}).encode(),
+            json.dumps({'schemaVersion': 1, 'profiles': {'dart': {'sources': ['https://dart.dev/'],
+                       'wordLists': {'9': 'class'}}}}).encode(),
+            json.dumps({'schemaVersion': 1, 'profiles': {'dart': {'sources': ['https://dart.dev/'],
+                       'wordLists': {'0': 'class\\bad'}}}}).encode(),
+        ]
+        for variant in variants:
+            with self.subTest(variant=variant), tempfile.TemporaryDirectory() as temporary:
+                folder = Path(temporary)
+                facts = folder / 'facts.json'
+                facts.write_bytes(variant)
+                output = folder / 'catalogue.inc'
+                original = b'previous verified catalogue\n'
+                output.write_bytes(original)
+                result = subprocess.run([sys.executable, '-E', str(GENERATOR),
+                                         '--lexilla-dir', str(folder / 'lexilla'),
+                                         '--scite-dir', str(folder / 'scite'),
+                                         '--keyword-facts', str(facts), '--output', str(output)],
+                                        cwd=folder, capture_output=True, text=True, timeout=15)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn('keyword facts', result.stderr.lower())
                 self.assertEqual(output.read_bytes(), original)
 
     def test_pinned_numeric_styles_keep_backend_identity_and_reject_ambiguity(self):
@@ -204,7 +235,9 @@ class GeneratorContract(unittest.TestCase):
 
             lexer, make_words = records['makefile']
             self.assertEqual(lexer, 'makefile')
-            self.assertTrue(all(not word for word in make_words))
+            self.assertIn('include', make_words[0].split())
+            self.assertNotIn('alias', make_words[0].split())
+            self.assertTrue(all(not word for word in make_words[1:]))
 
             lexer, php_words = records['php']
             self.assertEqual(lexer, 'phpscript')

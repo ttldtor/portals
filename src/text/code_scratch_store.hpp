@@ -133,6 +133,11 @@ public:
                                                              CodeScratchOptions options = {});
   /** @return Committed visible byte extent; zero for a moved-from store. */
   std::uint64_t size() const noexcept;
+  /** @return This store's credited resident workspace capacity, including its
+   * allowance and cache, or zero after move. Take this allocation-free, no-I/O
+   * snapshot on its worker while exclusively owning the mutable store.
+   */
+  std::size_t workspaceBytes() const noexcept;
   /** @param offset Committed byte offset; offset+destination.size() must fit size().
    * @param destination Caller-owned output filled without exposing uninitialized bytes.
    * @return Success, CLOSED for moved-from, original fatal error if poisoned,

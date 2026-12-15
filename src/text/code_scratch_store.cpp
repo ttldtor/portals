@@ -440,6 +440,10 @@ std::uint64_t CodeScratchStore::size() const noexcept {
   return impl_ ? impl_->size : 0;
 }
 
+std::size_t CodeScratchStore::workspaceBytes() const noexcept {
+  return credit_.usage().bytes;
+}
+
 std::expected<void, SourceError> CodeScratchStore::read(std::uint64_t offset, std::span<std::byte> destination) {
   if (!impl_) {
     return std::unexpected(SourceError::CLOSED);
