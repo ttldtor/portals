@@ -203,6 +203,22 @@ requires `VALIDATION_MIN_FREE_GIB` (30 GiB by default) to remain available. This
 is an admission estimate, not a measured peak or a guarantee against exhaustion.
 The native toolchain, SDK build flags and complete test matrix are unchanged.
 
+Windows Debug release validation gives the complete `portals.ui-file-dialog`
+test `FILE_DIALOG_QUALIFICATION_TIMEOUT` seconds (120 by default). Its large
+native-directory fixture performs repeated filesystem enumeration; the source
+checkout's 30-second budget has timed out on a hosted Windows runner. The
+workflow checks the effective CTest property before building and runs every
+case and assertion without retries. This is a finite qualification budget,
+not proof that the earlier timeout had an infrastructure cause. Other tests
+and configurations retain their source-defined properties.
+
+The policy uses the documented
+[CMake project include hook](https://cmake.org/cmake/help/v3.24/variable/CMAKE_PROJECT_PROJECT-NAME_INCLUDE.html)
+and [deferred call](https://cmake.org/cmake/help/v3.24/command/cmake_language.html#deferring-calls)
+to set the property after test registration. It changes no tagged source file
+or SDK compiler flags; the qualification workflow revision remains separate
+from the immutable source commit.
+
 For local builds, choose a project preset and override compilers with
 `-DCMAKE_C_COMPILER=...` and `-DCMAKE_CXX_COMPILER=...`, or pass the same options
 to a direct `cmake -S ... -B ...` configure command. Always choose a **new build
