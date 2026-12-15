@@ -1,0 +1,4 @@
+# Preserve integrity-checked generated and upstream bytes on every checkout.
+catalogue.inc -text
+LICENSE.txt -text
+lexilla-LICENSE.txt -text
