@@ -167,9 +167,9 @@ TEST_CASE("preview accepts a cold fragment whose raw offsets exceed 4 GiB") {
   auto root = rootBudget();
   const auto baseline = root->usage();
   const std::u32string text = U"return 42";
-  constexpr std::uint64_t coldStart = 0x1'2345'6789ULL;
-  static_assert(coldStart > std::numeric_limits<std::uint32_t>::max());
-  auto fixture = utf16Scalars(text, coldStart);
+  constexpr std::uint64_t COLD_START = 0x1'2345'6789ULL;
+  static_assert(COLD_START > std::numeric_limits<std::uint32_t>::max());
+  auto fixture = utf16Scalars(text, COLD_START);
   std::array<CodeSyntaxRun, 8> output{};
   CodeSyntaxFragmentOptions options;
   options.language = profile;
@@ -177,7 +177,7 @@ TEST_CASE("preview accepts a cold fragment whose raw offsets exceed 4 GiB") {
   REQUIRE(result.has_value());
   CHECK(result->complete);
   CHECK(result->nextSourceOffset == fixture.end);
-  CHECK(output[0].sourceOffset == coldStart);
+  CHECK(output[0].sourceOffset == COLD_START);
   const auto runs = std::span<const CodeSyntaxRun>(output).first(result->produced);
   CHECK(roleAt(runs, rawOffsetAt(fixture, text, U"return")) == "syntax.keyword");
   CHECK(roleAt(runs, rawOffsetAt(fixture, text, U"42")) == "syntax.number");
