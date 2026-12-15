@@ -762,3 +762,20 @@ ProgramDatabase, а Release не получает дополнительный �
 разбиения путей с пробелами в зависимостях линкера. Явное значение `ON` или `OFF`
 родительской сборки передаётся без изменений. Настройки производителя SDK
 и обычных потребителей установленного пакета этот обход не меняет.
+
+## Каталог языков кода {#tool-code-language-catalogue-ru}
+
+`tools/generate_syntax_catalog.py` обновляет общие языковые профили и ключевые слова
+по явно указанным закреплённым исходникам Lexilla и SciTE. Загрузок из сети нет;
+меняются только указанный выходной файл и при необходимости его родительский каталог.
+Неполные входные данные вызывают отказ до перезаписи результата. Путей по умолчанию нет.
+
+```powershell
+python tools/generate_syntax_catalog.py --help
+python tools/generate_syntax_catalog.py --lexilla-dir PATH --scite-dir PATH --output vendor/code-language-data/catalogue.inc
+python tests/generate_syntax_catalog.py
+```
+
+Коды завершения:0 — успех/справка,1 — некорректные данные или I/O,2 — неверные аргументы.
+После генерации проверьте данные и обновите [manifest и лицензию](../../vendor/code-language-data/README.md).
+См. [API каталога](code-languages.md); наличие имени не доказывает runtime-поддержку.

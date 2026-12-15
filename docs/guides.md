@@ -16,6 +16,7 @@ The [first application](first-application.md) develops a quick-note form in four
 | Present frames from a background source | [FrameStream and Canvas-view](frame-stream.md) |
 | Read styled text with block images | [Mixed documents](mixed-document.md) |
 | Read a text document | [DocumentView](document-view.md) |
+| Resolve a code-language hint | [Shared code-language catalogue](code-languages.md) |
 | Edit a windowed document | [EditableDocument](editable-document.md) |
 | Choose an existing file or directory | [File dialog and path picker](file-dialog.md) |
 | Select one resident option | [Radio groups](radio-group.md) |

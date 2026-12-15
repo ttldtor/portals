@@ -16,6 +16,7 @@
 | Выводить кадры фонового источника | [FrameStream и Canvas-view](frame-stream.md) |
 | Читать оформленный текст с блочными изображениями | [Смешанные документы](mixed-document.md) |
 | Просмотреть текстовый документ | [DocumentView](document-view.md) |
+| Разрешить обозначение языка кода | [Общий каталог языков](code-languages.md) |
 | Править оконный документ | [EditableDocument](editable-document.md) |
 | Выбрать существующий файл или каталог | [Файловый диалог и поле пути](file-dialog.md) |
 | Выбрать один резидентный вариант | [RadioGroup](radio-group.md) |

@@ -1,0 +1,28 @@
+{
+  "upstream_lexilla": "https://github.com/ScintillaOrg/lexilla",
+  "lexilla_revision": "4f0cf899f01497e7f45ab4c5ffee1cdbf27f86b8",
+  "upstream_scite": "https://github.com/mirror/scite",
+  "scite_revision": "d166c05a44a7177c2771805267345d37adc1211f",
+  "description": "Generated language metadata, keyword facts and pinned numeric style names; catalogue presence is not runtime lexer qualification",
+  "license": {
+    "file": "LICENSE.txt",
+    "sha256": "45653c190d67fe92d12957b825438f1f512553b940958f154e3f831c7d12d579"
+  },
+  "incorporated_files": [
+    {
+      "path": "catalogue.inc",
+      "sha256": "8420366336f573de206ed467d29858c00e8dc669109c277ee6a3de9d9616aea8"
+    },
+    {
+      "path": "lexilla-LICENSE.txt",
+      "sha256": "ac32743bd464c837e481beae20df65a9207f84d3ff1912f6003000343e9c753d"
+    }
+  ],
+  "scite_archive": {
+    "url": "https://codeload.github.com/mirror/scite/tar.gz/d166c05a44a7177c2771805267345d37adc1211f",
+    "sha256": "94aa97de3caf26b5a3aaeaa9f89dfe417798600c1b16b7881720995a09ed07e5"
+  },
+  "keyword_fact_sources": {
+    "d": "https://dlang.org/spec/lex.html#keywords"
+  }
+}

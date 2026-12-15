@@ -742,3 +742,20 @@ The relocated test consumer defaults `CMAKE_LINK_DEPENDS_USE_LINKER` to `OFF`
 to avoid repeated links from linker dependency metadata on archive paths with
 spaces. Explicit parent `ON` or `OFF` is forwarded unchanged. This fallback does
 not change the SDK producer or ordinary installed-package consumers.
+
+## Code-language catalogue {#tool-code-language-catalogue}
+
+`tools/generate_syntax_catalog.py` regenerates the shared language/keyword data
+from explicit pinned Lexilla and SciTE source directories. It downloads nothing;
+only the requested output file and its parent directory may change. Missing or
+incomplete upstream inputs fail before replacing output. There are no path defaults.
+
+```powershell
+python tools/generate_syntax_catalog.py --help
+python tools/generate_syntax_catalog.py --lexilla-dir PATH --scite-dir PATH --output vendor/code-language-data/catalogue.inc
+python tests/generate_syntax_catalog.py
+```
+
+Exit0 means success/help,1 invalid source data or I/O,2 invalid arguments.
+After regeneration review the data and update the [manifest and license notice](../vendor/code-language-data/README.md).
+See [the catalogue API](code-languages.md); catalogue membership is not runtime qualification.
