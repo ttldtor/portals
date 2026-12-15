@@ -69,6 +69,12 @@ PRIVATE_NAMESPACE = "portals_code_lexilla"
 EXPECTED_TOTALS: dict[str, int] = {
     "array_make_unique": 2,
     "single_pass_history_guard": 20,
+    "pinned_lexer_grammar_asy": 3,
+    "pinned_lexer_grammar_sml_eof": 1,
+    "pinned_lexer_grammar_gui4cli_eof": 19,
+    "pinned_lexer_grammar_metapost": 5,
+    "pinned_lexer_grammar_magik": 3,
+    "pinned_lexer_grammar_powerbasic": 3,
     "array_unique_ptr": 4,
     "class_allocator_injection": 4,
     "delete_mapss": 1,
@@ -647,6 +653,278 @@ def transform_single_pass_history(relpath: str, text: str, counts: dict[str, int
     return text
 
 
+def transform_pinned_lexer_grammar(relpath: str, text: str, counts: dict[str, int]) -> str:
+    """Apply reviewed narrow grammar fixes to pinned lexers with exact anchors."""
+    rewrites: list[tuple[str, str, int]] = []
+    count_key = ""
+    if relpath == "lexers/LexASY.cxx":
+        count_key = "pinned_lexer_grammar_asy"
+        rewrites = [
+            (
+                "\tStyleContext sc(startPos, length, initStyle, styler);",
+                "\tbool numberDecimal = false;\n"
+                "\tbool numberExponent = false;\n"
+                "\tbool numberExponentSign = false;\n"
+                "\n"
+                "\tStyleContext sc(startPos, length, initStyle, styler);",
+                1,
+            ),
+            (
+                "\t\t\tcase SCE_ASY_NUMBER:\n"
+                "\t\t\t\tif (!setWord.Contains(sc.ch)) {\n"
+                "\t\t\t\t\tsc.SetState(SCE_ASY_DEFAULT);\n"
+                "\t\t\t\t}\n"
+                "\t\t\t\tbreak;",
+                "\t\t\tcase SCE_ASY_NUMBER: {\n"
+                "\t\t\t\tbool keep = false;\n"
+                "\t\t\t\tif (IsADigit(sc.ch)) {\n"
+                "\t\t\t\t\tkeep = true;\n"
+                "\t\t\t\t} else if (sc.ch == '.') {\n"
+                "\t\t\t\t\tif (!numberDecimal && !numberExponent && IsADigit(sc.GetRelativeCharacter(1))) {\n"
+                "\t\t\t\t\t\tnumberDecimal = true;\n"
+                "\t\t\t\t\t\tkeep = true;\n"
+                "\t\t\t\t\t}\n"
+                "\t\t\t\t} else if ((sc.ch == 'e' || sc.ch == 'E') && !numberExponent) {\n"
+                "\t\t\t\t\tconst int next = sc.GetRelativeCharacter(1);\n"
+                "\t\t\t\t\tif (IsADigit(next) ||\n"
+                "\t\t\t\t\t\t((next == '+' || next == '-') && IsADigit(sc.GetRelativeCharacter(2)))) {\n"
+                "\t\t\t\t\t\tnumberExponent = true;\n"
+                "\t\t\t\t\t\tnumberExponentSign = (next == '+' || next == '-');\n"
+                "\t\t\t\t\t\tkeep = true;\n"
+                "\t\t\t\t\t}\n"
+                "\t\t\t\t} else if ((sc.ch == '+' || sc.ch == '-') && numberExponent && numberExponentSign &&\n"
+                "\t\t\t\t\tIsADigit(sc.GetRelativeCharacter(1))) {\n"
+                "\t\t\t\t\tnumberExponentSign = false;\n"
+                "\t\t\t\t\tkeep = true;\n"
+                "\t\t\t\t}\n"
+                "\t\t\t\tif (!keep)\n"
+                "\t\t\t\t\tsc.SetState(SCE_ASY_DEFAULT);\n"
+                "\t\t\t\tbreak;\n"
+                "\t\t\t}",
+                1,
+            ),
+            (
+                "\t\t\t} else if (isoperator(static_cast<char>(sc.ch))) {\n"
+                "\t\t\t\tsc.SetState(SCE_ASY_OPERATOR);",
+                "\t\t\t} else if (IsADigit(sc.ch) ||\n"
+                "\t\t\t\t(sc.ch == '.' && IsADigit(sc.chNext) && !setWord.Contains(sc.chPrev))) {\n"
+                "\t\t\t\tnumberDecimal = (sc.ch == '.');\n"
+                "\t\t\t\tnumberExponent = false;\n"
+                "\t\t\t\tnumberExponentSign = false;\n"
+                "\t\t\t\tsc.SetState(SCE_ASY_NUMBER);\n"
+                "\t\t\t} else if (isoperator(static_cast<char>(sc.ch))) {\n"
+                "\t\t\t\tsc.SetState(SCE_ASY_OPERATOR);",
+                1,
+            ),
+        ]
+    elif relpath == "lexers/LexSML.cxx":
+        count_key = "pinned_lexer_grammar_sml_eof"
+        rewrites = [
+            (
+                "\t\t\tstyler.ColourTo(chColor, sc.state), sc.ChangeState(state2);",
+                "\t\t\t// The StyleContext sentinel is not a document byte.\n"
+                "\t\t\tstyler.ColourTo(chColor < styler.Length() ? chColor : styler.Length() - 1, sc.state),\n"
+                "\t\t\t\tsc.ChangeState(state2);",
+                1,
+            ),
+        ]
+    elif relpath == "lexers/LexGui4Cli.cxx":
+        count_key = "pinned_lexer_grammar_gui4cli_eof"
+        rewrites = [
+            (
+                "\t\t\t\telse if (sc.state != SCE_GC_COMMENTBLOCK)\n",
+                "\t\t\t\tif (sc.state != SCE_GC_COMMENTBLOCK)\n",
+                1,
+            ),
+            (
+                "styler.ColourTo(",
+                "colourToDocument(styler, ",
+                17,
+            ),
+            (
+                "#define debug Platform::DebugPrintf\n",
+                "#define debug Platform::DebugPrintf\n"
+                "\n"
+                "// Direct legacy colour calls may include the StyleContext EOF sentinel.\n"
+                "// Clip that sentinel only; no byte or synthetic newline is appended.\n"
+                "static void colourToDocument(Accessor &styler, Sci_PositionU pos, int style) {\n"
+                "\tconst auto length = static_cast<Sci_PositionU>(styler.Length());\n"
+                "\tconst auto end = pos + 1; // unsigned -1 denotes the empty prefix\n"
+                "\tstyler.ColourTo(end > length ? length - 1 : pos, style);\n"
+                "}\n",
+                1,
+            ),
+        ]
+    elif relpath == "lexers/LexMetapost.cxx":
+        count_key = "pinned_lexer_grammar_metapost"
+        rewrites = [
+            (
+                "using namespace Lexilla;\n",
+                "using namespace Lexilla;\n"
+                "\n"
+                "// Local pinned-lexer styles; upstream 0..6 remain unchanged.\n"
+                "static constexpr int SCE_METAPOST_COMMENT = 7;\n"
+                "static constexpr int SCE_METAPOST_NUMBER = 8;\n",
+                1,
+            ),
+            (
+                "    bool inTeX     = false ;\n"
+                "\tbool inComment = false ;\n"
+                "\tbool inString  = false ;\n"
+                "\tbool inClause  = false ;",
+                "    bool inTeX     = false ;\n"
+                "\tbool inComment = false ;\n"
+                "\tbool inString  = false ;\n"
+                "\tbool inClause  = false ;\n"
+                "\tbool inNumberDecimal = false ;",
+                1,
+            ),
+            (
+                "\t\t\tif (isMETAPOSTcomment(sc.ch)) {\n"
+                "\t\t\t\tif (! inTeX) {\n"
+                "\t\t\t\t\tsc.SetState(SCE_METAPOST_SYMBOL) ;\n"
+                "\t\t\t\t\tsc.ForwardSetState(SCE_METAPOST_DEFAULT) ;\n"
+                "\t\t\t\t\tinComment = ! processComment ;",
+                "\t\t\tif (isMETAPOSTcomment(sc.ch)) {\n"
+                "\t\t\t\tif (! inTeX) {\n"
+                "\t\t\t\t\tsc.SetState(SCE_METAPOST_COMMENT) ;\n"
+                "\t\t\t\t\tinComment = ! processComment ;",
+                1,
+            ),
+            (
+                "\t\t\t} else if (isMETAPOSTthree(sc.ch)) {",
+                "\t\t\t} else if (! inTeX && sc.ch == '.' && isMETAPOSTnumber(sc.chNext) &&\n"
+                "\t\t\t\t((sc.state == SCE_METAPOST_NUMBER && ! inNumberDecimal) ||\n"
+                "\t\t\t\t (sc.state != SCE_METAPOST_NUMBER && sc.chPrev != '.'))) {\n"
+                "\t\t\t\tif (sc.state != SCE_METAPOST_NUMBER) {\n"
+                "\t\t\t\t\tinNumberDecimal = false ;\n"
+                "\t\t\t\t\tsc.SetState(SCE_METAPOST_NUMBER) ;\n"
+                "\t\t\t\t}\n"
+                "\t\t\t\tinNumberDecimal = true ;\n"
+                "\t\t\t} else if (isMETAPOSTthree(sc.ch)) {",
+                1,
+            ),
+            (
+                "\t\t\t} else if (isMETAPOSTnumber(sc.ch)) {\n"
+                "\t\t\t\t// rather redundant since for the moment we don't handle numbers\n"
+                "\t\t\t\tsc.SetState(SCE_METAPOST_TEXT) ;",
+                "\t\t\t} else if (isMETAPOSTnumber(sc.ch)) {\n"
+                "\t\t\t\tif (inTeX) {\n"
+                "\t\t\t\t\tsc.SetState(SCE_METAPOST_TEXT) ;\n"
+                "\t\t\t\t} else if (sc.state != SCE_METAPOST_NUMBER) {\n"
+                "\t\t\t\t\tinNumberDecimal = false ;\n"
+                "\t\t\t\t\tsc.SetState(SCE_METAPOST_NUMBER) ;\n"
+                "\t\t\t\t}",
+                1,
+            ),
+        ]
+    elif relpath == "lexers/LexMagik.cxx":
+        count_key = "pinned_lexer_grammar_magik"
+        rewrites = [
+            (
+                "\tStyleContext sc(startPos, length, initStyle, styler);",
+                "\tStyleContext sc(startPos, length, initStyle, styler);\n"
+                "    bool numberDecimal = false;",
+                1,
+            ),
+            (
+                "            // Operators\n",
+                "            // Numeric literal\n"
+                "            else if(IsADigit(sc.ch) && !IsAlNum(sc.chPrev) && sc.chPrev != '.') {\n"
+                "                numberDecimal = false;\n"
+                "                sc.SetState(SCE_MAGIK_NUMBER);\n"
+                "            }\n"
+                "\n"
+                "            // Operators\n",
+                1,
+            ),
+            (
+                "\t    // It is an operator\n",
+                "\t    // It is a number\n"
+                "\t    else if(sc.state == SCE_MAGIK_NUMBER) {\n"
+                "\t        bool consumed = false;\n"
+                "\t        if(IsADigit(sc.ch)) {\n"
+                "\t            consumed = true;\n"
+                "\t        } else if(sc.ch == '.' && !numberDecimal && IsADigit(sc.chNext)) {\n"
+                "\t            numberDecimal = true;\n"
+                "\t            consumed = true;\n"
+                "\t        }\n"
+                "\t        if(!consumed) {\n"
+                "\t            sc.SetState(SCE_MAGIK_DEFAULT);\n"
+                "\t            goto repeat;\n"
+                "\t        }\n"
+                "\t    }\n"
+                "\n"
+                "\t    // It is an operator\n",
+                1,
+            ),
+        ]
+    elif relpath == "lexers/LexPB.cxx":
+        count_key = "pinned_lexer_grammar_powerbasic"
+        rewrites = [
+            (
+                "    StyleContext sc(startPos, length, initStyle, styler);\n"
+                "\n"
+                "    for (; sc.More(); sc.Forward()) {\n"
+                "        switch (sc.state)",
+                "    StyleContext sc(startPos, length, initStyle, styler);\n"
+                "\n"
+                "    bool atLinePrefix = true;\n"
+                "    for (; sc.More(); sc.Forward()) {\n"
+                "        if (sc.atLineStart) {\n"
+                "            atLinePrefix = true;\n"
+                "        }\n"
+                "        switch (sc.state)",
+                1,
+            ),
+            (
+                "            case SCE_B_ASM:\n"
+                "            {\n"
+                "                if (sc.atLineEnd) {sc.SetState(SCE_B_DEFAULT);}\n"
+                "                break;\n"
+                "            }\n"
+                "        }  //switch (sc.state)",
+                "            case SCE_B_ASM:\n"
+                "            {\n"
+                "                if (sc.atLineEnd) {sc.SetState(SCE_B_DEFAULT);}\n"
+                "                break;\n"
+                "            }\n"
+                "            case SCE_B_PREPROCESSOR:\n"
+                "            {\n"
+                "                if (sc.atLineEnd) {sc.SetState(SCE_B_DEFAULT);}\n"
+                "                break;\n"
+                "            }\n"
+                "        }  //switch (sc.state)",
+                1,
+            ),
+            (
+                "            else if (sc.ch == '#') {sc.SetState(SCE_B_KEYWORD);}\n"
+                "            else if (sc.ch == '!') {sc.SetState(SCE_B_ASM);}\n"
+                "            else if (isoperator(static_cast<char>(sc.ch)) || (sc.ch == '\\\\')) {sc.SetState(SCE_B_OPERATOR);}\n"
+                "        }\n"
+                "    }      //for (; sc.More(); sc.Forward())",
+                "            else if (sc.ch == '#' && atLinePrefix) {sc.SetState(SCE_B_PREPROCESSOR);}\n"
+                "            else if (sc.ch == '#') {sc.SetState(SCE_B_KEYWORD);}\n"
+                "            else if (sc.ch == '!') {sc.SetState(SCE_B_ASM);}\n"
+                "            else if (isoperator(static_cast<char>(sc.ch)) || (sc.ch == '\\\\')) {sc.SetState(SCE_B_OPERATOR);}\n"
+                "        }\n"
+                "        if (sc.ch != ' ' && sc.ch != '\\t') {\n"
+                "            atLinePrefix = false;\n"
+                "        }\n"
+                "    }      //for (; sc.More(); sc.Forward())",
+                1,
+            ),
+        ]
+    for old, new, expected in rewrites:
+        actual = text.count(old)
+        if actual != expected:
+            fail(f"{relpath}: pinned lexer grammar anchor count mismatch for {count_key}: "
+                 f"found {actual}, expected {expected}: {old!r}")
+        text = text.replace(old, new)
+        add_count(counts, count_key, expected)
+    return text
+
+
 def mask_non_code(text: str) -> str:
     pieces: list[str] = []
     for is_code, chunk in split_segments(text):
@@ -760,6 +1038,7 @@ def transform_file(relpath: str, text: str) -> tuple[str, dict[str, int]]:
     text = transform_lazy_token_buffers(relpath, text, counts)
     text = transform_local_arrays(relpath, text, counts)
     text = transform_single_pass_history(relpath, text, counts)
+    text = transform_pinned_lexer_grammar(relpath, text, counts)
     pieces: list[str] = []
     for is_code, chunk in split_segments(text):
         pieces.append(transform_code_segment(chunk, relpath, counts) if is_code else chunk)

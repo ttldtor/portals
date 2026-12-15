@@ -3,13 +3,23 @@
 #include <portals/code_syntax.hpp>
 
 #include "code_highlight_pass.hpp"
+#include "code_lexer.hpp"
+#include "code_native_syntax.hpp"
 #include "code_scratch_store.hpp"
+#include "code_syntax_fragment.hpp"
 #include <portals/source_budget.hpp>
 
 #include <new>
 #include <utility>
 
 namespace portals {
+
+std::expected<CodeSyntaxProjection, CodeSyntaxFailure>
+previewCodeSyntax(std::span<const DecodedScalar> input, std::shared_ptr<SourceBudget> budget,
+                  CodeSyntaxPreviewOptions options, std::span<CodeSyntaxRun> output, std::stop_token stop) {
+  return detail::previewCodeSyntaxFragment(input, std::move(budget), options, output, stop);
+}
+
 namespace {
 constexpr std::size_t WRAPPER_ALLOWANCE_BYTES = 4096;
 
@@ -20,9 +30,12 @@ DocumentError syntaxError(SourceError code) {
 
 struct CodeSyntaxDocument::Impl {
   SourceCredit credit; // The delegated worker payload retires before this final wrapper credit.
+  const CodeLanguageProfile *language;
   std::unique_ptr<detail::CodeHighlightPass> pass;
+  std::unique_ptr<detail::CodeNativeSyntax> native;
 
-  explicit Impl(SourceCredit reservation) noexcept : credit(std::move(reservation)) {
+  Impl(SourceCredit reservation, const CodeLanguageProfile *profile) noexcept
+      : credit(std::move(reservation)), language(profile) {
   }
 };
 
@@ -34,7 +47,7 @@ CodeSyntaxDocument::~CodeSyntaxDocument() = default;
 std::expected<std::unique_ptr<CodeSyntaxDocument>, CodeSyntaxFailure>
 CodeSyntaxDocument::create(std::shared_ptr<ByteDocumentSource> source, CodeSyntaxOptions options,
                            std::stop_token stop) {
-  if (!source) {
+  if (!source || !detail::staticCodeProfile(options.language)) {
     return std::unexpected(syntaxError(SourceError::INVALID_ARGUMENT));
   }
 
@@ -54,22 +67,35 @@ CodeSyntaxDocument::create(std::shared_ptr<ByteDocumentSource> source, CodeSynta
   }
 
   try {
-    auto impl = std::make_unique<Impl>(std::move(*credit));
+    auto impl = std::make_unique<Impl>(std::move(*credit), options.language);
     auto disk = detail::CodeScratchBudget::create(options.scratchBytes);
 
     if (!disk) {
       return std::unexpected(syntaxError(disk.error()));
     }
 
-    const detail::CodeHighlightPassOptions policy{options.language, options.decoder, options.lexerBytes,
-                                                  options.projectionBytes};
-    auto pass = detail::CodeHighlightPass::create(std::move(source), std::move(*disk), policy, stop);
-
-    if (!pass) {
-      return std::unexpected(pass.error());
+    auto sql = options.sql;
+    const bool sqlProfile = options.language->name == "sql" || options.language->name == "mysql";
+    if (sql.language == DocumentLanguage::PLAIN && sqlProfile)
+      sql.language =
+        options.language->name == "mysql" ? DocumentLanguage::MYSQL_LEXICAL : DocumentLanguage::POSTGRESQL_LEXICAL;
+    if (sql.language != DocumentLanguage::PLAIN) {
+      if (!sqlProfile ||
+          (sql.language != DocumentLanguage::MYSQL_LEXICAL && sql.language != DocumentLanguage::POSTGRESQL_LEXICAL))
+        return std::unexpected(syntaxError(SourceError::INVALID_ARGUMENT));
+      const detail::CodeNativeSyntaxOptions policy{sql, options.decoder, options.projectionBytes};
+      auto native = detail::CodeNativeSyntax::create(std::move(source), std::move(*disk), policy, stop);
+      if (!native)
+        return std::unexpected(native.error());
+      impl->native = std::move(*native);
+    } else {
+      const detail::CodeHighlightPassOptions policy{options.language, options.decoder, options.lexerBytes,
+                                                    options.projectionBytes};
+      auto pass = detail::CodeHighlightPass::create(std::move(source), std::move(*disk), policy, stop);
+      if (!pass)
+        return std::unexpected(pass.error());
+      impl->pass = std::move(*pass);
     }
-
-    impl->pass = std::move(*pass);
 
     return std::unique_ptr<CodeSyntaxDocument>(new CodeSyntaxDocument(std::move(impl)));
   } catch (const std::bad_alloc &) {
@@ -78,26 +104,28 @@ CodeSyntaxDocument::create(std::shared_ptr<ByteDocumentSource> source, CodeSynta
 }
 
 const DocumentMetadata &CodeSyntaxDocument::metadata() const noexcept {
-  return impl_->pass->metadata();
+  return impl_->native ? impl_->native->metadata() : impl_->pass->metadata();
 }
 
 const CodeLanguageProfile &CodeSyntaxDocument::language() const noexcept {
-  return impl_->pass->language();
+  return *impl_->language;
 }
 
 DocumentEncoding CodeSyntaxDocument::encoding() const noexcept {
-  return impl_->pass->encoding();
+  return impl_->native ? impl_->native->encoding() : impl_->pass->encoding();
 }
 
 std::size_t CodeSyntaxDocument::workspaceBytes() const noexcept {
-  return impl_->credit.usage().bytes + impl_->pass->workspaceBytes();
+  return impl_->credit.usage().bytes +
+         (impl_->native ? impl_->native->workspaceBytes() : impl_->pass->workspaceBytes());
 }
 
 std::expected<CodeSyntaxProjection, CodeSyntaxFailure> CodeSyntaxDocument::project(std::uint64_t begin,
                                                                                    std::uint64_t end,
                                                                                    std::span<CodeSyntaxRun> output,
                                                                                    std::stop_token stop) const {
-  return impl_->pass->project(begin, end, output, stop);
+  return impl_->native ? impl_->native->project(begin, end, output, stop)
+                       : impl_->pass->project(begin, end, output, stop);
 }
 
 } // namespace portals

@@ -99,6 +99,7 @@ static void ColouriseMagikDoc(Sci_PositionU startPos, Sci_Position length, int i
     WordList &characters = *keywordlists[4];
 
 	StyleContext sc(startPos, length, initStyle, styler);
+    bool numberDecimal = false;
 
 
 	for (; sc.More(); sc.Forward()) {
@@ -243,6 +244,12 @@ static void ColouriseMagikDoc(Sci_PositionU startPos, Sci_Position length, int i
                 goto repeat;
             }
 
+            // Numeric literal
+            else if(IsADigit(sc.ch) && !IsAlNum(sc.chPrev) && sc.chPrev != '.') {
+                numberDecimal = false;
+                sc.SetState(SCE_MAGIK_NUMBER);
+            }
+
             // Operators
 	        else if(
                 sc.ch == '>' ||
@@ -275,6 +282,21 @@ static void ColouriseMagikDoc(Sci_PositionU startPos, Sci_Position length, int i
             }
 
 
+	    }
+
+	    // It is a number
+	    else if(sc.state == SCE_MAGIK_NUMBER) {
+	        bool consumed = false;
+	        if(IsADigit(sc.ch)) {
+	            consumed = true;
+	        } else if(sc.ch == '.' && !numberDecimal && IsADigit(sc.chNext)) {
+	            numberDecimal = true;
+	            consumed = true;
+	        }
+	        if(!consumed) {
+	            sc.SetState(SCE_MAGIK_DEFAULT);
+	            goto repeat;
+	        }
 	    }
 
 	    // It is an operator

@@ -1,5 +1,6 @@
 // Copyright (c) 2026 ttldtor.
 // SPDX-License-Identifier: BSL-1.0
+#include "document_view_code_activity.hpp"
 #include "document_view_navigation.hpp"
 #include "document_view_state.hpp"
 #include <algorithm>
@@ -117,7 +118,7 @@ AsyncError documentAsync(SchedulerError error) noexcept {
 std::expected<StyleRoleRegistration, ManagedError> documentRoles(ManagedScene &scene, Node<DocumentView> node,
                                                                  DocumentViewMode mode, DocumentLanguage language,
                                                                  const StyleRoleRegistration *previous = nullptr,
-                                                                 bool search = false) {
+                                                                 bool search = false, bool code = false) {
   const auto registerNames = [&](std::initializer_list<std::string_view> names) {
     return previous ? ui::detail::SceneAccess::replaceDocumentRoles(scene, node, *previous, names)
                     : ui::detail::SceneAccess::registerPreparedRoles(scene, node, names);
@@ -128,6 +129,13 @@ std::expected<StyleRoleRegistration, ManagedError> documentRoles(ManagedScene &s
         {"body", "gutter", "position", "hex-zero", "hex-printable", "hex-control", "hex-high-byte", "match"});
     }
     return registerNames({"body", "gutter", "position", "hex-zero", "hex-printable", "hex-control", "hex-high-byte"});
+  }
+  if (code) {
+    return registerNames({"body",         "gutter",      "position",   "keyword",  "number",
+                          "string",       "comment",     "identifier", "operator", "heading",
+                          "markup",       "type",        "function",   "tag",      "attribute",
+                          "preprocessor", "punctuation", "variable",   "error",    "diff-added",
+                          "diff-removed", "diff-header", "prompt",     "output",   "match"});
   }
   if (language != DocumentLanguage::PLAIN) {
     if (search) {
@@ -158,8 +166,8 @@ bool validConfig(const DocumentViewConfig &config) noexcept {
   const auto validEncoding = [](DocumentEncoding encoding) {
     return encoding >= DocumentEncoding::UNRESOLVED && encoding <= DocumentEncoding::WINDOWS1252;
   };
-  return (config.columnCount == 1 || config.columnCount == 2) && config.columnGapCells >= 0 &&
-         config.minColumnCells > 0 && config.language >= DocumentLanguage::PLAIN &&
+  return validDocumentCodeSyntax(config.codeSyntax) && (config.columnCount == 1 || config.columnCount == 2) &&
+         config.columnGapCells >= 0 && config.minColumnCells > 0 && config.language >= DocumentLanguage::PLAIN &&
          config.language <= DocumentLanguage::MARKDOWN_SOURCE && config.syntax >= DocumentSyntaxPolicy::AUTO &&
          config.syntax <= DocumentSyntaxPolicy::EXACT && config.maxAutoHighlightBytes &&
          config.maxAutoHighlightBytes <= SAFE_LIMIT && config.tailWorkTurns &&
@@ -630,7 +638,8 @@ public:
         anchor = saved.anchor;
         if (saved.decoder.explicitEncoding == state->config.decoder.explicitEncoding &&
             saved.decoder.hint == state->config.decoder.hint && saved.decoder.policy == state->config.decoder.policy &&
-            saved.decoder.rejectNul == state->config.decoder.rejectNul && saved.wrap == state->config.wrap &&
+            saved.decoder.rejectNul == state->config.decoder.rejectNul &&
+            saved.decoder.recognizeBom == state->config.decoder.recognizeBom && saved.wrap == state->config.wrap &&
             saved.width == documentProjectionViewport(viewport_, state->config).width -
                              (state->config.lineNumbers ? DOCUMENT_GUTTER_CELLS : 0)) {
           restored_ = saved.checkpoint;
@@ -1178,7 +1187,7 @@ private:
 
     if (!state->roles.snapshot() && (!roleFailureSerial_ || *roleFailureSerial_ != state->serial)) {
       auto roles = documentRoles(scene_, node_, state->config.mode, state->config.language, nullptr,
-                                 static_cast<bool>(state->search));
+                                 static_cast<bool>(state->search), state->config.codeSyntax.has_value());
       if (!roles) {
         roleFailureSerial_ = state->serial;
         // Queue one plain fallback turn before a diagnostic callback may retire
@@ -1700,6 +1709,22 @@ std::expected<void, ManagedError> attachDocument(ManagedScene &scene, Node<Docum
   }
   state->source = byteSource;
   state->activity = std::move(activity);
+  if (state->config.codeSyntax) {
+    auto code = attachDocumentCodeActivity(scene, node, ui::detail::Access::lifetime(scene), state);
+    if (code) {
+      state->codeActivity = std::move(*code);
+    } else {
+      auto cause = code.error().source.value_or(SourceError::CONTEXT_ERROR);
+      if (!code.error().source)
+        if (const auto *tree = std::get_if<TreeError>(&code.error().cause))
+          cause = *tree == TreeError::NO_MEMORY     ? SourceError::NO_MEMORY
+                  : *tree == TreeError::WOULD_BLOCK ? SourceError::WOULD_BLOCK
+                                                    : SourceError::CONTEXT_ERROR;
+      state->code.error.emplace(DocumentError{cause, {}, code.error().logFile});
+      state->code.state = DocumentSyntaxState::UNAVAILABLE;
+    }
+  }
+
   return {};
 }
 } // namespace
@@ -1743,7 +1768,8 @@ std::expected<void, ManagedError> setDocumentSearchSelection(ManagedScene &scene
     if (selection && !state->search) {
       presentation = std::make_unique<DocumentSearchPresentation>();
       if (state->roles.snapshot()) {
-        auto registered = documentRoles(scene, node, state->config.mode, state->config.language, &state->roles, true);
+        auto registered = documentRoles(scene, node, state->config.mode, state->config.language, &state->roles, true,
+                                        state->config.codeSyntax.has_value());
 
         if (!registered) {
           return std::unexpected(registered.error());
@@ -2065,8 +2091,8 @@ std::expected<void, ManagedError> setDocumentLanguage(ManagedScene &scene, Node<
   }
   StyleRoleRegistration roles;
   if (state->roles.snapshot()) {
-    auto replacement =
-      detail::documentRoles(scene, node, state->config.mode, language, &state->roles, static_cast<bool>(state->search));
+    auto replacement = detail::documentRoles(scene, node, state->config.mode, language, &state->roles,
+                                             static_cast<bool>(state->search), state->config.codeSyntax.has_value());
     if (!replacement) {
       return std::unexpected(replacement.error());
     }
@@ -2096,6 +2122,61 @@ std::expected<void, ManagedError> setDocumentLanguage(ManagedScene &scene, Node<
   return {};
 }
 
+std::expected<void, ManagedError> setDocumentCodeSyntax(ManagedScene &scene, Node<DocumentView> node,
+                                                        std::optional<DocumentCodeSyntaxOptions> options) {
+  if (!detail::validDocumentCodeSyntax(options))
+    return std::unexpected(ui::detail::error(node, TreeError::INVALID_ARGUMENT));
+  auto &tree = ui::detail::SceneAccess::application(scene).tree();
+  std::shared_ptr<detail::DocumentViewState> state;
+  const auto read = tree.read(node, [&](const DocumentView &widget) {
+    state = detail::DocumentViewAccess::shared(widget);
+  });
+  if (!read)
+    return std::unexpected(ui::detail::error(node, read.error()));
+  if (state->config.codeSyntax == options && (!options || state->codeActivity))
+    return {};
+  if (options && state->source && !state->source->capabilities().seekable && state->activity)
+    return std::unexpected(detail::documentFailure(node, {SourceError::UNSUPPORTED, {}, {}}));
+  std::shared_ptr<ui::detail::SceneActivity> staged;
+  if (options && !state->codeActivity && state->source) {
+    auto attached = detail::attachDocumentCodeActivity(scene, node, ui::detail::Access::lifetime(scene), state);
+    if (!attached)
+      return std::unexpected(attached.error());
+    staged = std::move(*attached);
+  }
+  StyleRoleRegistration roles;
+  if (state->roles.snapshot()) {
+    auto replacement = detail::documentRoles(scene, node, state->config.mode, state->config.language, &state->roles,
+                                             static_cast<bool>(state->search), options.has_value());
+    if (!replacement)
+      return std::unexpected(replacement.error());
+    roles = std::move(*replacement);
+  }
+  const auto edited = tree.edit(node, [&](DocumentView &) {
+    if (roles.snapshot())
+      state->roles = std::move(roles);
+    if (staged)
+      state->codeActivity = std::move(staged);
+    if (!options && state->codeActivity) {
+      state->codeActivity->cancel();
+      state->codeActivity.reset();
+    }
+    state->config.codeSyntax = options;
+    state->code = {};
+    state->code.state = options ? DocumentSyntaxState::PENDING : DocumentSyntaxState::DISABLED;
+    state->refresh = true;
+    const auto previousSerial = state->serial;
+    ++state->serial;
+    if (state->activity)
+      std::static_pointer_cast<detail::DocumentActivity>(state->activity)
+        ->presentationReflow(previousSerial, state->serial);
+  });
+  if (!edited)
+    return std::unexpected(ui::detail::error(node, edited.error()));
+  (void)tree.invalidate(node, Invalidation::LAYOUT);
+  return {};
+}
+
 std::expected<void, ManagedError> setDocumentMode(ManagedScene &scene, Node<DocumentView> node, DocumentViewMode mode) {
   if (mode != DocumentViewMode::TEXT && mode != DocumentViewMode::HEX) {
     return std::unexpected(ui::detail::error(node, TreeError::INVALID_ARGUMENT));
@@ -2116,8 +2197,8 @@ std::expected<void, ManagedError> setDocumentMode(ManagedScene &scene, Node<Docu
   }
   StyleRoleRegistration roles;
   if (state->roles.snapshot()) {
-    auto replacement =
-      detail::documentRoles(scene, node, mode, state->config.language, &state->roles, static_cast<bool>(state->search));
+    auto replacement = detail::documentRoles(scene, node, mode, state->config.language, &state->roles,
+                                             static_cast<bool>(state->search), state->config.codeSyntax.has_value());
     if (!replacement) {
       return std::unexpected(replacement.error());
     }

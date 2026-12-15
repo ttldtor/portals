@@ -2,12 +2,15 @@
 // SPDX-License-Identifier: BSL-1.0
 #pragma once
 
+#include <optional>
+#include <portals/code_language.hpp>
 #include <portals/document_encoding.hpp>
 #include <portals/document_hex.hpp>
 #include <portals/document_highlight_types.hpp>
 #include <portals/document_source.hpp>
 #include <portals/input.hpp>
 #include <portals/scroll_controls.hpp>
+#include <string_view>
 
 namespace portals {
 class ManagedScene;
@@ -49,6 +52,19 @@ struct DocumentHexOptions {
   bool operator==(const DocumentHexOptions &) const noexcept = default; ///< @return Value equality.
 };
 
+/** @brief Shared source-code policy independent of viewport geometry.
+ * The decoder remains DocumentViewConfig::decoder. Profile pointers have static
+ * SDK lifetime. AUTO shows a finite preview and schedules source-wide refinement.
+ */
+struct DocumentCodeSyntaxOptions {
+  const CodeLanguageProfile *language{};   ///< Static entry returned by findCodeLanguage.
+  std::size_t lexerBytes{4 * 1024 * 1024}; ///< Source-job requested heap ceiling, excluding viewport work.
+  std::uint64_t scratchBytes{4ULL * 1024 * 1024 * 1024}; ///< Source-job aggregate physical scratch ceiling.
+  std::size_t previewBytes{64 * 1024};                   ///< Maximum original bytes in one local preview.
+  std::size_t previewLexerBytes{1024 * 1024};            ///< Local canonical-buffer and lexer heap ceiling.
+  bool operator==(const DocumentCodeSyntaxOptions &) const noexcept = default; ///< @return Equal shared code policy.
+};
+
 /** @brief Bounded text projection; these limits never restrict logical line length. */
 struct DocumentViewConfig {
   DocumentDecoderOptions decoder{.hint = DocumentEncoding::UTF8}; ///< UTF-8 hint; explicit encoding takes precedence.
@@ -68,6 +84,7 @@ struct DocumentViewConfig {
   std::uint8_t columnCount{1};    ///< Requested TEXT columns, 1 or 2; retained during narrow fallback and HEX.
   std::int32_t columnGapCells{2}; ///< Nonnegative blank cells between two equal-width TEXT columns.
   std::int32_t minColumnCells{32}; ///< Positive minimum complete column width, including any line-number gutter.
+  std::optional<DocumentCodeSyntaxOptions> codeSyntax; ///< Optional shared code backend; absent keeps native behavior.
 };
 
 /** @brief Owning scalar observation; no source I/O or preparation is performed by status commands. */
@@ -94,6 +111,9 @@ struct DocumentViewStatus {
   std::uint8_t effectiveColumnCount{}; ///< Accepted frame columns, 1 or 2; HEX uses 1, zero before a frame.
   std::int32_t rowsPerColumn{};        ///< Accepted physical body height in rows; zero before a frame.
   std::int32_t visibleRowCapacity{};   ///< Accepted read-order row capacity; columns times rowsPerColumn.
+  std::optional<DocumentError> highlightError; ///< Optional shared-backend failure; readable content stays accepted.
+  bool sourceHighlighting{};                   ///< A viewport-independent source syntax job is pending or running.
+  std::string_view codeLanguage;               ///< Static shared code profile name; empty when disabled.
 };
 
 /** @brief Read-only retained document viewport; source I/O, decoding and layout run on application workers.
@@ -143,6 +163,13 @@ std::expected<void, ManagedError> setDocumentHexOptions(ManagedScene &, Node<Doc
 std::expected<void, ManagedError> setDocumentLineNumbers(ManagedScene &, Node<DocumentView>, bool);
 std::expected<void, ManagedError> setDocumentWrap(ManagedScene &, Node<DocumentView>, bool);
 std::expected<void, ManagedError> setDocumentLanguage(ManagedScene &, Node<DocumentView>, DocumentLanguage);
+/** @param scene Receiving scene. @param node Viewer. @param options Shared code profile/policy or disabled.
+ * @return Deferred checked configuration admission. Rejected admission preserves the accepted policy.
+ * Source I/O remains on workers; a completed full-source artifact survives geometry-only changes.
+ */
+std::expected<void, ManagedError> setDocumentCodeSyntax(ManagedScene &scene, Node<DocumentView> node,
+                                                        std::optional<DocumentCodeSyntaxOptions> options);
+
 /** @param scene Receiving scene. @param node Viewer. @param policy Recovery policy.
  * @return Checked deferred policy change; no source I/O is performed here.
  */

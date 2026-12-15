@@ -115,6 +115,14 @@ std::string_view lexerStyleNameRole(std::string_view lexer, std::string_view nam
   const auto is = [&](std::string_view candidate) {
     return equalName(name, candidate);
   };
+  if (lexer == "gui4cli") {
+    // These pinned word-list classes are built-in declarations/events/control
+    // commands; arbitrary user names retain the default style.
+    constexpr std::string_view KEYWORD_CLASSES[] = {
+      "global", "event", "control", "command", "SCE_GC_GLOBAL", "SCE_GC_EVENT", "SCE_GC_CONTROL", "SCE_GC_COMMAND"};
+    if (std::ranges::any_of(KEYWORD_CLASSES, is))
+      return "syntax.keyword";
+  }
   if (lexer == "cmake") {
     if (is("commands") || is("parameters") || is("SCE_CMAKE_COMMANDS") || is("SCE_CMAKE_PARAMETERS"))
       return "syntax.keyword";
@@ -269,6 +277,12 @@ std::string_view codeStyleRole(std::string_view lexer, int style, std::string_vi
     const auto specific = lexerStyleNameRole(lexer, name);
     return specific.empty() ? role : specific;
   }
+  // Private pinned MetaPost fixes append these styles without changing the
+  // upstream ABI headers. Runtime names/tags above always take precedence.
+  if (lexer == "metapost" && style == 7)
+    return "syntax.comment";
+  if (lexer == "metapost" && style == 8)
+    return "syntax.number";
   const auto key = std::tuple(lexer, style);
   const auto found = std::lower_bound(std::begin(LEGACY_STYLES), std::end(LEGACY_STYLES), key,
                                       [](const LegacyStyle &entry, const auto &wanted) {

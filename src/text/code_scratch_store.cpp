@@ -109,7 +109,11 @@ bool appendWideUnsigned(std::array<wchar_t, WINDOWS_MAX_PATH_CHARS> &path, std::
 #endif
 
 std::expected<std::FILE *, SourceError> openScratchFile() noexcept {
-#if defined(_WIN32)
+#if defined(__EMSCRIPTEN__)
+  // The default browser /tmp uses MEMFS: spilling there would retain the full
+  // source-sized artifact in RAM instead of providing bounded resident storage.
+  return std::unexpected(SourceError::UNSUPPORTED);
+#elif defined(_WIN32)
   std::array<wchar_t, WINDOWS_MAX_PATH_CHARS> tempDirectory{};
   const DWORD tempLength = ::GetTempPathW(static_cast<DWORD>(tempDirectory.size()), tempDirectory.data());
   if (tempLength == 0) {

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: BSL-1.0
 #include "code_highlight_pass.hpp"
 #include "code_decoded_input.hpp"
+#include "code_lexer.hpp"
 #include "code_source_input.hpp"
 #include "code_vendor_budget.hpp"
 #include <algorithm>
@@ -17,41 +18,10 @@ constexpr std::size_t ARTIFACT_ALLOWANCE_BYTES = 4096;
 constexpr std::size_t PROJECTION_SCALARS = 256;
 constexpr std::size_t UTF8_SCALAR_BYTES = 4;
 
-struct ReleaseLexer {
-  void operator()(Scintilla::ILexer5 *lexer) const noexcept {
-    if (lexer)
-      lexer->Release();
-  }
-};
-
 DocumentError failure(SourceError code) {
   return {code, {}, {}};
 }
 
-bool staticProfile(const CodeLanguageProfile *profile) noexcept {
-  for (const auto &candidate : codeLanguageProfiles())
-    if (&candidate == profile)
-      return true;
-  return false;
-}
-
-void configureLexer(Scintilla::ILexer5 &lexer, const CodeLanguageProfile &profile) {
-  const auto words = codeLanguageKeywords(profile.name);
-  for (std::size_t index = 0; index != words.size(); ++index)
-    if (*words[index])
-      lexer.WordListSet(static_cast<int>(index), words[index]);
-  lexer.PropertySet("lexer.cpp.track.preprocessor", "0");
-  lexer.PropertySet("lexer.markdown.header.eolfill", "1");
-  if (profile.name == "javascript" || profile.name == "typescript") {
-    lexer.PropertySet("lexer.cpp.allow.dollars", "1");
-    lexer.PropertySet("lexer.cpp.backquoted.strings", "1");
-    lexer.PropertySet("lexer.cpp.escape.sequence", "1");
-  }
-  if (profile.name == "kotlin" || profile.name == "scala")
-    lexer.PropertySet("lexer.cpp.triplequoted.strings", "1");
-  if (profile.name == "kotlin")
-    lexer.PropertySet("lexer.cpp.digit.separator", "_");
-}
 } // namespace
 
 struct CodeHighlightPassImpl {
@@ -104,7 +74,8 @@ std::size_t CodeHighlightPass::workspaceBytes() const noexcept {
 std::expected<std::unique_ptr<CodeHighlightPass>, CodeHighlightFailure>
 CodeHighlightPass::create(std::shared_ptr<ByteDocumentSource> source, std::shared_ptr<CodeScratchBudget> disk,
                           CodeHighlightPassOptions options, std::stop_token stop) {
-  if (!source || !disk || !staticProfile(options.language) || options.lexerBytes == 0 || options.projectionBytes == 0)
+  if (!source || !disk || !staticCodeProfile(options.language) || options.lexerBytes == 0 ||
+      options.projectionBytes == 0)
     return std::unexpected(failure(SourceError::INVALID_ARGUMENT));
   if (stop.stop_requested())
     return std::unexpected(failure(SourceError::CANCELLED));
@@ -131,10 +102,10 @@ CodeHighlightPass::create(std::shared_ptr<ByteDocumentSource> source, std::share
     std::optional<CodeLexicalDocument> document;
     {
       CodeAllocationScope allocation(budget);
-      std::unique_ptr<Scintilla::ILexer5, ReleaseLexer> lexer(createVendorLexer(options.language->lexer));
+      CodeLexer lexer(createVendorLexer(options.language->lexer));
       if (!lexer)
         return std::unexpected(failure(SourceError::UNSUPPORTED));
-      configureLexer(*lexer, *options.language);
+      configureCodeLexer(*lexer, *options.language);
       if (budget->failure())
         return std::unexpected(failure(*budget->failure()));
       for (std::size_t style = 0; style != impl->roles.size(); ++style) {

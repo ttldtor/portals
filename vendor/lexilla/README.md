@@ -114,3 +114,15 @@ Repository documentation links for `tools/generate_code_lexers.py` and
 `tests/generate_code_lexers.py`, plus CMake/package integration for the new
 generated tree and Scintilla headers, are owned by the integrating change and
 are not modified by this vendor directory.
+
+## Reviewed pinned lexer corrections
+
+The generator applies exact-count, fail-closed corrections to six pinned modules:
+Asymptote number state (3 anchors), MetaPost number/comment states (5), Magik
+decimal state (3), PowerBASIC line-prefix preprocessing (3), Standard ML EOF
+styling (1), and Gui4Cli EOF clipping/comment-to-command dispatch (19).
+The EOF corrections exclude the lexer's sentinel from styling and never append
+source bytes. Other lexer payloads remain unchanged by these grammar transforms.
+The generated manifest records each replacement and output hash. Runtime
+FULL/PREVIEW/output-one regressions cover these changes; arbitrary editor restarts
+and Fold behavior are separate from the fresh complete-pass contract.

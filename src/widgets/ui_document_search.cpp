@@ -18,7 +18,8 @@ using portals::detail::FindResult;
 
 bool sameDecoder(const DocumentDecoderOptions &left, const DocumentDecoderOptions &right) noexcept {
   return left.explicitEncoding == right.explicitEncoding && left.hint == right.hint && left.policy == right.policy &&
-         left.workLimit == right.workLimit && left.rejectNul == right.rejectNul;
+         left.workLimit == right.workLimit && left.rejectNul == right.rejectNul &&
+         left.recognizeBom == right.recognizeBom;
 }
 
 bool sameBinding(const DocumentFindSnapshot &left, const DocumentFindSnapshot &right) noexcept {

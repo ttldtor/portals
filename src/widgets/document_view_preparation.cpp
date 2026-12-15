@@ -56,6 +56,7 @@ void discardFirst(DocumentScan &scan) {
   scan.payload -= scan.rows.front().bytes.size();
   scan.rows.erase(scan.rows.begin());
   trimDocumentSearch(scan, scan.rows.empty() ? scan.rowOffset : scan.rows.front().offset);
+  trimDocumentCodeMaps(scan, scan.rows.empty() ? scan.rowOffset : scan.rows.front().offset);
   if (scan.highlight) {
     trimDocumentHighlightMaps(*scan.highlight, scan.rows.empty() ? scan.rowOffset : scan.rows.front().offset);
   }
@@ -169,6 +170,7 @@ void finishRow(DocumentScan &scan, const DocumentPrepareIntent &intent, std::uin
   scan.rowOffset = end;
   scan.rowEnd = end;
   trimDocumentSearch(scan, scan.rows.empty() ? end : scan.rows.front().offset);
+  trimDocumentCodeMaps(scan, scan.rows.empty() ? end : scan.rows.front().offset);
   if (scan.highlight) {
     trimDocumentHighlightMaps(*scan.highlight, scan.rows.empty() ? end : scan.rows.front().offset);
   }
@@ -212,6 +214,7 @@ void flushCluster(DocumentScan &scan, const DocumentPrepareIntent &intent) {
     scan.row.clear();
     scan.rowOffset = scan.clusterOffset;
     trimDocumentSearch(scan, scan.rowOffset);
+    trimDocumentCodeMaps(scan, scan.rowOffset);
     if (scan.highlight) {
       trimDocumentHighlightMaps(*scan.highlight, scan.rowOffset);
     }
@@ -250,6 +253,7 @@ void flushCluster(DocumentScan &scan, const DocumentPrepareIntent &intent) {
     }
     mapDocumentSearch(scan, scan.rowOffset, scan.row.size(), scan.row.size() + bytes.size(), scan.clusterOffset,
                       scan.clusterEnd);
+    mapDocumentCode(scan, intent, scan.rowOffset, scan.row.size(), scan.clusterOffset, scan.clusterEnd);
     scan.row.append(bytes);
     scan.rowEnd = scan.clusterEnd;
   } else if (scan.column < horizontal && endColumn > horizontal) {
@@ -261,6 +265,7 @@ void flushCluster(DocumentScan &scan, const DocumentPrepareIntent &intent) {
 
     mapDocumentSearch(scan, scan.rowOffset, scan.row.size(), scan.row.size() + padding, scan.clusterOffset,
                       scan.clusterEnd);
+    mapDocumentCode(scan, intent, scan.rowOffset, scan.row.size(), scan.clusterOffset, scan.clusterEnd);
     scan.row.append(padding, ' ');
     scan.rowEnd = scan.clusterEnd;
   }
@@ -314,6 +319,7 @@ void addScalar(DocumentScan &scan, const DocumentPrepareIntent &intent, const De
     scan.rows.clear();
     scan.payload = 0;
     trimDocumentSearch(scan, scan.rowOffset);
+    trimDocumentCodeMaps(scan, scan.rowOffset);
     if (scan.highlight) {
       trimDocumentHighlightMaps(*scan.highlight, scan.rowOffset);
     }
@@ -503,6 +509,7 @@ std::size_t consumeAsciiTail(DocumentScan &scan, const DocumentPrepareIntent &in
     scan.column = 0;
     scan.rowTouched = false;
     trimDocumentSearch(scan, scan.rowOffset);
+    trimDocumentCodeMaps(scan, scan.rowOffset);
 
     if (scan.highlight) {
       trimDocumentHighlightMaps(*scan.highlight, scan.rowOffset);
@@ -531,6 +538,10 @@ std::size_t consumeAsciiTail(DocumentScan &scan, const DocumentPrepareIntent &in
         mapDocumentCluster(*scan.highlight, scan.rowOffset, scan.row.size() + (position - consumed), offset + position);
       }
     }
+    if (intent.config.codeSyntax)
+      for (auto position = consumed; position < consumed + chunk; ++position)
+        mapDocumentCode(scan, intent, scan.rowOffset, scan.row.size() + position - consumed, offset + position,
+                        offset + position + 1);
     if (scan.search) {
       const auto begin = std::max(offset + consumed, scan.search->selection.begin);
       const auto end = std::min(offset + consumed + chunk, scan.search->selection.end);
@@ -1084,6 +1095,8 @@ std::shared_ptr<const DocumentPreparedFrame> makeFrame(std::shared_ptr<ByteDocum
     frame->visibleByteEnd = std::max(row.offset, row.end);
   }
 
+  if (intent.config.codeSyntax)
+    projectDocumentCodeMaps(*frame, scan);
   const auto search = projectDocumentSearch(*frame, scan);
 
   if (!search) {
@@ -1292,7 +1305,8 @@ std::shared_ptr<const DocumentPreparation> prepareDocument(std::shared_ptr<ByteD
 
   try {
     std::optional<DocumentReadBatch> batch;
-    if (intent.tail && source->capabilities().seekable && source->capabilities().readSessions) {
+    if ((intent.tail || intent.config.codeSyntax) && source->capabilities().seekable &&
+        source->capabilities().readSessions) {
       auto opened = DocumentReadBatch::create(source, stop);
       if (!opened) {
         throw PreparationFailure{opened.error()};
@@ -1332,7 +1346,8 @@ std::shared_ptr<const DocumentPreparation> prepareDocument(std::shared_ptr<ByteD
                      previous->decoderOptions.hint != intent.config.decoder.hint ||
                      previous->decoderOptions.policy != intent.config.decoder.policy ||
                      previous->decoderOptions.workLimit != intent.config.decoder.workLimit ||
-                     previous->decoderOptions.rejectNul != intent.config.decoder.rejectNul)) {
+                     previous->decoderOptions.rejectNul != intent.config.decoder.rejectNul ||
+                     previous->decoderOptions.recognizeBom != intent.config.decoder.recognizeBom)) {
       previous.reset();
     }
     constexpr std::size_t RESULT_ENVELOPE = 16 * 1024;
@@ -1342,6 +1357,10 @@ std::shared_ptr<const DocumentPreparation> prepareDocument(std::shared_ptr<ByteD
     }
     auto reservation = std::make_shared<SourceCredit>(std::move(*reserved));
     scan = initialScan(intent, *metadata, previous, std::move(highlight), std::move(origin));
+    if (!intent.config.codeSyntax) {
+      scan->codeMaps.clear();
+      scan->codeMapsLimited = false;
+    }
     stageDocumentSearch(*scan, intent);
     if (intent.config.language != DocumentLanguage::PLAIN ||
         (scan->highlight && scan->highlight->sequential && scan->highlight->replay)) {

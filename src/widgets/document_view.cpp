@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: BSL-1.0
 #include "document_view_state.hpp"
 #include <algorithm>
+#include <limits>
 
 namespace portals::detail {
 ScrollAreaOptions documentScrollOptions() {
@@ -128,6 +129,10 @@ std::expected<void, TreeError> DocumentView::paint(PaintContext &context) {
   if (!arranged || !viewport || viewport->empty()) {
     return {};
   }
+  const auto code = document_->code.frame;
+  const bool sharedColors =
+    frame && frame->status.mode == DocumentViewMode::TEXT && code && code->base == frame &&
+    (code->accuracy == DocumentSyntaxAccuracy::EXACT || frame->status.syntaxAccuracy != DocumentSyntaxAccuracy::EXACT);
   const auto columns = frame && frame->columns.capacity > 0
                          ? frame->columns
                          : detail::documentColumnLayout(viewport->size(), DocumentViewConfig{});
@@ -228,7 +233,7 @@ std::expected<void, TreeError> DocumentView::paint(PaintContext &context) {
         return painted;
       }
     }
-    if (frame->text && row < frame->text->rows.size()) {
+    if (!sharedColors && frame->text && row < frame->text->rows.size()) {
       for (const auto &run : frame->text->rows[row]) {
         const auto name = run.role == SemanticRole::KEYWORD      ? "keyword"
                           : run.role == SemanticRole::NUMBER     ? "number"
@@ -249,6 +254,23 @@ std::expected<void, TreeError> DocumentView::paint(PaintContext &context) {
         if (!painted) {
           return painted;
         }
+      }
+    }
+    if (sharedColors && row < code->rows.size()) {
+      for (const auto &run : code->rows[row]) {
+        if (run.role == "syntax.normal")
+          continue;
+        const auto name = run.role.starts_with("syntax.") ? run.role.substr(7) : std::string_view{"body"};
+        const RenderCommand command = TextCommand{{bodyArea->origin().x + run.column, y},
+                                                  frame->rows[row],
+                                                  *bodyArea,
+                                                  roleStyle(name),
+                                                  0,
+                                                  run.first,
+                                                  run.count};
+        painted = context.submit(std::span(&command, 1));
+        if (!painted)
+          return painted;
       }
     }
     if (frame->hex && row < frame->hex->rows.size()) {
@@ -334,6 +356,11 @@ std::expected<void, SourceError> refreshDocument(WidgetTree &tree, Node<Document
       result = std::unexpected(SourceError::INVALID_ARGUMENT);
       return;
     }
+    if (state.sourceRefreshSerial == std::numeric_limits<std::uint64_t>::max()) {
+      result = std::unexpected(SourceError::IDENTITY_EXHAUSTED);
+      return;
+    }
+    ++state.sourceRefreshSerial;
     const auto previousSerial = state.serial;
 
     state.refresh = true;
@@ -358,6 +385,28 @@ std::expected<DocumentViewStatus, TreeError> documentViewStatus(WidgetTree &tree
     const auto &state = detail::DocumentViewAccess::state(widget);
     status = state.status;
     status.byteOffset = state.anchor;
+    if (state.config.codeSyntax && detail::validDocumentCodeSyntax(state.config.codeSyntax)) {
+      status.codeLanguage = state.config.codeSyntax->language->name;
+      status.sourceHighlighting = state.code.refining;
+      if (status.mode == DocumentViewMode::TEXT) {
+        const auto &code = state.code.frame;
+        if (code && code->base == state.frame &&
+            (code->accuracy == DocumentSyntaxAccuracy::EXACT ||
+             status.syntaxAccuracy != DocumentSyntaxAccuracy::EXACT)) {
+          status.syntaxAccuracy = code->accuracy;
+          status.highlighting =
+            code->accuracy == DocumentSyntaxAccuracy::EXACT ? DocumentSyntaxState::READY : state.code.state;
+        } else if (status.syntaxAccuracy != DocumentSyntaxAccuracy::EXACT) {
+          status.highlighting = state.code.state;
+        }
+      }
+      if (state.code.error) {
+        status.highlightError = state.code.error->source;
+        if (state.code.error->decoding)
+          status.highlightErrorOffset = state.code.error->decoding->errorOffset;
+      }
+    }
+
   });
   return read ? std::expected<DocumentViewStatus, TreeError>(status) : std::unexpected(read.error());
 }

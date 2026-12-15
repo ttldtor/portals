@@ -78,3 +78,62 @@ the already completed build token does not retire the artifact. Discard the whol
 written output prefix on any failure, including a final seal failure. A full-source
 job's identity is source revision, codec and profile; viewport changes replace only
 its finite projections. This worker API creates no threads or managed view activity.
+
+The scratch backend currently requires a native host filesystem. Emscripten
+returns typed UNSUPPORTED for scratch-backed syntax operations: its default
+[MEMFS](https://emscripten.org/docs/api_reference/Filesystem-API.html#memfs)
+stores files in memory, so using /tmp would violate the resident-storage bound.
+The ordinary viewer remains available without this optional syntax backend.
+
+## Finite previews and managed viewing
+
+previewCodeSyntax accepts a caller-owned finite span of decoded scalars and
+returns PREVIEW roles in the original encoded byte intervals. The fragment may
+start inside an open comment or string, so it certifies no whole-source context.
+Resume a full output buffer by keeping the complete original input span and setting
+projectionBegin to nextSourceOffset. Passing only the remaining suffix would
+create a different lexical context. Failure discards the complete output prefix.
+
+DocumentViewConfig::codeSyntax selects the shared static profile and configurable
+lexer, preview and scratch bounds. Keep the legacy native language PLAIN when using
+this generic backend; the code-syntax profile also selects the native SQL artifact
+for sql/mysql. AUTO shows a finite preview immediately, builds one full-source
+artifact in the background, then projects exact roles into the current frame.
+setDocumentCodeSyntax stages profile changes without changing accepted byte anchors.
+DocumentViewStatus exposes codeLanguage, sourceHighlighting and highlightError in
+addition to syntax accuracy. A typed optional highlighting failure leaves plain
+text available. EXACT never labels a cold fragment merely because its local lexer
+completed successfully.
+
+The managed host must provide a BackgroundExecutor supporting LONG_RUNNING work
+and BackgroundWorkerStorage. BackgroundWorkerPool reserves interactive worker
+capacity beside that lane; a single-worker executor keeps previews and reports the
+unsupported long-work capability. Source jobs require independently readable
+sessions (ByteDocumentCapabilities::independentReadSessions); default providers
+remain serialized until they explicitly opt in. FileDocumentProvider opens separate
+native handles for its sessions. Scrolling, Find and resize replace only finite
+projections. Source/revision/decoder/profile replacement or closing retires the job.
+PREVIEW policy performs only local work; OFF removes lexical colors.
+
+The complete source pass can take time proportional to the input and use temporary
+disk space proportional to lexical/index complexity, within scratchBytes. It does
+not keep the source text or a source-sized style vector in RAM. Memory quota counts
+requested owned capacities, not total process RSS or operating-system file cache.
+No background scan upgrades provisional codec detection by itself; hosts must keep
+their independent contiguous validation proof.
+
+## Language verification and limits
+
+The runtime regression corpus contains 100 distinct programming-language profiles,
+including D and F#, each checked with and without a final line break. Aliases,
+generic family profiles and eight separate data/markup examples are excluded from
+that language count. Tests check source-byte coverage, source sealing and selected
+language-specific keyword/comment/string/number roles; they do not prove complete
+grammar acceptance for every language version or rank languages by popularity.
+
+Additional FULL/PREVIEW/output-one regressions cover numeric/comment/preprocessor
+fixes for Asymptote, MetaPost, Magik and PowerBASIC, plus Standard ML and Gui4Cli EOF
+bounds and Gui4Cli command dispatch after comments. These are narrow, deterministic
+patches to the pinned lexer sources. Generator anchor/count checks fail closed.
+Supplemental legacy keyword lists explicitly document partial core vocabularies;
+a tested example is not a claim that every contextual keyword has been enumerated.

@@ -321,6 +321,11 @@ def generate(lexilla, scite, keyword_facts=DEFAULT_KEYWORD_FACTS):
             raise ValueError('Missing canonical profile for keyword facts: ' + name)
         lexer, words = records[name]
         words = list(words)
+        if name == 'raku':
+            # Raku declarators are keywords, not built-in functions.
+            # https://docs.raku.org/language/variables
+            declarators = {'my', 'our', 'state'}
+            words[1] = ' '.join(word for word in words[1].split() if word not in declarators)
         for index, keywords in additions.items():
             words[index] = ' '.join(dict.fromkeys(words[index].split() + keywords.split()))
         records[name] = (lexer, words)

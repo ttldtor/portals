@@ -16,7 +16,7 @@ import unittest
 
 GENERATOR = Path(__file__).resolve().parents[1] / 'tools/generate_syntax_catalog.py'
 REQUIRED_LEXER_NAMES = ('cpp', 'lisp', 'bash', 'hypertext', 'null', 'caml', 'props', 'phpscript',
-                        'ruby', 'vb', 'python', 'pascal', 'makefile', 'SML', 'cil', 'forth', 'd', 'tex', 'dart', 'julia', 'zig', 'nix', 'gdscript')
+                        'ruby', 'vb', 'python', 'pascal', 'makefile', 'SML', 'cil', 'forth', 'd', 'tex', 'dart', 'julia', 'zig', 'nix', 'gdscript', 'tcmd', 'gui4cli', 'abl', 'raku', 'tads3', 'stata', 'fcST', 'PL/M', 'clarion', 'powerbasic')
 BASE_CPP_PROPERTIES = 'file.patterns.cpp=*.cpp\nlexer.$(file.patterns.cpp)=cpp\nkeywords.$(file.patterns.cpp)=int return\n'
 BASE_PYTHON_PROPERTIES = 'file.patterns.py=*.py\nlexer.$(file.patterns.py)=python\nkeywords.$(file.patterns.py)=def return\n'
 
@@ -155,6 +155,7 @@ class GeneratorContract(unittest.TestCase):
 
     def test_explicit_language_properties_bind_php_sml_cil_and_lowercase_forth(self):
         extra = {
+            'raku.properties': 'file.patterns.raku=*.raku\nlexer.$(file.patterns.raku)=raku\nkeywords.$(file.patterns.raku)=if else\nkeywords2.$(file.patterns.raku)=my our state say print\n',
             'pascal.properties': '\n'.join([
                 'file.patterns.pascal=*.pas;*.inc',
                 'file.patterns.pascal.package=*.dpk',
@@ -266,6 +267,9 @@ class GeneratorContract(unittest.TestCase):
             self.assertEqual(forth_words[0], 'if then')
             self.assertEqual(forth_words[1], 'dup 2dup')
             self.assertTrue(all(not word for word in forth_words[2:]))
+            _, raku_words = records['raku']
+            self.assertTrue({'my', 'our', 'state', 'anon', 'if', 'else'} <= set(raku_words[0].split()))
+            self.assertEqual(raku_words[1], 'say print')
 
     def test_ambiguous_equal_rank_keyword_binding_reports_deterministic_diagnostic(self):
         collision = '\n'.join([

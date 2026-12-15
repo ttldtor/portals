@@ -11,7 +11,7 @@
   "incorporated_files": [
     {
       "path": "catalogue.inc",
-      "sha256": "69e9bb3de4b95c759359ba762f28e190fc4bfa2cf62c4a263db005037e7d7bfa"
+      "sha256": "564ea0b2aeccdd1f91ac78d277437b249b494de2cc67a0f437df3204a131bdab"
     },
     {
       "path": "lexilla-LICENSE.txt",
@@ -19,7 +19,7 @@
     },
     {
       "path": "keyword-facts.json",
-      "sha256": "6e1f2eb53293a7e03a2ea741a4345aa5bb724053859d9dcd685ca25e387977b0"
+      "sha256": "9a29664b567d645f078d58c70cc147cfe601bd890574c6ae7026ca7ffd06ce66"
     }
   ],
   "scite_archive": {
@@ -47,6 +47,39 @@
     ],
     "makefile": [
       "https://www.gnu.org/software/make/manual/make.pdf#page=191"
+    ],
+    "tcmd": [
+      "https://github.com/ScintillaOrg/lexilla/blob/4f0cf899f01497e7f45ab4c5ffee1cdbf27f86b8/test/examples/tcmd/SciTE.properties"
+    ],
+    "gui4cli": [
+      "https://github.com/ScintillaOrg/lexilla/blob/4f0cf899f01497e7f45ab4c5ffee1cdbf27f86b8/test/examples/gui4cli/SciTE.properties"
+    ],
+    "abl": [
+      "https://github.com/ScintillaOrg/lexilla/blob/4f0cf899f01497e7f45ab4c5ffee1cdbf27f86b8/test/examples/progress/SciTE.properties"
+    ],
+    "raku": [
+      "https://docs.raku.org/language/variables"
+    ],
+    "tads3": [
+      "https://www.tads.org/t3doc/doc/sysman/proccode.htm",
+      "https://www.tads.org/t3doc/doc/sysman/except.htm"
+    ],
+    "stata": [
+      "https://www.stata.com/manuals/u28.pdf",
+      "https://www.stata.com/manuals17/dclear.pdf"
+    ],
+    "fcst": [
+      "https://www.fernhillsoftware.com/help/iec-61131/common-elements/program-unit/function-block.html"
+    ],
+    "pl/m": [
+      "https://www.bitsavers.org/pdf/intel/MDS3/9800466C_PLM-86_Programming_Manual_for_8080_8085-Based_Development_Systems_198302.pdf"
+    ],
+    "clarion": [
+      "https://www.clarion.help/doku.php?id=program_declare_a_program_.htm",
+      "https://www.clarion.help/doku.php?id=procedure_define_a_procedure_.htm"
+    ],
+    "powerbasic": [
+      "https://www.logosfoundation.org/instrum_gwr/rumo/datasheets/PowerBASIC%20Compiler%20for%20Windows%20v10.0.pdf"
     ]
   }
 }

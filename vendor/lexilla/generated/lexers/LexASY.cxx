@@ -39,6 +39,10 @@ static void ColouriseAsyDoc(Sci_PositionU startPos, Sci_Position length, int ini
 
 	int visibleChars = 0;
 
+	bool numberDecimal = false;
+	bool numberExponent = false;
+	bool numberExponentSign = false;
+
 	StyleContext sc(startPos, length, initStyle, styler);
 
 	for (; sc.More(); sc.Forward()) {
@@ -66,11 +70,32 @@ static void ColouriseAsyDoc(Sci_PositionU startPos, Sci_Position length, int ini
 			case SCE_ASY_OPERATOR:
 				sc.SetState(SCE_ASY_DEFAULT);
 				break;
-			case SCE_ASY_NUMBER:
-				if (!setWord.Contains(sc.ch)) {
-					sc.SetState(SCE_ASY_DEFAULT);
+			case SCE_ASY_NUMBER: {
+				bool keep = false;
+				if (IsADigit(sc.ch)) {
+					keep = true;
+				} else if (sc.ch == '.') {
+					if (!numberDecimal && !numberExponent && IsADigit(sc.GetRelativeCharacter(1))) {
+						numberDecimal = true;
+						keep = true;
+					}
+				} else if ((sc.ch == 'e' || sc.ch == 'E') && !numberExponent) {
+					const int next = sc.GetRelativeCharacter(1);
+					if (IsADigit(next) ||
+						((next == '+' || next == '-') && IsADigit(sc.GetRelativeCharacter(2)))) {
+						numberExponent = true;
+						numberExponentSign = (next == '+' || next == '-');
+						keep = true;
+					}
+				} else if ((sc.ch == '+' || sc.ch == '-') && numberExponent && numberExponentSign &&
+					IsADigit(sc.GetRelativeCharacter(1))) {
+					numberExponentSign = false;
+					keep = true;
 				}
+				if (!keep)
+					sc.SetState(SCE_ASY_DEFAULT);
 				break;
+			}
 			case SCE_ASY_IDENTIFIER:
 				if (!setWord.Contains(sc.ch) || (sc.ch == '.')) {
 					char s[1000];
@@ -138,6 +163,12 @@ static void ColouriseAsyDoc(Sci_PositionU startPos, Sci_Position length, int ini
 				if (sc.atLineEnd) {
 					sc.SetState(SCE_ASY_DEFAULT);
 				}
+			} else if (IsADigit(sc.ch) ||
+				(sc.ch == '.' && IsADigit(sc.chNext) && !setWord.Contains(sc.chPrev))) {
+				numberDecimal = (sc.ch == '.');
+				numberExponent = false;
+				numberExponentSign = false;
+				sc.SetState(SCE_ASY_NUMBER);
 			} else if (isoperator(static_cast<char>(sc.ch))) {
 				sc.SetState(SCE_ASY_OPERATOR);
 			}

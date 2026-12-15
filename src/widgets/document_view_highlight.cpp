@@ -9,7 +9,8 @@
 namespace portals::detail {
 bool sameDocumentDecoderOptions(const DocumentDecoderOptions &left, const DocumentDecoderOptions &right) noexcept {
   return left.explicitEncoding == right.explicitEncoding && left.hint == right.hint && left.policy == right.policy &&
-         left.workLimit == right.workLimit && left.rejectNul == right.rejectNul;
+         left.workLimit == right.workLimit && left.rejectNul == right.rejectNul &&
+         left.recognizeBom == right.recognizeBom;
 }
 
 namespace {
@@ -661,6 +662,9 @@ std::shared_ptr<const DocumentPreparedFrame> coloredFrame(ByteDocumentSource &so
   frame->gutterCells = plain.gutterCells;
   frame->search = plain.search;
   frame->anchors = plain.anchors;
+  frame->codeMaps = plain.codeMaps;
+  frame->codeEncoding = plain.codeEncoding;
+  frame->codeMapsLimited = plain.codeMapsLimited;
   if (plain.footer) {
     auto caption = plain.footer->bytes();
     if (caption.ends_with(" ~")) {

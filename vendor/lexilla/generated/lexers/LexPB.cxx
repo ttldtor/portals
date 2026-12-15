@@ -92,7 +92,11 @@ static void ColourisePBDoc(Sci_PositionU startPos, Sci_Position length, int init
 
     StyleContext sc(startPos, length, initStyle, styler);
 
+    bool atLinePrefix = true;
     for (; sc.More(); sc.Forward()) {
+        if (sc.atLineStart) {
+            atLinePrefix = true;
+        }
         switch (sc.state)
         {
             case SCE_B_OPERATOR:
@@ -159,6 +163,11 @@ static void ColourisePBDoc(Sci_PositionU startPos, Sci_Position length, int init
                 if (sc.atLineEnd) {sc.SetState(SCE_B_DEFAULT);}
                 break;
             }
+            case SCE_B_PREPROCESSOR:
+            {
+                if (sc.atLineEnd) {sc.SetState(SCE_B_DEFAULT);}
+                break;
+            }
         }  //switch (sc.state)
 
         // Determine if a new state should be entered:
@@ -173,9 +182,13 @@ static void ColourisePBDoc(Sci_PositionU startPos, Sci_Position length, int init
             else if (IsAWordStart(sc.ch)) {sc.SetState(SCE_B_KEYWORD);}
             else if (sc.ch == '%') {sc.SetState(SCE_B_CONSTANT);}
             else if (sc.ch == '$') {sc.SetState(SCE_B_CONSTANT);}
+            else if (sc.ch == '#' && atLinePrefix) {sc.SetState(SCE_B_PREPROCESSOR);}
             else if (sc.ch == '#') {sc.SetState(SCE_B_KEYWORD);}
             else if (sc.ch == '!') {sc.SetState(SCE_B_ASM);}
             else if (isoperator(static_cast<char>(sc.ch)) || (sc.ch == '\\')) {sc.SetState(SCE_B_OPERATOR);}
+        }
+        if (sc.ch != ' ' && sc.ch != '\t') {
+            atLinePrefix = false;
         }
     }      //for (; sc.More(); sc.Forward())
     sc.Complete();

@@ -130,7 +130,7 @@ TEST_CASE("lexer-specific legacy style roles use pinned numeric identities") {
   CHECK(portals::codeStyleRole("forth", 4) == "syntax.keyword");    // control
   CHECK(portals::codeStyleRole("gui4cli", 6) == "syntax.keyword");  // control
   CHECK(portals::codeStyleRole("gui4cli", 7) == "syntax.keyword");  // command
-  CHECK(portals::codeStyleRole("gui4cli", 3) == "syntax.normal");   // global unchanged
+  CHECK(portals::codeStyleRole("gui4cli", 3) == "syntax.keyword");  // built-in global declaration
   CHECK(portals::codeStyleRole("nsis", 5) == "syntax.function");    // function remains function
 }
 
@@ -160,4 +160,25 @@ TEST_CASE("named runtime style metadata retains precedence and lexer-specific pr
   CHECK(portals::codeStyleRole("python", 6, "", "SCE_CMAKE_COMMANDS") == "syntax.normal");
   CHECK(portals::codeStyleRole("unknown", 6, "", "identifier") == "syntax.normal");
   CHECK(portals::codeStyleRole("diff", 6, "default", "SCE_DIFF_ADDED") == "syntax.diff-added");
+}
+
+TEST_CASE("private MetaPost numeric fallback does not override runtime metadata") {
+  CHECK(portals::codeStyleRole("metapost", 0) == "syntax.normal");
+  CHECK(portals::codeStyleRole("metapost", 4) == "syntax.keyword");
+  CHECK(portals::codeStyleRole("metapost", 7) == "syntax.comment");
+  CHECK(portals::codeStyleRole("metapost", 8) == "syntax.number");
+  CHECK(portals::codeStyleRole("metapost", 8, "string", "") == "syntax.string");
+  CHECK(portals::codeStyleRole("metapost", 7, "default", "") == "syntax.normal");
+  CHECK(portals::codeStyleRole("unknown", 7) == "syntax.normal");
+}
+
+TEST_CASE("Gui4Cli built-in command classes retain language semantics and runtime precedence") {
+  for (const int style : {3, 4, 6, 7})
+    CHECK(portals::codeStyleRole("gui4cli", style) == "syntax.keyword");
+  CHECK(portals::codeStyleRole("gui4cli", 5) == "syntax.attribute");
+  CHECK(portals::codeStyleRole("gui4cli", 8) == "syntax.string");
+  CHECK(portals::codeStyleRole("gui4cli", 3, "comment", "SCE_GC_GLOBAL") == "syntax.comment");
+  CHECK(portals::codeStyleRole("gui4cli", 3, "default", "SCE_GC_GLOBAL") == "syntax.keyword");
+  CHECK(portals::codeStyleRole("gui4cli", 3, "", "unknown") == "syntax.normal");
+  CHECK(portals::codeStyleRole("unknown", 3, "default", "global") == "syntax.normal");
 }

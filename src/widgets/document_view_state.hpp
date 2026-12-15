@@ -1,6 +1,7 @@
 // Copyright (c) 2026 ttldtor.
 // SPDX-License-Identifier: BSL-1.0
 #pragma once
+#include "document_view_code.hpp"
 #include "document_view_highlight.hpp"
 #include "document_view_search.hpp"
 #include "scroll_controls_state.hpp"
@@ -166,6 +167,12 @@ documentPreparationBytes(CellSize viewport, const DocumentViewConfig &config,
       }
     }
   }
+  if (config.mode == DocumentViewMode::TEXT && config.codeSyntax) {
+    const auto maps = documentCodeMapCapacity(viewport, config);
+    const auto factor = storage.frame ? 1 : DOCUMENT_CODE_MAP_STAGING_FACTOR;
+    if (!maps || !include(*maps, sizeof(DocumentCodeMap) * factor))
+      return std::unexpected(SourceError::PAGE_TOO_LARGE);
+  }
   if (storage.search) {
     // Worker maps retain at most one screen plus its pending row. The published
     // overlay owns an independent subcredit and at most one run per visible cell.
@@ -272,6 +279,8 @@ struct DocumentScan {
   std::shared_ptr<DocumentHexScan> hex;
   std::shared_ptr<DocumentHighlightScan> highlight;
   std::shared_ptr<DocumentSearchScan> search;
+  std::vector<DocumentCodeMap> codeMaps;
+  bool codeMapsLimited{};
   DocumentDecoderOptions decoderOptions;
   std::int32_t layoutWidth{};
   std::uint64_t requestedAnchor{};
@@ -334,6 +343,9 @@ struct DocumentPreparedFrame {
   std::int32_t gutterCells{};
   std::unique_ptr<DocumentHexFrame> hex;
   std::unique_ptr<const DocumentTextFrame> text;
+  std::vector<DocumentCodeMap> codeMaps;
+  DocumentEncoding codeEncoding{DocumentEncoding::UNRESOLVED};
+  bool codeMapsLimited{};
   std::shared_ptr<const DocumentSearchFrame> search;
   std::vector<std::uint64_t> anchors = std::vector<std::uint64_t>(0);
   std::unique_ptr<GraphemeText> footer;
@@ -382,6 +394,8 @@ struct DocumentViewState {
   DocumentViewConfig config;
   std::shared_ptr<const DocumentPreparedFrame> frame;
   std::shared_ptr<ui::detail::SceneActivity> activity;
+  std::shared_ptr<ui::detail::SceneActivity> codeActivity;
+  DocumentCodeStatus code;
   // Once published, keep the borrowed caption alive across source replacement.
   std::unique_ptr<DocumentErrorCaption> errorCaption;
   std::shared_ptr<ByteDocumentSource> source;
@@ -392,6 +406,7 @@ struct DocumentViewState {
   std::uint64_t anchor{};
   std::uint64_t horizontal{};
   std::uint64_t serial{};
+  std::uint64_t sourceRefreshSerial{};
   std::int64_t rowDelta{};
   bool tail{};
   bool refresh{true};

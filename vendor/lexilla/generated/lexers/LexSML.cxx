@@ -202,7 +202,9 @@ static void ColouriseSMLDoc(
 		}
 
 		if (state2 >= 0)
-			styler.ColourTo(chColor, sc.state), sc.ChangeState(state2);
+			// The StyleContext sentinel is not a document byte.
+			styler.ColourTo(chColor < styler.Length() ? chColor : styler.Length() - 1, sc.state),
+				sc.ChangeState(state2);
 		if (advance)
 			sc.Forward();
 	}

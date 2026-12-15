@@ -125,7 +125,8 @@ public:
   BackgroundPool(const BackgroundPool &) = delete;
   BackgroundPool &operator=(const BackgroundPool &) = delete;
   std::expected<BackgroundTicket, BackgroundError> submit(std::unique_ptr<BackgroundJob> &job) override;
-  /** @return True for INTERACTIVE; LONG_RUNNING requires at least two fixed workers.
+  /** @param workClass Requested immutable admission class.
+   * @return True for INTERACTIVE; LONG_RUNNING requires at least two fixed workers.
    * At most workers-1 long jobs run or retain unpublished results simultaneously.
    * Earlier blocked long jobs do not delay interactive jobs behind them; FIFO is
    * preserved within each admission class. Rejection preserves job ownership.

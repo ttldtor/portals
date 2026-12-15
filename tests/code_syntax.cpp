@@ -39,6 +39,7 @@ public:
 
   const std::string text;
   std::size_t opens{}, closes{}, reads{}, seals{}, maxRead{};
+  std::uint64_t returnedBytes{};
   std::optional<DocumentError> sealFailure;
 
   ByteDocumentCapabilities capabilities() const noexcept override {
@@ -77,6 +78,7 @@ public:
       const auto count =
         static_cast<std::size_t>(std::min<std::uint64_t>(destination.size(), owner_.text.size() - command.offset));
       std::memcpy(destination.data(), owner_.text.data() + static_cast<std::size_t>(command.offset), count);
+      owner_.returnedBytes += count;
       return ByteReadResult{count, command.offset + count == owner_.text.size()};
     }
 
@@ -261,4 +263,52 @@ TEST_CASE("public wrapper preserves exact decoder and native source failures") {
   CHECK(fixture.budget->usage().bytes == baseline.bytes);
   CHECK(fixture.budget->usage().pages == baseline.pages);
   CHECK(fixture.provider->closes == fixture.provider->opens);
+}
+
+TEST_CASE("public SQL dispatch preserves streaming modes and avoids projection raw rereads") {
+  const std::string sql = "SELECT 'a\\'; SELECT 42; -- tail\n";
+  Fixture fixture(sql);
+  const auto baseline = fixture.budget->usage();
+  CodeSyntaxOptions options{.language = findCodeLanguage("sql")};
+  options.lexerBytes = 1; // Native scanners require no vendor heap allocation.
+  SUBCASE("automatic PostgreSQL") {
+  }
+  SUBCASE("automatic MySQL with retained initial mode") {
+    options.language = findCodeLanguage("mysql");
+    options.sql.mysqlMode = DocumentMySqlMode::NO_BACKSLASH_ESCAPES;
+  }
+  SUBCASE("explicit MySQL for a generic SQL profile") {
+    options.sql.language = DocumentLanguage::MYSQL_LEXICAL;
+    options.sql.mysqlMode = DocumentMySqlMode::NO_BACKSLASH_ESCAPES;
+  }
+  worker([&] {
+    auto document = take(CodeSyntaxDocument::create(fixture.source, options));
+    CHECK(&document->language() == options.language);
+    CHECK(fixture.provider->returnedBytes == sql.size());
+    CHECK(document->workspaceBytes() == fixture.budget->usage().bytes - baseline.bytes);
+    std::array<CodeSyntaxRun, 64> output{};
+    const auto projection = take(document->project(0, sql.size(), output));
+    REQUIRE(projection.complete);
+    const auto runs = std::span(output).first(projection.produced);
+    expectRole(runs, 0, 6, "syntax.keyword");
+    expectRole(runs, sql.find("42"), 2, "syntax.number");
+    expectRole(runs, sql.find("-- tail"), 7, "syntax.comment");
+    CHECK(fixture.provider->returnedBytes == sql.size());
+  });
+  CHECK(fixture.budget->usage().bytes == baseline.bytes);
+  CHECK(fixture.budget->usage().pages == baseline.pages);
+}
+
+TEST_CASE("public SQL dialect override rejects a different language before raw reads") {
+  Fixture fixture;
+  const auto baseline = fixture.budget->usage();
+  CodeSyntaxOptions options{.language = findCodeLanguage("d")};
+  options.sql.language = DocumentLanguage::MYSQL_LEXICAL;
+  worker([&] {
+    const auto rejected = CodeSyntaxDocument::create(fixture.source, options);
+    REQUIRE_FALSE(rejected);
+    CHECK(rejected.error().source.code == SourceError::INVALID_ARGUMENT);
+  });
+  CHECK(fixture.provider->returnedBytes == 0);
+  CHECK(fixture.budget->usage().bytes == baseline.bytes);
 }

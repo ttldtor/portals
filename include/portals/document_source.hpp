@@ -32,6 +32,7 @@ struct ByteDocumentCapabilities {
   bool seekable{true};  ///< Arbitrary byte offsets can be requested.
   bool immutable{true}; ///< Provider revision never changes.
   bool readSessions{};  ///< Worker-owned provisional read sessions are supported.
+  bool independentReadSessions{}; ///< Session read/seal may overlap provider operations and other sessions.
 };
 
 /** @brief Worker-observed provider metadata. */
@@ -62,6 +63,8 @@ struct ByteReadResult {
 /** @brief One worker-owned provisional read transaction; destroy it on its creating worker.
  * A successful seal qualifies all preceding pages. Until then callers must not publish
  * them. Implementations retain bounded metadata/handles only, never destination aliases.
+ * With independentReadSessions, distinct sessions and provider operations may run
+ * concurrently. Each session remains sequential and confined to its creating worker.
  */
 class ByteDocumentReadSession {
 public:
@@ -239,7 +242,9 @@ private:
 
 /** @brief Cold source; inspect/read reject its creating (UI) thread.
  * Dispatch synchronous operations through the existing executor; no scheduler is created.
- * One shared source serializes provider operations on workers. Separate sources sharing a provider
+ * One shared source serializes provider operations on workers. Opt-in independent
+ * session read/seal callbacks run outside that serialization, on their own workers.
+ * Separate sources sharing a provider
  * require provider-level serialization. Pages can be retained by several views.
  */
 class ByteDocumentSource {

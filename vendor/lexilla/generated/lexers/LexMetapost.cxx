@@ -35,6 +35,10 @@ namespace portals_code_lexilla {
 
 using namespace portals_code_lexilla;
 
+// Local pinned-lexer styles; upstream 0..6 remain unchanged.
+static constexpr int SCE_METAPOST_COMMENT = 7;
+static constexpr int SCE_METAPOST_NUMBER = 8;
+
 // val SCE_METAPOST_DEFAULT = 0
 // val SCE_METAPOST_SPECIAL = 1
 // val SCE_METAPOST_GROUP = 2
@@ -191,6 +195,7 @@ static void ColouriseMETAPOSTDoc(
 	bool inComment = false ;
 	bool inString  = false ;
 	bool inClause  = false ;
+	bool inNumberDecimal = false ;
 
 	bool going = sc.More() ; // needed because of a fuzzy end of file state
 
@@ -250,8 +255,7 @@ static void ColouriseMETAPOSTDoc(
 			}
 			if (isMETAPOSTcomment(sc.ch)) {
 				if (! inTeX) {
-					sc.SetState(SCE_METAPOST_SYMBOL) ;
-					sc.ForwardSetState(SCE_METAPOST_DEFAULT) ;
+					sc.SetState(SCE_METAPOST_COMMENT) ;
 					inComment = ! processComment ;
 				} else {
 					sc.SetState(SCE_METAPOST_TEXT) ;
@@ -289,6 +293,14 @@ static void ColouriseMETAPOSTDoc(
 				} else {
 					sc.SetState(SCE_METAPOST_TEXT) ;
 				}
+			} else if (! inTeX && sc.ch == '.' && isMETAPOSTnumber(sc.chNext) &&
+				((sc.state == SCE_METAPOST_NUMBER && ! inNumberDecimal) ||
+				 (sc.state != SCE_METAPOST_NUMBER && sc.chPrev != '.'))) {
+				if (sc.state != SCE_METAPOST_NUMBER) {
+					inNumberDecimal = false ;
+					sc.SetState(SCE_METAPOST_NUMBER) ;
+				}
+				inNumberDecimal = true ;
 			} else if (isMETAPOSTthree(sc.ch)) {
 				if (! inTeX) {
 					sc.SetState(SCE_METAPOST_SYMBOL) ;
@@ -301,8 +313,12 @@ static void ColouriseMETAPOSTDoc(
 					sc.ChangeState(SCE_METAPOST_COMMAND) ;
 				}
 			} else if (isMETAPOSTnumber(sc.ch)) {
-				// rather redundant since for the moment we don't handle numbers
-				sc.SetState(SCE_METAPOST_TEXT) ;
+				if (inTeX) {
+					sc.SetState(SCE_METAPOST_TEXT) ;
+				} else if (sc.state != SCE_METAPOST_NUMBER) {
+					inNumberDecimal = false ;
+					sc.SetState(SCE_METAPOST_NUMBER) ;
+				}
 			} else if (sc.atLineEnd) {
 				sc.SetState(SCE_METAPOST_TEXT) ;
 				inTeX = false ;

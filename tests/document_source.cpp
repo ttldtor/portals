@@ -5,10 +5,12 @@
 #include <portals/document_source.hpp>
 
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstring>
 #include <fstream>
 #include <future>
+#include <thread>
 
 namespace {
 using namespace portals;
@@ -1087,4 +1089,174 @@ TEST_CASE("scoped provider retry peaks include held metadata exactly once withou
   REQUIRE_FALSE(overflow);
   CHECK(overflow.error().code == SourceError::PAGE_TOO_LARGE);
   CHECK_FALSE(overflow.error().budgetPeak);
+}
+
+TEST_CASE("independent sessions opt in to provider concurrency while default sources remain serialized") {
+  struct Gate {
+    std::promise<void> entered;
+    std::promise<void> release;
+    std::shared_future<void> released{release.get_future().share()};
+  };
+
+  class Session final : public ByteDocumentReadSession {
+  public:
+    explicit Session(std::shared_ptr<Gate> gate) : gate_(std::move(gate)) {
+    }
+
+    ByteDocumentMetadata metadata() const noexcept override {
+      return {1, 1};
+    }
+
+    std::expected<ByteReadResult, DocumentError> read(const ByteReadCommand &, std::span<std::byte> out,
+                                                      std::stop_token) override {
+      gate_->entered.set_value();
+      gate_->released.wait();
+      out.front() = std::byte{'x'};
+      return ByteReadResult{1, true};
+    }
+
+    std::expected<void, DocumentError> seal(std::stop_token) override {
+      return {};
+    }
+
+  private:
+    std::shared_ptr<Gate> gate_;
+  };
+
+  class Provider final : public ByteDocumentProvider {
+  public:
+    bool independent{};
+    std::shared_ptr<Gate> gate{std::make_shared<Gate>()};
+
+    ByteDocumentCapabilities capabilities() const noexcept override {
+      return {true, true, true, independent};
+    }
+
+    std::expected<ByteDocumentMetadata, DocumentError> metadata(std::stop_token) override {
+      return ByteDocumentMetadata{1, 1};
+    }
+
+    std::expected<ByteReadResult, DocumentError> read(const ByteReadCommand &, std::span<std::byte>,
+                                                      std::stop_token) override {
+      return std::unexpected(DocumentError{SourceError::UNSUPPORTED, {}, {}});
+    }
+
+    std::expected<std::unique_ptr<ByteDocumentReadSession>, DocumentError> openReadSession(std::stop_token) override {
+      return std::unique_ptr<ByteDocumentReadSession>(new Session(gate));
+    }
+  };
+
+  for (const bool independent : {false, true}) {
+    CAPTURE(independent);
+    auto provider = std::make_shared<Provider>();
+    provider->independent = independent;
+    auto entered = provider->gate->entered.get_future();
+    auto source = take(ByteDocumentSource::create(provider, take(SourceBudget::create())));
+
+    struct Release {
+      std::shared_ptr<Gate> gate;
+      bool done{};
+
+      void now() {
+        if (!done) {
+          gate->release.set_value();
+          done = true;
+        }
+      }
+
+      ~Release() {
+        now();
+      }
+    } release{provider->gate};
+
+    auto reading = std::async(std::launch::async, [source] {
+      auto batch = DocumentReadBatch::create(source);
+      if (!batch)
+        return std::expected<void, DocumentError>(std::unexpected(batch.error()));
+      const auto page = batch->read({batch->metadata().revision, 0, 1, 1});
+      if (!page)
+        return std::expected<void, DocumentError>(std::unexpected(page.error()));
+      return batch->seal();
+    });
+    // Release before reporting a failed handshake; no fixture failure may strand a worker.
+    const auto started = entered.wait_for(std::chrono::seconds(2));
+    if (started != std::future_status::ready)
+      release.now();
+    REQUIRE(started == std::future_status::ready);
+    std::promise<void> inspecting;
+    auto inspectingStarted = inspecting.get_future();
+    auto observed = std::async(std::launch::async, [source, &inspecting] {
+      inspecting.set_value();
+      return source->inspect();
+    });
+    inspectingStarted.wait();
+    const auto state = observed.wait_for(independent ? std::chrono::milliseconds(2000) : std::chrono::milliseconds(50));
+    release.now();
+    CHECK(state == (independent ? std::future_status::ready : std::future_status::timeout));
+    REQUIRE(observed.get());
+    REQUIRE(reading.get());
+  }
+}
+
+TEST_CASE("independent file sessions retain revision seals across concurrent metadata and append") {
+  FileFixture fixture;
+  fixture.write("abcdef");
+  auto source =
+    take(ByteDocumentSource::create(take(FileDocumentProvider::create(fixture.path)), take(SourceBudget::create())));
+  REQUIRE(source->capabilities().independentReadSessions);
+  std::promise<void> releasePromise;
+  auto released = releasePromise.get_future().share();
+
+  struct Release {
+    std::promise<void> &promise;
+    bool done{};
+
+    void now() {
+      if (!done) {
+        promise.set_value();
+        done = true;
+      }
+    }
+
+    ~Release() {
+      now();
+    }
+  } release{releasePromise};
+
+  std::promise<void> firstReady, secondReady;
+  auto firstSignal = firstReady.get_future();
+  auto secondSignal = secondReady.get_future();
+  auto read = [source, released](std::promise<void> &ready) -> std::expected<void, DocumentError> {
+    auto batch = DocumentReadBatch::create(source);
+    if (!batch) {
+      ready.set_value();
+      return std::unexpected(batch.error());
+    }
+    auto page = batch->read({batch->metadata().revision, 0, 6, 1});
+    ready.set_value();
+    if (!page)
+      return std::unexpected(page.error());
+    released.wait();
+    return batch->seal();
+  };
+  auto first = std::async(std::launch::async, read, std::ref(firstReady));
+  auto second = std::async(std::launch::async, read, std::ref(secondReady));
+  const bool ready = firstSignal.wait_for(std::chrono::seconds(2)) == std::future_status::ready &&
+                     secondSignal.wait_for(std::chrono::seconds(2)) == std::future_status::ready;
+  if (!ready)
+    release.now();
+  REQUIRE(ready);
+  const auto observed = worker([&] {
+    return source->inspect();
+  });
+  fixture.write("more", true);
+  release.now();
+  REQUIRE(observed);
+  CHECK(observed->byteExtent == 6);
+  const auto a = first.get();
+  const auto b = second.get();
+  REQUIRE_FALSE(a);
+  REQUIRE_FALSE(b);
+  CHECK(a.error().code == SourceError::REVISION_CHANGED);
+  CHECK(b.error().code == SourceError::REVISION_CHANGED);
 }

@@ -47,6 +47,14 @@ using namespace portals_code_lexilla;
 
 #define debug Platform::DebugPrintf
 
+// Direct legacy colour calls may include the StyleContext EOF sentinel.
+// Clip that sentinel only; no byte or synthetic newline is appended.
+static void colourToDocument(Accessor &styler, Sci_PositionU pos, int style) {
+	const auto length = static_cast<Sci_PositionU>(styler.Length());
+	const auto end = pos + 1; // unsigned -1 denotes the empty prefix
+	styler.ColourTo(end > length ? length - 1 : pos, style);
+}
+
 static inline bool IsAWordChar(const int ch) {
 	return (ch < 0x80) && (IsAlphaNumeric(ch) || ch == '.' || ch == '_' || ch =='\\');
 }
@@ -76,7 +84,7 @@ static void colorFirstWord(WordList *keywordlists[], Accessor &styler,
 	while (sc->More() && isSpaceOrNL(sc->ch))
 	{	sc->Forward();
 	}
-	styler.ColourTo(sc->currentPos - 1, sc->state);
+	colourToDocument(styler, sc->currentPos - 1, sc->state);
 
 	if (!IsAWordChar(sc->ch)) // comment, marker, etc..
 		return;
@@ -110,12 +118,12 @@ static void colorFirstWord(WordList *keywordlists[], Accessor &styler,
 
 	if (state)
 	{	sc->ChangeState(state);
-		styler.ColourTo(sc->currentPos - 1, sc->state);
+		colourToDocument(styler, sc->currentPos - 1, sc->state);
 		sc->ChangeState(SCE_GC_DEFAULT);
 	}
 	else
 	{	sc->ChangeState(SCE_GC_DEFAULT);
-		styler.ColourTo(sc->currentPos - 1, sc->state);
+		colourToDocument(styler, sc->currentPos - 1, sc->state);
 	}
 }
 
@@ -149,15 +157,15 @@ ColouriseGui4CliDoc(Sci_PositionU startPos, Sci_Position length, int initStyle,
 				if (sc.chNext == '/')	// line comment
 				{	sc.SetState (SCE_GC_COMMENTLINE);
 					sc.Forward();
-					styler.ColourTo(sc.currentPos, sc.state);
+					colourToDocument(styler, sc.currentPos, sc.state);
 				}
 				else if (sc.chNext == '*')	// block comment
 				{	sc.SetState(SCE_GC_COMMENTBLOCK);
 					sc.Forward();
-					styler.ColourTo(sc.currentPos, sc.state);
+					colourToDocument(styler, sc.currentPos, sc.state);
 				}
 				else
-					styler.ColourTo(sc.currentPos, sc.state);
+					colourToDocument(styler, sc.currentPos, sc.state);
 				break;
 
 			case '*':	// end of comment block, or operator..
@@ -165,11 +173,11 @@ ColouriseGui4CliDoc(Sci_PositionU startPos, Sci_Position length, int initStyle,
 					break;
 				if (sc.state == SCE_GC_COMMENTBLOCK && sc.chNext == '/')
 				{	sc.Forward();
-					styler.ColourTo(sc.currentPos, sc.state);
+					colourToDocument(styler, sc.currentPos, sc.state);
 					sc.ChangeState (SCE_GC_DEFAULT);
 				}
 				else
-					styler.ColourTo(sc.currentPos, sc.state);
+					colourToDocument(styler, sc.currentPos, sc.state);
 				break;
 
 			case '\'':	case '\"': // strings..
@@ -177,12 +185,12 @@ ColouriseGui4CliDoc(Sci_PositionU startPos, Sci_Position length, int initStyle,
 					break;
 				if (sc.state == SCE_GC_STRING)
 				{	if (sc.ch == quotestart)	// match same quote char..
-					{	styler.ColourTo(sc.currentPos, sc.state);
+					{	colourToDocument(styler, sc.currentPos, sc.state);
 						sc.ChangeState(SCE_GC_DEFAULT);
 						quotestart = 0;
 				}	}
 				else
-				{	styler.ColourTo(sc.currentPos - 1, sc.state);
+				{	colourToDocument(styler, sc.currentPos - 1, sc.state);
 					sc.ChangeState(SCE_GC_STRING);
 					quotestart = sc.ch;
 				}
@@ -192,8 +200,8 @@ ColouriseGui4CliDoc(Sci_PositionU startPos, Sci_Position length, int initStyle,
 				if (sc.state != SCE_GC_COMMENTBLOCK && sc.state != SCE_GC_COMMENTLINE &&
 					 sc.state != SCE_GC_STRING)
 				{
-					styler.ColourTo(sc.currentPos - 1, sc.state);
-					styler.ColourTo(sc.currentPos, SCE_GC_OPERATOR);
+					colourToDocument(styler, sc.currentPos - 1, sc.state);
+					colourToDocument(styler, sc.currentPos, SCE_GC_OPERATOR);
 					sc.ChangeState(SCE_GC_DEFAULT);
 					sc.Forward();
 					colorFirstWord(keywordlists, styler, &sc, buff, BUFFSIZE, currentline);
@@ -206,8 +214,8 @@ ColouriseGui4CliDoc(Sci_PositionU startPos, Sci_Position length, int initStyle,
 				if (sc.state != SCE_GC_COMMENTBLOCK && sc.state != SCE_GC_COMMENTLINE &&
 					 sc.state != SCE_GC_STRING)
 				{
-					styler.ColourTo(sc.currentPos - 1, sc.state);
-					styler.ColourTo(sc.currentPos, SCE_GC_OPERATOR);
+					colourToDocument(styler, sc.currentPos - 1, sc.state);
+					colourToDocument(styler, sc.currentPos, SCE_GC_OPERATOR);
 					sc.ChangeState(SCE_GC_DEFAULT);
 				}
 				break;
@@ -216,9 +224,9 @@ ColouriseGui4CliDoc(Sci_PositionU startPos, Sci_Position length, int initStyle,
 				if (sc.state != SCE_GC_COMMENTBLOCK && sc.state != SCE_GC_COMMENTLINE)
 				{
 					oldstate = sc.state;
-					styler.ColourTo(sc.currentPos - 1, sc.state);
+					colourToDocument(styler, sc.currentPos - 1, sc.state);
 					sc.Forward(); // mark also the next char..
-					styler.ColourTo(sc.currentPos, SCE_GC_OPERATOR);
+					colourToDocument(styler, sc.currentPos, SCE_GC_OPERATOR);
 					sc.ChangeState(oldstate);
 				}
 				break;
@@ -226,10 +234,10 @@ ColouriseGui4CliDoc(Sci_PositionU startPos, Sci_Position length, int initStyle,
 			case '\n': case '\r':
 				++currentline;
 				if (sc.state == SCE_GC_COMMENTLINE)
-				{	styler.ColourTo(sc.currentPos, sc.state);
+				{	colourToDocument(styler, sc.currentPos, sc.state);
 					sc.ChangeState (SCE_GC_DEFAULT);
 				}
-				else if (sc.state != SCE_GC_COMMENTBLOCK)
+				if (sc.state != SCE_GC_COMMENTBLOCK)
 				{	colorFirstWord(keywordlists, styler, &sc, buff, BUFFSIZE, currentline);
 					noforward = 1; // don't move forward - already positioned at next char..
 				}
