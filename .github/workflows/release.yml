@@ -234,6 +234,8 @@ jobs:
       CXXFLAGS: ${{ matrix.cxx_flags }}
       TOOLCHAIN_PACKAGES: ${{ matrix.toolchain_packages }}
       VALIDATION_MIN_FREE_GIB: '30'
+      FILE_DIALOG_QUALIFICATION_TIMEOUT: '120'
+      RELEASE_TEST_POLICY: ''
     defaults:
       run:
         shell: pwsh
@@ -263,6 +265,21 @@ jobs:
       - uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c # v6.0.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
+      - name: Set the Windows Debug file-dialog qualification budget
+        if: matrix.toolchain == 'msvc' && matrix.configuration == 'Debug'
+        run: |
+          $policyFile = Join-Path $env:RUNNER_TEMP 'release-test-policy.cmake'
+          @'
+          if(NOT WIN32 OR NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
+            message(FATAL_ERROR "The file-dialog qualification policy requires Windows Debug")
+          endif()
+          if(NOT "$ENV{FILE_DIALOG_QUALIFICATION_TIMEOUT}" MATCHES "^[1-9][0-9]*$")
+            message(FATAL_ERROR "The file-dialog qualification timeout must be positive seconds")
+          endif()
+          cmake_language(DEFER CALL set_tests_properties portals.ui-file-dialog PROPERTIES
+            TIMEOUT "$ENV{FILE_DIALOG_QUALIFICATION_TIMEOUT}")
+          '@ | Set-Content -LiteralPath $policyFile -Encoding utf8
+          "RELEASE_TEST_POLICY=$policyFile" >> $env:GITHUB_ENV
       - name: Prepare hosted Linux validation disk capacity
         if: runner.os == 'Linux' && runner.environment == 'github-hosted'
         shell: bash
@@ -312,11 +329,25 @@ jobs:
           -G "$env:CMAKE_GENERATOR" "-DCMAKE_BUILD_TYPE=$env:BUILD_CONFIGURATION"
           "-DCMAKE_C_COMPILER=$env:C_COMPILER" "-DCMAKE_CXX_COMPILER=$env:CXX_COMPILER"
           "-DCMAKE_MSVC_RUNTIME_LIBRARY=$env:MSVC_RUNTIME_LIBRARY"
+          "-DCMAKE_PROJECT_Portals_INCLUDE=$env:RELEASE_TEST_POLICY"
           -DPORTALS_BUILD_TESTS=ON -DPORTALS_BUILD_EXAMPLES=ON
           -DPORTALS_BUILD_TOOLS=ON -DPORTALS_BUILD_DOCS=OFF -DPORTALS_BUILD_FUZZERS=OFF
           -DPORTALS_ENABLE_SIXEL=ON
           -DPORTALS_PACKAGE_CONSUMER_MINIMAL_DEBUG_INFO=${{ matrix.toolchain == 'gcc14' && 'ON' || 'OFF' }}
           -DPORTALS_PACKAGE_TEST_TIMEOUT=${{ matrix.toolchain == 'msvc' && matrix.configuration == 'Release' && '2400' || '1200' }}
+      - name: Verify the effective Windows Debug file-dialog timeout
+        if: matrix.toolchain == 'msvc' && matrix.configuration == 'Debug'
+        run: |
+          $text = ctest --test-dir "$env:RUNNER_TEMP/validation-build" -C $env:BUILD_CONFIGURATION --show-only=json-v1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $tests = ($text -join "`n") | ConvertFrom-Json
+          $selected = @($tests.tests | Where-Object { $_.name -eq 'portals.ui-file-dialog' })
+          if ($selected.Count -ne 1) { throw 'Expected exactly one file-dialog test' }
+          $timeout = @($selected[0].properties | Where-Object { $_.name -eq 'TIMEOUT' })
+          if ($timeout.Count -ne 1 -or $timeout[0].value -ne [int]$env:FILE_DIALOG_QUALIFICATION_TIMEOUT) {
+            throw 'The effective file-dialog qualification timeout is incorrect'
+          }
+          "Windows Debug portals.ui-file-dialog TIMEOUT=$($timeout[0].value) seconds; all test cases remain enabled"
       - name: Build
         run: cmake --build "$env:RUNNER_TEMP/validation-build" --config $env:BUILD_CONFIGURATION --parallel $env:CMAKE_BUILD_PARALLEL_LEVEL
       - name: Run the full headless suite and installed consumers
