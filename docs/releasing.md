@@ -187,6 +187,12 @@ automatically add another binary distribution. The existing runnable bundle
 packager explicitly requires MSVC for the Windows C and C++ SDK; changing that
 binary baseline requires deliberate packager support and compatibility checks.
 
+GNU native validation enables `PORTALS_PACKAGE_CONSUMER_MINIMAL_DEBUG_INFO`,
+matching Linux PR CI. Only nested installed-package test consumers use `-g1` in
+Debug; the SDK producer, assertions, header checks, runtime tests and their limits
+stay unchanged. This bounds repeated consumer debug information on hosted runners.
+Release consumers and the published Release SDK keep their existing flags.
+
 For local builds, choose a project preset and override compilers with
 `-DCMAKE_C_COMPILER=...` and `-DCMAKE_CXX_COMPILER=...`, or pass the same options
 to a direct `cmake -S ... -B ...` configure command. Always choose a **new build
