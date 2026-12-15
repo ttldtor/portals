@@ -7,6 +7,12 @@ planned work is not included. An **Unreleased** heading has no publication date.
 
 ### Added
 
+- DocumentView supports bounded one- or two-column text flow, accepted-frame
+  column geometry, ordered row/page navigation and a narrow-window fallback.
+  Optional decoded-NUL rejection preserves the default decoding and raw HEX
+  behavior. Rebuild the library and consumers together after the appended
+  configuration and status fields.
+
 - MixedDocumentView supports one or two flowing text columns with a configurable
   gap, a narrow-window fallback, and accepted-frame column geometry for consumers.
   Paging, links and illustrations share the same bounded document pipeline.

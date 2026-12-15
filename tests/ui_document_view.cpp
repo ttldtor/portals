@@ -1,6 +1,7 @@
 // Copyright (c) 2026 ttldtor.
 // SPDX-License-Identifier: BSL-1.0
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
+#include "../src/widgets/document_view_navigation.hpp"
 #include "../src/widgets/document_view_state.hpp"
 #include <atomic>
 #include <doctest.h>
@@ -4051,4 +4052,598 @@ TEST_CASE("End discovers unknown seekable extent before bounded last-page layout
       CHECK_FALSE(provider->uiOperation.load());
     }
   }
+}
+
+TEST_CASE("two-column pages preserve partial EOF spreads without overlap or empty advance") {
+  DocumentViewConfig config;
+  config.columnCount = 2;
+  config.minColumnCells = 4;
+  Fixture f(source(scrollRows(22)), config);
+  f.size = {20, 6};
+  f.settle(8);
+  checkTop(f, "row-0");
+  auto status = take(f.reference.status());
+
+  REQUIRE(status.effectiveColumnCount == 2);
+  REQUIRE(status.rowsPerColumn == 4);
+  REQUIRE(status.visibleRowCapacity == 8);
+  REQUIRE(f.frame()->rows.size() == 8);
+  CHECK(f.frame()->rows[4].bytes() == "row-4");
+  take(f.reference.scrollPages(1));
+  f.settle(8);
+  checkTop(f, "row-8");
+  take(f.reference.scrollPages(1));
+  f.settle(8);
+  checkTop(f, "row-16");
+  REQUIRE(f.frame()->rows.size() == 6);
+  CHECK(f.frame()->rows.back().bytes() == "row-21");
+  CHECK(f.frame()->finalEndVisible);
+  const auto jobs = f.executor.submissions;
+
+  take(f.reference.scrollPages(1));
+  take(f.reference.scrollPages(1));
+  f.settle(8);
+  checkTop(f, "row-16");
+  CHECK(f.frame()->rows.size() == 6);
+  CHECK(f.executor.submissions == jobs);
+  take(f.reference.goHome());
+  f.settle(8);
+  take(f.reference.goEnd());
+  f.settle(12);
+  checkTop(f, "row-16");
+}
+
+TEST_CASE("requested two-column page intent resolves accepted geometry through resize and narrow fallback") {
+  for (const bool narrow : {false, true}) {
+    CAPTURE(narrow);
+    DocumentViewConfig config;
+    config.columnCount = 2;
+    config.minColumnCells = narrow ? 10 : 4;
+    Fixture f(source(scrollRows(80)), config);
+    f.size = {20, 6};
+    f.settle(8);
+    REQUIRE(take(f.reference.status()).effectiveColumnCount == (narrow ? 1 : 2));
+    take(f.reference.scrollPages(1));
+    f.pump(); // Admit a page with the preceding layout, without running its worker.
+    f.size = {30, 8};
+    f.settle(14);
+    checkTop(f, "row-12");
+    const auto status = take(f.reference.status());
+
+    CHECK(status.effectiveColumnCount == 2);
+    CHECK(status.rowsPerColumn == 6);
+    CHECK(status.visibleRowCapacity == 12);
+    const auto anchor = status.byteOffset;
+
+    f.size = {16, 8};
+    f.settle(8);
+    CHECK(take(f.reference.status()).byteOffset == anchor);
+    take(f.reference.goHome());
+    take(f.reference.scrollPages(1));
+    f.settle(10);
+    checkTop(f, narrow ? "row-5" : "row-12");
+  }
+}
+
+TEST_CASE("two-column painting maps search and gutters to the right column and leaves a blank gap") {
+  DocumentViewConfig config;
+  config.columnCount = 2;
+  config.columnGapCells = 3;
+  config.minColumnCells = 12;
+  config.lineNumbers = true;
+  Fixture f(source("A\nB\nC\nD\nE\nF\nG\nH\n"), config);
+  f.size = {31, 6};
+  f.settle(8);
+  REQUIRE(f.frame());
+  REQUIRE(f.frame()->columns.count == 2);
+  REQUIRE(f.frame()->rows.size() == 8);
+  const auto right = paint(f);
+  const auto first = std::ranges::find_if(right.texts, [](const PartSink::Text &text) {
+    return text.bytes == "A";
+  });
+  const auto fifth = std::ranges::find_if(right.texts, [](const PartSink::Text &text) {
+    return text.bytes == "E";
+  });
+
+  REQUIRE(first != right.texts.end());
+  REQUIRE(fifth != right.texts.end());
+  CHECK(fifth->origin.y == first->origin.y);
+  CHECK(fifth->origin.x - first->origin.x == f.frame()->columns.width + 3);
+  const auto gapEnd = fifth->clip.origin().x - f.frame()->gutterCells;
+  const auto gapBegin = gapEnd - 3;
+
+  for (const auto &text : right.texts) {
+    if (text.clip.origin().y == first->clip.origin().y) {
+      CHECK((text.clip.origin().x + text.clip.size().width <= gapBegin || text.clip.origin().x >= gapEnd));
+    }
+  }
+  const auto byte = f.frame()->anchors[4];
+
+  selectDocumentRange(f, byte, byte + 1);
+  f.settle(8);
+  REQUIRE(f.frame()->search);
+  REQUIRE_FALSE(f.frame()->search->runs.empty());
+  CHECK(f.frame()->search->runs.front().row == 4);
+  const auto selected = paint(f);
+  const auto overlay = std::ranges::find_if(selected.texts, [](const PartSink::Text &text) {
+    return text.bytes == "E" && text.count == 1;
+  });
+
+  REQUIRE(overlay != selected.texts.end());
+  CHECK(overlay->origin == fifth->origin);
+  const auto before = take(f.reference.status()).byteOffset;
+  const auto invalid = f.reference.setColumns(3);
+
+  REQUIRE_FALSE(invalid);
+  CHECK(take(f.reference.status()).byteOffset == before);
+  take(f.reference.setColumns(1));
+  f.settle(8);
+  CHECK(take(f.reference.status()).effectiveColumnCount == 1);
+}
+
+TEST_CASE("requested TEXT columns remain one column in HEX and retain strict NUL policy") {
+  DocumentViewConfig config;
+  config.columnCount = 2;
+  config.minColumnCells = 4;
+  config.mode = DocumentViewMode::HEX;
+  config.decoder.rejectNul = true;
+  Fixture f(source(std::string("A\0B", 3)), config);
+  f.settle(8);
+  REQUIRE_FALSE(take(f.reference.status()).error);
+  CHECK(take(f.reference.status()).effectiveColumnCount == 1);
+  take(f.reference.setMode(DocumentViewMode::TEXT));
+  f.settle(8);
+  REQUIRE(take(f.reference.status()).error);
+  CHECK(take(f.reference.status()).error->code == SourceError::INVALID_REPLY);
+}
+
+TEST_CASE("two-column cancellation keeps budget ownership until the current narrow frame can commit") {
+  auto budget = take(SourceBudget::create({.maxWork = 2}));
+  DocumentViewConfig config;
+  config.columnCount = 2;
+  config.minColumnCells = 8;
+  Fixture f(ui::document(std::make_shared<const std::string>(scrollRows(30)), budget), config);
+  f.size = {24, 8};
+  f.pump();
+  REQUIRE(f.executor.job);
+  auto pressure = take(budget->reserve({4096, 0, 1, 0}));
+
+  f.size = {16, 8};
+  f.pump();
+  CHECK(take(f.reference.status()).backpressured);
+  CHECK(budget->usage().work == 2);
+  f.executor.runOne();
+  pressure = {};
+  f.settle(12);
+  REQUIRE(f.frame());
+  CHECK(f.frame()->viewport.width == 14);
+  CHECK(take(f.reference.status()).effectiveColumnCount == 1);
+  CHECK_FALSE(take(f.reference.status()).backpressured);
+  CHECK_FALSE(take(f.reference.status()).error);
+  const auto anchor = take(f.reference.status()).byteOffset;
+
+  f.size = {30, 8};
+  f.settle(8);
+  CHECK(take(f.reference.status()).effectiveColumnCount == 2);
+  CHECK(take(f.reference.status()).byteOffset == anchor);
+}
+
+TEST_CASE("decoder cache identity includes the scalar NUL rejection policy") {
+  DocumentDecoderOptions compatible;
+  auto strict = compatible;
+
+  strict.rejectNul = true;
+  CHECK_FALSE(detail::sameDocumentDecoderOptions(compatible, strict));
+  CHECK(detail::sameDocumentDecoderOptions(strict, strict));
+}
+
+TEST_CASE("two-column unknown-length partial spread waits and an explicit page retry proves EOF without backfill") {
+  auto provider = std::make_shared<Provider>();
+  provider->text = scrollRows(22);
+  provider->unknown = true;
+  DocumentViewConfig config;
+  config.columnCount = 2;
+  config.minColumnCells = 4;
+  Fixture f(ui::document(provider), config);
+  f.size = {20, 6};
+  f.settle(8);
+  take(f.reference.scrollPages(1));
+  f.settle(8);
+  take(f.reference.scrollPages(1));
+  f.settle(10);
+  REQUIRE(f.frame());
+  checkTop(f, "row-16");
+  CHECK(f.frame()->rows.size() == 6);
+  REQUIRE(take(f.reference.status()).waiting);
+  CHECK_FALSE(f.frame()->finalEndVisible);
+  const auto jobs = f.executor.submissions;
+
+  f.settle(4);
+  CHECK(f.executor.submissions == jobs);
+  provider->finalUnknown = true;
+  take(f.reference.scrollPages(1));
+  f.settle(12);
+  REQUIRE(f.frame());
+  checkTop(f, "row-16");
+  CHECK(f.frame()->rows.size() == 6);
+  CHECK(f.frame()->finalEndVisible);
+  CHECK_FALSE(take(f.reference.status()).waiting);
+  CHECK_FALSE(take(f.reference.status()).error);
+}
+
+TEST_CASE("requested-two-column mixed commands preserve both orders before admission and during flight") {
+  for (const bool pageFirst : {false, true}) {
+    for (const bool admitted : {false, true}) {
+      for (const bool fromEnd : {false, true}) {
+        CAPTURE(pageFirst);
+        CAPTURE(admitted);
+        CAPTURE(fromEnd);
+        DocumentViewConfig config;
+        config.columnCount = 2;
+        config.minColumnCells = 4;
+        Fixture f(source(scrollRows(22)), config);
+        f.size = {20, 6};
+        f.settle(8);
+        REQUIRE(take(f.reference.status()).visibleRowCapacity == 8);
+
+        if (fromEnd) {
+          take(f.reference.scrollPages(2));
+          f.settle(14);
+          checkTop(f, "row-16");
+          REQUIRE(f.frame()->finalEndVisible);
+        }
+
+        if (pageFirst) {
+          take(f.reference.scrollPages(fromEnd ? -1 : 1));
+        } else {
+          take(f.reference.scrollRows(fromEnd ? -4 : 4));
+        }
+
+        if (admitted) {
+          f.pump();
+          REQUIRE(f.executor.job);
+        }
+
+        if (pageFirst) {
+          take(f.reference.scrollRows(fromEnd ? 1 : -1));
+        } else {
+          take(f.reference.scrollPages(fromEnd ? 1 : -1));
+        }
+
+        f.settle(22);
+        checkTop(f, pageFirst ? (fromEnd ? "row-9" : "row-7") : (fromEnd ? "row-20" : "row-0"));
+        CHECK_FALSE(take(f.reference.status()).error);
+      }
+    }
+  }
+}
+
+TEST_CASE("default one-column mixed page and row admission keeps its existing row-sum contract") {
+  for (const bool admitted : {false, true}) {
+    CAPTURE(admitted);
+    Fixture f(source(scrollRows(22)));
+    f.size = {20, 6};
+    f.settle(8);
+    REQUIRE(take(f.reference.status()).visibleRowCapacity == 4);
+    take(f.reference.scrollPages(1));
+
+    if (admitted) {
+      f.pump();
+      REQUIRE(f.executor.job);
+    }
+
+    take(f.reference.scrollRows(-1));
+    f.settle(12);
+    checkTop(f, "row-2");
+    CHECK_FALSE(take(f.reference.status()).error);
+  }
+}
+
+TEST_CASE("fixed typed command FIFO coalesces only adjacent same-sign units and retains its active head") {
+  detail::DocumentCommandQueue commands;
+  using Unit = detail::DocumentRelativeUnit;
+  take(commands.push(Unit::PAGES, 1));
+  const auto flight = commands.front();
+
+  REQUIRE(flight);
+  take(commands.push(Unit::PAGES, 2));
+  take(commands.push(Unit::PAGES, -1));
+  take(commands.push(Unit::ROWS, -4));
+  REQUIRE(commands.size() == 3);
+  CHECK(commands.front()->amount == 3);
+  CHECK(commands.consume(flight->unit, flight->amount));
+  CHECK(commands.front()->amount == 2);
+  CHECK_FALSE(commands.consume(Unit::ROWS, 1));
+  CHECK(commands.front()->amount == 2);
+  CHECK(commands.consume(Unit::PAGES, 2));
+  CHECK(commands.front()->amount == -1);
+  CHECK(commands.consume(Unit::PAGES, -1));
+  REQUIRE(commands.front());
+  CHECK(commands.front()->unit == Unit::ROWS);
+  CHECK(commands.front()->amount == -4);
+  commands.clear();
+  CHECK(commands.empty());
+
+  for (std::size_t index = 0; index < detail::DocumentCommandQueue::CAPACITY; ++index) {
+    take(commands.push(index % 2 ? Unit::PAGES : Unit::ROWS, 1));
+  }
+
+  const auto before = commands.front();
+  const auto full = commands.push(Unit::ROWS, 1);
+
+  REQUIRE_FALSE(full);
+  CHECK(full.error() == TreeError::WOULD_BLOCK);
+  CHECK(commands.size() == detail::DocumentCommandQueue::CAPACITY);
+  CHECK(commands.front()->unit == before->unit);
+  CHECK(commands.front()->amount == before->amount);
+  take(commands.push(Unit::PAGES, 1)); // Same-sign tail coalescing is still admitted when full.
+  CHECK(commands.size() == detail::DocumentCommandQueue::CAPACITY);
+
+  for (std::size_t index = 0; index < detail::DocumentCommandQueue::CAPACITY; ++index) {
+    const auto head = commands.front();
+    const auto amount = index + 1 == detail::DocumentCommandQueue::CAPACITY ? 2 : 1;
+
+    REQUIRE(head);
+    CHECK(head->unit == (index % 2 ? Unit::PAGES : Unit::ROWS));
+    CHECK(head->amount == amount);
+    CHECK(commands.consume(head->unit, amount));
+  }
+
+  CHECK(commands.empty());
+  take(commands.push(Unit::ROWS, 3));
+  CHECK(commands.front()->amount == 3);
+  CHECK(commands.consume(Unit::ROWS, 3));
+  commands.clear();
+  take(commands.push(Unit::ROWS, std::numeric_limits<std::int64_t>::max()));
+  const auto overflow = commands.push(Unit::ROWS, 1);
+
+  REQUIRE_FALSE(overflow);
+  CHECK(overflow.error() == TreeError::INVALID_ARGUMENT);
+  CHECK(commands.front()->amount == std::numeric_limits<std::int64_t>::max());
+  commands.clear();
+  take(commands.push(Unit::ROWS, std::numeric_limits<std::int64_t>::min()));
+  const auto underflow = commands.push(Unit::ROWS, -1);
+
+  REQUIRE_FALSE(underflow);
+  CHECK(underflow.error() == TreeError::INVALID_ARGUMENT);
+  CHECK(commands.front()->amount == std::numeric_limits<std::int64_t>::min());
+}
+
+TEST_CASE("requested-two-column alternating commands keep boundary order instead of cancelling across kinds or signs") {
+  DocumentViewConfig config;
+  config.columnCount = 2;
+  config.minColumnCells = 4;
+  Fixture f(source(scrollRows(40)), config);
+  f.size = {20, 6};
+  f.settle(8);
+  take(f.reference.scrollRows(-1));
+  take(f.reference.scrollRows(1));
+  take(f.reference.scrollPages(-1));
+  take(f.reference.scrollPages(1));
+  take(f.reference.scrollRows(-1));
+  f.settle(24);
+  checkTop(f, "row-7");
+  CHECK_FALSE(take(f.reference.status()).error);
+}
+
+TEST_CASE("requested-two-column FIFO capacity rejection is typed atomic and Home supersedes the retained queue") {
+  DocumentViewConfig config;
+  config.columnCount = 2;
+  config.minColumnCells = 4;
+  Fixture f(source(scrollRows(40)), config);
+  f.size = {20, 6};
+  f.settle(8);
+
+  for (std::size_t index = 0; index < detail::DocumentCommandQueue::CAPACITY; ++index) {
+    if (index % 2) {
+      take(f.reference.scrollPages(-1));
+    } else {
+      take(f.reference.scrollRows(1));
+    }
+  }
+
+  const auto serial = navigationSerial(f);
+  const auto frame = f.frame();
+  const auto jobs = f.executor.submissions;
+  take(f.app->tree().consumeFrameRequest());
+  const auto rejected = f.reference.scrollRows(1);
+
+  REQUIRE_FALSE(rejected);
+  CHECK(std::get<TreeError>(rejected.error().cause) == TreeError::WOULD_BLOCK);
+  CHECK(navigationSerial(f) == serial);
+  CHECK(f.frame() == frame);
+  CHECK(f.executor.submissions == jobs);
+  CHECK(take(f.app->tree().consumeFrameRequest()) == Invalidation::NONE);
+  take(f.reference.goHome());
+  f.settle(8);
+  checkTop(f, "row-0");
+  take(f.reference.scrollRows(1));
+  f.settle(8);
+  checkTop(f, "row-1");
+}
+
+TEST_CASE("typed head retries once after source failure and explicit Ref refresh without replaying row corrections") {
+  auto provider = std::make_shared<Provider>();
+  provider->text = scrollRows(40);
+  DocumentViewConfig config;
+  config.columnCount = 2;
+  config.minColumnCells = 4;
+  Fixture f(ui::document(provider, {}, {.maxPageBytes = 8}), config);
+  f.size = {20, 6};
+  f.settle(12);
+  checkTop(f, "row-0");
+  provider->failRead = true;
+  take(f.reference.scrollPages(1));
+  take(f.reference.scrollRows(-1));
+  f.settle(12);
+  REQUIRE(take(f.reference.status()).error);
+  const auto jobs = f.executor.submissions;
+
+  f.settle(4);
+  CHECK(f.executor.submissions == jobs);
+  provider->failRead = false;
+  take(f.reference.refresh());
+  CHECK(f.input(InputKey::F5)); // A second explicit refresh still preserves the same retained head.
+  f.settle(24);
+  checkTop(f, "row-7");
+  CHECK_FALSE(take(f.reference.status()).error);
+  f.settle(4);
+  checkTop(f, "row-7");
+}
+
+TEST_CASE("superseding seek source and HEX retire a typed flight before its stale completion") {
+  enum class Supersede {
+    SEEK,
+    SOURCE,
+    HEX
+  };
+
+  for (const auto change : {Supersede::SEEK, Supersede::SOURCE, Supersede::HEX}) {
+    CAPTURE(change);
+    const auto text = scrollRows(40);
+    DocumentViewConfig config;
+    config.columnCount = 2;
+    config.minColumnCells = 4;
+    Fixture f(source(text), config);
+    f.size = {20, 6};
+    f.settle(8);
+    take(f.reference.scrollPages(1));
+    f.pump();
+    REQUIRE(f.executor.job);
+    take(f.reference.scrollRows(-1));
+
+    if (change == Supersede::SEEK) {
+      take(f.reference.seekByte(text.find("row-10\n")));
+    } else if (change == Supersede::SOURCE) {
+      take(f.reference.setModel(source(scrollRows(50))));
+    } else {
+      take(f.reference.setMode(DocumentViewMode::HEX));
+      f.settle(12);
+      REQUIRE(take(f.reference.status()).mode == DocumentViewMode::HEX);
+      take(f.reference.setMode(DocumentViewMode::TEXT));
+    }
+
+    f.settle(18);
+    checkTop(f, change == Supersede::SEEK ? "row-10" : "row-0");
+    take(f.reference.scrollRows(1));
+    f.settle(10);
+    checkTop(f, change == Supersede::SEEK ? "row-11" : "row-1");
+    CHECK_FALSE(take(f.reference.status()).error);
+  }
+}
+
+TEST_CASE("two-to-one transition retains old semantic pages and new default-one admission rows in order") {
+  DocumentViewConfig config;
+  config.columnCount = 2;
+  config.minColumnCells = 4;
+  Fixture f(source(scrollRows(50)), config);
+  f.size = {20, 6};
+  f.settle(8);
+  take(f.reference.scrollPages(1));
+  f.pump();
+  REQUIRE(f.executor.job);
+  take(f.reference.setColumns(1));
+  take(f.reference.scrollPages(1)); // Still arranged at height4: the legacy page means3 rows.
+  take(f.reference.scrollRows(-1));
+  f.size = {24, 8}; // The retained semantic page now means5 rows, not its former8.
+  f.settle(24);
+  checkTop(f, "row-7"); // semantic5 + admitted3 - correction1
+  CHECK(take(f.reference.status()).effectiveColumnCount == 1);
+  CHECK_FALSE(take(f.reference.status()).error);
+}
+
+TEST_CASE("already-admitted default-one rows precede newly admitted typed commands after enabling two columns") {
+  DocumentViewConfig config;
+  config.minColumnCells = 4;
+  Fixture f(source(scrollRows(50)), config);
+  f.size = {20, 6};
+  f.settle(8);
+  take(f.reference.scrollPages(1)); // Legacy admission means3 rows.
+  f.pump();
+  REQUIRE(f.executor.job);
+  take(f.reference.setColumns(2));
+  take(f.reference.scrollPages(1));
+  take(f.reference.scrollRows(-1));
+  f.settle(24);
+  checkTop(f, "row-10"); // legacy3 + semantic8 - correction1
+  CHECK(take(f.reference.status()).effectiveColumnCount == 2);
+  CHECK_FALSE(take(f.reference.status()).error);
+}
+
+TEST_CASE("explicit refresh preserves typed input through immediate presentation changes") {
+  for (const bool admitted : {false, true}) {
+    CAPTURE(admitted);
+    DocumentViewConfig config;
+    config.columnCount = 2;
+    config.minColumnCells = 4;
+    Fixture f(source(scrollRows(50)), config);
+    f.size = {20, 6};
+    f.settle(8);
+    take(f.reference.scrollPages(1));
+    take(f.reference.scrollRows(-1));
+
+    if (admitted) {
+      f.pump();
+      REQUIRE(f.executor.job);
+    }
+
+    take(f.reference.refresh());
+    take(f.reference.setColumns(1));
+    f.size = {24, 8};
+    f.settle(24);
+    checkTop(f, "row-4"); // Current semantic page5, then the retained row correction.
+    CHECK_FALSE(take(f.reference.status()).error);
+  }
+}
+
+TEST_CASE("refresh never revives typed input superseded by an absolute seek before preparation") {
+  for (const bool refreshBeforeSeek : {false, true}) {
+    CAPTURE(refreshBeforeSeek);
+    const auto text = scrollRows(50);
+    DocumentViewConfig config;
+    config.columnCount = 2;
+    config.minColumnCells = 4;
+    Fixture f(source(text), config);
+    f.size = {20, 6};
+    f.settle(8);
+    take(f.reference.scrollPages(1));
+    f.pump();
+    REQUIRE(f.executor.job);
+    take(f.reference.scrollRows(-1));
+
+    if (refreshBeforeSeek) {
+      take(f.reference.refresh());
+    }
+
+    take(f.reference.seekByte(text.find("row-10\n")));
+    take(f.reference.refresh());
+    f.settle(24);
+    checkTop(f, "row-10");
+    CHECK_FALSE(take(f.reference.status()).error);
+  }
+}
+
+TEST_CASE("semantic page admission depends on representable units rather than arranged geometry") {
+  DocumentViewConfig config;
+  config.columnCount = 2;
+  config.minColumnCells = 4;
+  Fixture f(source(scrollRows(50)), config);
+  f.size = {20, 6};
+  f.settle(8);
+  const auto serial = navigationSerial(f);
+  const auto frame = f.frame();
+  const auto jobs = f.executor.submissions;
+  take(f.reference.scrollPages(std::numeric_limits<std::int64_t>::max()));
+  take(f.app->tree().consumeFrameRequest());
+  const auto rejected = f.reference.scrollPages(1);
+
+  REQUIRE_FALSE(rejected);
+  CHECK(std::get<TreeError>(rejected.error().cause) == TreeError::INVALID_ARGUMENT);
+  CHECK(navigationSerial(f) == serial);
+  CHECK(f.frame() == frame);
+  CHECK(f.executor.submissions == jobs);
+  CHECK(take(f.app->tree().consumeFrameRequest()) == Invalidation::NONE);
+  take(f.reference.goHome());
+  f.settle(8);
+  checkTop(f, "row-0");
 }

@@ -457,3 +457,67 @@ custom sink defines its own storage and blocking/cancellation latency.
 See the [2/8 GiB qualification](document-qualification.md) for measured memory,
 first-text and navigation costs with one or four views, and the boundaries of
 AUTO/EXACT results. These fixed-workload observations are not universal latency guarantees.
+
+## Bounded two-column text
+
+Set `DocumentViewConfig.columnCount = 2` before mounting, or use checked
+`reader.setColumns(2)` / `setDocumentColumns(scene, node, 2)`. The default remains
+one column. `columnGapCells` defaults to 2; `minColumnCells` defaults to 32 and
+includes the optional 9-cell line-number gutter. Two equal-width columns require
+`2 * minColumnCells + columnGapCells` body cells. A narrower viewport temporarily
+uses one column without changing the requested setting or original-byte anchor.
+HEX always keeps its existing one-column projection and retains the TEXT choice.
+
+One source, decoder, bounded scanner and immutable frame supply both columns.
+Reading order runs down the left column, then down the right. Search matches,
+syntax roles and line-number gutters use that same ordering and publication.
+The gap and any odd spare cell stay blank. The existing viewer has no text
+pointer-hit or mouse-selection API; this option does not add one.
+
+`effectiveColumnCount`, `rowsPerColumn` and `visibleRowCapacity` report the accepted
+frame, and are zero before the first frame. During preparation they continue to
+describe the preceding accepted frame. Existing frame-cell/payload/work/root
+limits still apply to the complete view and both columns' row maps.
+
+For **requested two-column TEXT**, page commands remain semantic page units while
+layout is pending. A committed two-column spread advances by `2 * rowsPerColumn`
+without overlap; a narrow one-column fallback uses its accepted page height and
+configured overlap. Resize or a column change cannot multiply queued commands
+by stale geometry. The default requested-one-column and HEX admission-time row
+behavior is unchanged. The final forward spread may be partial; repeated advance
+at proven EOF does not publish an empty spread or backfill duplicated rows.
+
+End keeps the bounded tail algorithm. If the global visual-row phase is proven,
+it selects the last aligned partial spread. Otherwise it selects a nonempty tail
+window without claiming global alignment; it does not scan an enormous prefix
+merely to establish that phase. Byte bookmarks remain original-byte anchors and
+retain the existing bounded scalar-boundary proof rules.
+
+Accepted relative commands in requested-two-column TEXT keep FIFO order, including
+mixed row/page commands and opposite directions at head or EOF boundaries. Only
+adjacent commands with the same units and direction coalesce. The fixed queue
+holds at most 64 segments, including its running head. A new segment that cannot
+fit is rejected atomically with `TreeError::WOULD_BLOCK` through `ManagedError`;
+checked callers may retry after accepted navigation progresses. Coalescing
+integer overflow reports `INVALID_ARGUMENT`. Rejected admission changes no
+pending command or navigation state.
+
+The running head remains retained until a qualified layout commit. Reflow and
+explicit refresh retry its original units exactly once; an absolute seek,
+Home/End, source replacement or HEX switch supersedes unresolved commands.
+Switching back to requested one-column mode retains older semantic commands,
+while new one-column page commands keep their admission-time row meaning.
+The ordinary one-column path without pending typed commands remains unchanged.
+
+## Optional decoded-NUL rejection
+
+`DocumentDecoderOptions.rejectNul` defaults to `false` for compatibility. Enable
+it in `DocumentViewConfig.decoder` or a streaming search decoder to reject decoded
+U+0000. Rejection returns transactional `DocumentDecodeStatus::MALFORMED` with the
+original byte offset and complete scalar byte length, even under `REPLACE` and
+across input chunks. Ordinary zero bytes inside nonzero UTF-16/32 scalars remain
+valid. Decoder checkpoints, local restart proofs and search/highlight caches
+retain the policy. Like other strict decode failures, viewport preparation
+reports the existing typed source error; search operation failures additionally
+retain the precise decoder result. Bounded restart proofs validate the selected
+window, not an omitted whole-file prefix.

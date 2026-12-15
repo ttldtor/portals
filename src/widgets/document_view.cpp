@@ -65,7 +65,10 @@ std::expected<CellSize, TreeError> DocumentView::measureChildren(std::span<const
   const auto &scroll = detail::ScrollWidgetAccess::state(*this);
   const auto insets = detail::scrollFrameInsets(scroll);
   const auto frame = document_->frame;
-  const auto rows = frame ? frame->rows.size() : 0;
+  const auto rows = frame
+                      ? (frame->columns.count == 2 ? std::min<std::size_t>(frame->rows.size(), frame->columns.height)
+                                                   : frame->rows.size())
+                      : 0;
   const auto width = frame && frame->hex ? static_cast<std::int32_t>(frame->hex->columns)
                      : frame             ? frame->viewport.width
                                          : 0;
@@ -125,9 +128,33 @@ std::expected<void, TreeError> DocumentView::paint(PaintContext &context) {
   if (!arranged || !viewport || viewport->empty()) {
     return {};
   }
-  const auto gutterCells = frame ? std::min(frame->gutterCells, viewport->size().width) : 0;
+  const auto columns = frame && frame->columns.capacity > 0
+                         ? frame->columns
+                         : detail::documentColumnLayout(viewport->size(), DocumentViewConfig{});
+  const auto columnArea = [&](std::int32_t column) -> std::optional<CellRect> {
+    const auto left =
+      std::int64_t{viewport->origin().x} + std::int64_t{column} * (std::int64_t{columns.width} + columns.gap);
+    const auto right = std::int64_t{viewport->origin().x} + viewport->size().width;
+
+    if (left >= right) {
+      return std::nullopt;
+    }
+
+    const auto width = static_cast<std::int32_t>(std::min<std::int64_t>(columns.width, right - left));
+    const auto area =
+      CellRect::from({static_cast<std::int32_t>(left), viewport->origin().y}, {width, viewport->size().height});
+
+    return area ? std::optional(*area) : std::nullopt;
+  };
+  const auto firstColumn = columnArea(0);
+
+  if (!firstColumn) {
+    return std::unexpected(TreeError::INVALID_ARGUMENT);
+  }
+
+  const auto gutterCells = frame ? std::min(frame->gutterCells, firstColumn->size().width) : 0;
   const auto bodyArea = CellRect::from({viewport->origin().x + gutterCells, viewport->origin().y},
-                                       {viewport->size().width - gutterCells, viewport->size().height});
+                                       {firstColumn->size().width - gutterCells, viewport->size().height});
   const auto gutterArea = CellRect::from(viewport->origin(), {gutterCells, viewport->size().height});
   if (!bodyArea || !gutterArea) {
     return std::unexpected(TreeError::INVALID_ARGUMENT);
@@ -139,13 +166,28 @@ std::expected<void, TreeError> DocumentView::paint(PaintContext &context) {
     const RenderCommand fill = FillCommand{area, area, paint};
     return context.submit(std::span(&fill, 1));
   };
-  auto painted = fillPart(*bodyArea, body);
+  auto painted = fillPart(*viewport, body);
   if (!painted) {
     return painted;
   }
-  painted = fillPart(*gutterArea, gutter);
-  if (!painted) {
-    return painted;
+  for (std::uint8_t column = 0; column < columns.count; ++column) {
+    const auto area = columnArea(column);
+
+    if (!area) {
+      continue;
+    }
+
+    const auto part = CellRect::from(area->origin(), {std::min(gutterCells, area->size().width), area->size().height});
+
+    if (!part) {
+      return std::unexpected(TreeError::INVALID_ARGUMENT);
+    }
+
+    painted = fillPart(*part, gutter);
+
+    if (!painted) {
+      return painted;
+    }
   }
   if (statusError) {
     if (errorCaption && !bodyArea->empty()) {
@@ -157,9 +199,28 @@ std::expected<void, TreeError> DocumentView::paint(PaintContext &context) {
   if (!frame) {
     return painted;
   }
-  const auto count = std::min<std::size_t>(frame->rows.size(), static_cast<std::size_t>(viewport->size().height));
+  const auto count = std::min<std::size_t>(frame->rows.size(), static_cast<std::size_t>(columns.capacity));
   for (std::size_t row = 0; row < count; ++row) {
-    const auto y = viewport->origin().y + static_cast<std::int32_t>(row);
+    const auto column = static_cast<std::int32_t>(row / columns.height);
+    const auto localRow = static_cast<std::int32_t>(row % columns.height);
+    const auto area = columnArea(column);
+
+    if (!area || localRow >= viewport->size().height) {
+      continue;
+    }
+
+    const auto y = viewport->origin().y + localRow;
+    const auto gutterWidth = std::min(gutterCells, area->size().width);
+    const auto bodyRect = CellRect::from({area->origin().x + gutterWidth, viewport->origin().y},
+                                         {area->size().width - gutterWidth, viewport->size().height});
+    const auto gutterRect = CellRect::from(area->origin(), {gutterWidth, viewport->size().height});
+
+    if (!bodyRect || !gutterRect) {
+      return std::unexpected(TreeError::INVALID_ARGUMENT);
+    }
+
+    const auto bodyArea = std::optional(bodyRect->intersection(*viewport));
+    const auto gutterArea = std::optional(gutterRect->intersection(*viewport));
     if (!bodyArea->empty()) {
       const RenderCommand command = TextCommand{{bodyArea->origin().x, y}, frame->rows[row], *bodyArea, body};
       painted = context.submit(std::span(&command, 1));
@@ -273,9 +334,13 @@ std::expected<void, SourceError> refreshDocument(WidgetTree &tree, Node<Document
       result = std::unexpected(SourceError::INVALID_ARGUMENT);
       return;
     }
+    const auto previousSerial = state.serial;
+
     state.refresh = true;
     state.status.preparing = true;
     ++state.serial;
+
+    detail::refreshDocumentRelative(state, previousSerial);
   });
   if (!edited) {
     return std::unexpected(documentTreeError(edited.error()));

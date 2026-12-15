@@ -65,6 +65,9 @@ struct DocumentViewConfig {
   DocumentSyntaxPolicy syntax{DocumentSyntaxPolicy::AUTO}; ///< Recovery policy; full-prefix work is explicit.
   std::size_t maxAutoHighlightBytes{512 * 1024}; ///< Positive extra source-admission cap per AUTO viewport intent.
   std::uint8_t tailWorkTurns{32}; ///< Maximum quanta per managed seekable TEXT-tail job; 1 disables batching.
+  std::uint8_t columnCount{1};    ///< Requested TEXT columns, 1 or 2; retained during narrow fallback and HEX.
+  std::int32_t columnGapCells{2}; ///< Nonnegative blank cells between two equal-width TEXT columns.
+  std::int32_t minColumnCells{32}; ///< Positive minimum complete column width, including any line-number gutter.
 };
 
 /** @brief Owning scalar observation; no source I/O or preparation is performed by status commands. */
@@ -88,6 +91,9 @@ struct DocumentViewStatus {
   std::optional<std::uint64_t> highlightErrorOffset; ///< Original byte offset of a lexical limitation, if reported.
   DocumentSyntaxAccuracy syntaxAccuracy{DocumentSyntaxAccuracy::NONE}; ///< Accuracy of the displayed roles.
   DocumentSyntaxPolicy syntax{DocumentSyntaxPolicy::AUTO};             ///< Requested recovery policy.
+  std::uint8_t effectiveColumnCount{}; ///< Accepted frame columns, 1 or 2; HEX uses 1, zero before a frame.
+  std::int32_t rowsPerColumn{};        ///< Accepted physical body height in rows; zero before a frame.
+  std::int32_t visibleRowCapacity{};   ///< Accepted read-order row capacity; columns times rowsPerColumn.
 };
 
 /** @brief Read-only retained document viewport; source I/O, decoding and layout run on application workers.

@@ -597,3 +597,17 @@ TEST_CASE("document search anchors above four GiB do not truncate to a matching 
   CHECK(result.state == DocumentSearchState::END);
   CHECK(result.scannedByteOffset == 6);
 }
+
+TEST_CASE("streaming search preserves scalar NUL rejection with exact original span") {
+  Fixture f(std::string("before\0needle", 13), 1);
+  auto session = f.search("needle", {.workBytes = 1}, {.explicitEncoding = DocumentEncoding::UTF8, .rejectNul = true});
+  worker([&] {
+    const auto failed = finish(*session);
+
+    REQUIRE_FALSE(failed);
+    REQUIRE(failed.error().decode);
+    CHECK(failed.error().decode->status == DocumentDecodeStatus::MALFORMED);
+    CHECK(failed.error().decode->errorOffset == 6);
+    CHECK(failed.error().decode->errorLength == 1);
+  });
+}

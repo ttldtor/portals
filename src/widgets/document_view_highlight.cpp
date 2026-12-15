@@ -9,7 +9,7 @@
 namespace portals::detail {
 bool sameDocumentDecoderOptions(const DocumentDecoderOptions &left, const DocumentDecoderOptions &right) noexcept {
   return left.explicitEncoding == right.explicitEncoding && left.hint == right.hint && left.policy == right.policy &&
-         left.workLimit == right.workLimit;
+         left.workLimit == right.workLimit && left.rejectNul == right.rejectNul;
 }
 
 namespace {
@@ -69,7 +69,8 @@ bool lexicalFailure(DocumentHighlightScan &scan, const DocumentHighlightResult &
 }
 
 bool sameProjection(const DocumentHighlightAttempt &attempt, const DocumentPrepareIntent &intent) noexcept {
-  return attempt.viewport.width == intent.viewport.width && attempt.viewport.height == intent.viewport.height &&
+  return attempt.viewport.width == documentProjectionViewport(intent.viewport, intent.config).width &&
+         attempt.viewport.height == documentProjectionViewport(intent.viewport, intent.config).height &&
          attempt.width == intent.width && attempt.anchor == intent.anchor && attempt.horizontal == intent.horizontal &&
          attempt.rowDelta == intent.rowDelta && attempt.wrap == intent.config.wrap &&
          attempt.lineNumbers == intent.config.lineNumbers && attempt.tail == intent.tail;
@@ -77,7 +78,7 @@ bool sameProjection(const DocumentHighlightAttempt &attempt, const DocumentPrepa
 
 std::uint64_t tailPreviewOriginalByteCutoff(const DocumentScan &scan, const DocumentPrepareIntent &intent) noexcept {
   if (!intent.tail || !intent.config.wrap || !scan.metadata.capabilities.seekable || !scan.metadata.byteExtent ||
-      intent.viewport.height <= 0) {
+      documentProjectionViewport(intent.viewport, intent.config).height <= 0) {
     return 0;
   }
 
@@ -95,7 +96,8 @@ std::uint64_t tailPreviewOriginalByteCutoff(const DocumentScan &scan, const Docu
   include(intent.config.maxFrameBytes, MAX_SCALAR_SOURCE_BYTES);
   // CRLF consumes at most eight source bytes and is the only payload-free row
   // seam. A spare row and cluster cover the fragment's initial boundary.
-  include(static_cast<std::uint64_t>(intent.viewport.height) + 1, MAX_SEPARATOR_SOURCE_BYTES);
+  include(static_cast<std::uint64_t>(documentProjectionViewport(intent.viewport, intent.config).height) + 1,
+          MAX_SEPARATOR_SOURCE_BYTES);
   const auto extent = *scan.metadata.byteExtent;
 
   return extent > bytes ? extent - bytes : 0;
@@ -107,7 +109,7 @@ void stageAttempt(DocumentHighlightScan &scan, const DocumentPrepareIntent &inte
                            scan.attempt->budget == intent.config.maxAutoHighlightBytes;
 
   if (!sameAttempt) {
-    scan.attempt = DocumentHighlightAttempt{intent.viewport,
+    scan.attempt = DocumentHighlightAttempt{documentProjectionViewport(intent.viewport, intent.config),
                                             intent.width,
                                             intent.anchor,
                                             intent.horizontal,
@@ -265,8 +267,10 @@ std::shared_ptr<DocumentHighlightScan> stageDocumentHighlight(const DocumentScan
       staged->plain.reset();
       staged->pending = false;
     }
-    staged->maxMaps = std::max(intent.retainedTextMaps, static_cast<std::size_t>(intent.viewport.width) *
-                                                          (static_cast<std::size_t>(intent.viewport.height) + 1));
+    staged->maxMaps =
+      std::max(intent.retainedTextMaps,
+               static_cast<std::size_t>(documentProjectionViewport(intent.viewport, intent.config).width) *
+                 (static_cast<std::size_t>(documentProjectionViewport(intent.viewport, intent.config).height) + 1));
     staged->maps.reserve(staged->maxMaps);
     if (intent.searchReflow) {
       // Coloring a selected range must not replay the lexer. Exact cached maps
@@ -294,8 +298,10 @@ std::shared_ptr<DocumentHighlightScan> stageDocumentHighlight(const DocumentScan
   staged->decoder = DocumentDecoder(intent.config.decoder);
   staged->sequential = !scan.metadata.capabilities.seekable;
   staged->beganAtOrigin = !staged->sequential || scan.offset == 0;
-  staged->maxMaps = std::max(intent.retainedTextMaps, static_cast<std::size_t>(intent.viewport.width) *
-                                                        (static_cast<std::size_t>(intent.viewport.height) + 1));
+  staged->maxMaps =
+    std::max(intent.retainedTextMaps,
+             static_cast<std::size_t>(documentProjectionViewport(intent.viewport, intent.config).width) *
+               (static_cast<std::size_t>(documentProjectionViewport(intent.viewport, intent.config).height) + 1));
   staged->maps.reserve(staged->maxMaps);
   if (staged->sequential && intent.replayBytes) {
     staged->replay.emplace(intent.replayBytes);
@@ -667,6 +673,7 @@ std::shared_ptr<const DocumentPreparedFrame> coloredFrame(ByteDocumentSource &so
     frame->footer = std::make_unique<GraphemeText>(std::move(*footer));
   }
   frame->viewport = plain.viewport;
+  frame->columns = plain.columns;
   frame->finalEndVisible = plain.finalEndVisible;
   frame->visibleByteEnd = plain.visibleByteEnd;
   bool ready{};

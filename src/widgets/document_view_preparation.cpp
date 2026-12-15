@@ -29,7 +29,8 @@ void appendScalar(std::string &text, char32_t scalar) {
 }
 
 std::int32_t contentWidth(const DocumentPrepareIntent &intent) {
-  return std::max(1, intent.viewport.width - (intent.config.lineNumbers ? DOCUMENT_GUTTER_CELLS : 0));
+  return std::max(1, documentProjectionViewport(intent.viewport, intent.config).width -
+                       (intent.config.lineNumbers ? DOCUMENT_GUTTER_CELLS : 0));
 }
 
 void saveCheckpoint(DocumentScan &scan, const DocumentLayoutCheckpoint &point) {
@@ -62,13 +63,15 @@ void discardFirst(DocumentScan &scan) {
 
 bool enoughRows(const DocumentScan &scan, const DocumentPrepareIntent &intent) {
   return !intent.tail && scan.reached && !scan.precedingRows &&
-         scan.rows.size() >= static_cast<std::size_t>(intent.viewport.height);
+         scan.rows.size() >=
+           static_cast<std::size_t>(documentProjectionViewport(intent.viewport, intent.config).height);
 }
 
 bool needsCrLfLookahead(const DocumentScan &scan, const DocumentPrepareIntent &intent) noexcept {
   // Resolve only the CR on the last displayed row. A subsequent CR creates
   // a hidden row and must not extend this lookahead again.
-  return scan.afterCR && scan.rows.size() == static_cast<std::size_t>(intent.viewport.height);
+  return scan.afterCR && scan.rows.size() ==
+                           static_cast<std::size_t>(documentProjectionViewport(intent.viewport, intent.config).height);
 }
 
 void checkPayload(const DocumentScan &scan, const DocumentPrepareIntent &intent, std::size_t current = 0,
@@ -78,9 +81,11 @@ void checkPayload(const DocumentScan &scan, const DocumentPrepareIntent &intent,
   // the rendered frame limit. The fixed preparation envelope covers this.
   constexpr std::size_t LOOKAHEAD_BYTES = DOCUMENT_CLUSTER_BYTES * 2;
   auto remaining = intent.config.maxFrameBytes;
-  auto scratch = !scan.precedingRows && scan.rows.size() >= static_cast<std::size_t>(intent.viewport.height)
-                   ? LOOKAHEAD_BYTES
-                   : std::size_t{};
+  auto scratch =
+    !scan.precedingRows &&
+        scan.rows.size() >= static_cast<std::size_t>(documentProjectionViewport(intent.viewport, intent.config).height)
+      ? LOOKAHEAD_BYTES
+      : std::size_t{};
   for (auto bytes : {scan.payload, current, incoming}) {
     const auto covered = std::min(bytes, remaining);
     remaining -= covered;
@@ -93,7 +98,7 @@ void checkPayload(const DocumentScan &scan, const DocumentPrepareIntent &intent,
 }
 
 void finishRow(DocumentScan &scan, const DocumentPrepareIntent &intent, std::uint64_t end) {
-  const auto height = static_cast<std::size_t>(intent.viewport.height);
+  const auto height = static_cast<std::size_t>(documentProjectionViewport(intent.viewport, intent.config).height);
   const bool forward = intent.rowDelta > 0;
   const auto preceding = forward ? height
                          : intent.rowDelta < 0
@@ -149,6 +154,14 @@ void finishRow(DocumentScan &scan, const DocumentPrepareIntent &intent, std::uin
   }
 
   checkPayload(scan, intent);
+
+  if (scan.visualRow) {
+    if (*scan.visualRow == std::numeric_limits<std::uint64_t>::max()) {
+      fail(SourceError::POSITION_EXHAUSTED);
+    }
+
+    ++*scan.visualRow;
+  }
 
   scan.row.clear();
   scan.rowTouched = false;
@@ -219,7 +232,7 @@ void flushCluster(DocumentScan &scan, const DocumentPrepareIntent &intent) {
   // The newly touched row replaces a predecessor before consuming its
   // payload allowance, including when a grapheme started a wrapped row.
   if (intent.rowDelta > 0 && !scan.rowTouched && scan.precedingRows &&
-      scan.rows.size() >= static_cast<std::size_t>(intent.viewport.height)) {
+      scan.rows.size() >= static_cast<std::size_t>(documentProjectionViewport(intent.viewport, intent.config).height)) {
     discardFirst(scan);
     --scan.precedingRows;
   }
@@ -390,7 +403,8 @@ std::size_t asciiTailDiscardBytes(const DocumentScan &scan, const DocumentPrepar
                                   std::size_t mappedBegin, std::uint64_t width) noexcept {
   // A following full screen plus one row evicts every predecessor. Discard only
   // complete rows before that suffix, and retain every scalar the preview feeds.
-  const auto retained = (static_cast<std::uint64_t>(intent.viewport.height) + 1) * width;
+  const auto retained =
+    (static_cast<std::uint64_t>(documentProjectionViewport(intent.viewport, intent.config).height) + 1) * width;
 
   if (intent.rowDelta || count <= retained) {
     return 0;
@@ -424,6 +438,7 @@ std::size_t consumeAsciiTail(DocumentScan &scan, const DocumentPrepareIntent &in
   // join it, including across source-page seams. Every consumed scalar has a
   // proven printable ASCII successor, so its grapheme boundary and width are exact.
   const auto count = printable - 1;
+  scan.visualRow.reset();
   const auto offset = scan.offset;
   // maxMaps covers at least (height + 1) complete content rows. A following
   // printable ASCII suffix of that length evicts every earlier cluster from
@@ -552,7 +567,8 @@ std::shared_ptr<DocumentScan> initialScan(const DocumentPrepareIntent &intent, D
   const auto previousSelection =
     previous && previous->search ? std::optional(previous->search->selection) : std::nullopt;
   const bool resume = previous && intent.resume && previousSelection == intent.searchSelection &&
-                      (!intent.tail || !previous->tail || previous->tail->height == intent.viewport.height);
+                      (!intent.tail || !previous->tail ||
+                       previous->tail->height == documentProjectionViewport(intent.viewport, intent.config).height);
   auto scan = resume ? std::make_shared<DocumentScan>(*previous) : std::make_shared<DocumentScan>();
   if (resume) {
     scan->waiting = false;
@@ -567,6 +583,9 @@ std::shared_ptr<DocumentScan> initialScan(const DocumentPrepareIntent &intent, D
   scan->requestedAnchor = intent.anchor;
   scan->horizontal = intent.horizontal;
   scan->wrap = intent.config.wrap;
+  if (previous && previous->layoutWidth == scan->layoutWidth && previous->wrap == scan->wrap) {
+    scan->knownTotalRows = previous->done && previous->visualRow ? previous->visualRow : previous->knownTotalRows;
+  }
   scan->decoder = DocumentDecoder(intent.config.decoder);
   scan->scalarCheckpoint.revision = metadata.revision;
   scan->clusterCheckpoint.revision = metadata.revision;
@@ -574,7 +593,7 @@ std::shared_ptr<DocumentScan> initialScan(const DocumentPrepareIntent &intent, D
 
   if (intent.tail && metadata.capabilities.seekable && metadata.byteExtent && *metadata.byteExtent) {
     scan->tail.emplace();
-    scan->tail->height = intent.viewport.height;
+    scan->tail->height = documentProjectionViewport(intent.viewport, intent.config).height;
   }
 
   if (!intent.tail && !previous && intent.seed && intent.seed->revision == metadata.revision && intent.seed->decoder &&
@@ -584,6 +603,7 @@ std::shared_ptr<DocumentScan> initialScan(const DocumentPrepareIntent &intent, D
     scan->rowOffset = intent.seed->offset;
     scan->line = intent.seed->line;
     scan->lineKnown = intent.seed->lineKnown;
+    scan->visualRow.reset();
     scan->regionalContextUnknown = intent.seed->regionalContextUnknown;
     scan->afterCR = intent.seed->afterCR;
     scan->scalarCheckpoint = *intent.seed;
@@ -599,10 +619,12 @@ std::shared_ptr<DocumentScan> initialScan(const DocumentPrepareIntent &intent, D
     if (intent.tail) {
       // A byte distance cannot prove how many display rows remain. Restart before
       // a retained full screen with matching layout, or scan from the origin.
-      const bool retainedScreen = previous->metadata.revision == metadata.revision &&
-                                  previous->rows.size() >= static_cast<std::size_t>(intent.viewport.height) &&
-                                  previous->layoutWidth == scan->layoutWidth && previous->wrap == scan->wrap &&
-                                  previous->horizontal == intent.horizontal;
+      const bool retainedScreen =
+        previous->metadata.revision == metadata.revision &&
+        previous->rows.size() >=
+          static_cast<std::size_t>(documentProjectionViewport(intent.viewport, intent.config).height) &&
+        previous->layoutWidth == scan->layoutWidth && previous->wrap == scan->wrap &&
+        previous->horizontal == intent.horizontal;
 
       target = retainedScreen ? previous->rows.front().offset : 0;
     }
@@ -623,6 +645,7 @@ std::shared_ptr<DocumentScan> initialScan(const DocumentPrepareIntent &intent, D
       scan->rowOffset = selected->offset;
       scan->line = selected->line;
       scan->lineKnown = selected->lineKnown;
+      scan->visualRow.reset();
       scan->regionalContextUnknown = selected->regionalContextUnknown;
       scan->afterCR = selected->afterCR;
       scan->scalarCheckpoint = *selected;
@@ -864,6 +887,9 @@ bool prepareTailStart(DocumentScan &scan, ByteDocumentSource &source, const Docu
   scan.rowOffset = start;
   scan.rowEnd = start;
   scan.lineKnown = false;
+  if (start != scan.decoder.bomLength()) {
+    scan.visualRow.reset();
+  }
   scan.scalarCheckpoint = {scan.metadata.revision, proof.checkpoint, start, 1, false, false, false};
   // Keep the height proof while decoding: a waiting suffix may outlive a resize.
   scan.tail->phase = DocumentTailPhase::DECODE;
@@ -911,6 +937,7 @@ bool prepareLocalStart(DocumentScan &scan, ByteDocumentSource &source, const Doc
     scan.offset = proof.restartByteOffset;
     scan.rowOffset = scan.offset;
     scan.lineKnown = false;
+    scan.visualRow.reset();
     scan.line = 1;
     scan.afterCR = false;
     scan.scalarCheckpoint = {scan.metadata.revision, proof.checkpoint, scan.offset, 1, false, false, false};
@@ -942,6 +969,10 @@ std::shared_ptr<const DocumentPreparedFrame> makeFrame(std::shared_ptr<ByteDocum
   auto frame = std::make_shared<DocumentPreparedFrame>();
   frame->credit = std::move(*credit);
   frame->viewport = intent.viewport;
+  frame->columns = documentColumnLayout(intent.viewport, intent.config);
+  frame->status.effectiveColumnCount = frame->columns.count;
+  frame->status.rowsPerColumn = frame->columns.height;
+  frame->status.visibleRowCapacity = frame->columns.capacity;
   frame->status.revision = scan.metadata.revision;
   frame->status.byteOffset = intent.anchor;
   frame->status.anchorBeyondExtent = scan.metadata.byteExtent && intent.anchor > *scan.metadata.byteExtent;
@@ -960,13 +991,42 @@ std::shared_ptr<const DocumentPreparedFrame> makeFrame(std::shared_ptr<ByteDocum
   frame->anchors.reserve(scan.rows.size() + 1);
 
   auto rows = scan.rows;
-  if (!scan.done && scan.precedingRows) {
-    rows.erase(rows.begin(), rows.begin() + static_cast<std::ptrdiff_t>(scan.precedingRows));
+  if (scan.precedingRows && (!scan.done || frame->columns.count == 2)) {
+    const bool exhaustedAdvance = scan.done && frame->columns.count == 2 && scan.precedingRows == rows.size();
+
+    if (exhaustedAdvance) {
+      // An unknown-length source may prove EOF only after a full spread. Keep
+      // its original nonempty origin, without backfilling earlier duplicate rows.
+      const auto containing = std::ranges::find_if(rows, [&](const DocumentPreparedRow &row) {
+        return row.offset <= intent.anchor && (intent.anchor < row.end || row.offset == intent.anchor);
+      });
+
+      if (containing == rows.end()) {
+        fail(SourceError::NO_PROGRESS);
+      }
+
+      rows.erase(rows.begin(), containing);
+    } else {
+      rows.erase(rows.begin(), rows.begin() + static_cast<std::ptrdiff_t>(scan.precedingRows));
+    }
   }
   if (scan.reached && !scan.skipRows && scan.rowTouched &&
-      rows.size() < static_cast<std::size_t>(intent.viewport.height)) {
+      rows.size() < static_cast<std::size_t>(documentProjectionViewport(intent.viewport, intent.config).height)) {
     rows.push_back({scan.rowOffset, scan.line, scan.row, scan.rowEnd});
   }
+  if (intent.tail && frame->columns.count == 2 && scan.done && !rows.empty()) {
+    const auto total = scan.visualRow ? scan.visualRow : scan.knownTotalRows;
+
+    if (total && *total) {
+      const auto capacity = static_cast<std::uint64_t>(frame->columns.capacity);
+      const auto keep = *total % capacity ? *total % capacity : capacity;
+
+      if (rows.size() > keep) {
+        rows.erase(rows.begin(), rows.end() - static_cast<std::ptrdiff_t>(keep));
+      }
+    }
+  }
+
   // Derive the published position from displayed rows, after excluding
   // predecessors that are still hidden while a provider is waiting.
   frame->status.visibleByteOffset = rows.empty() ? scan.rowOffset : rows.front().offset;
@@ -981,11 +1041,12 @@ std::shared_ptr<const DocumentPreparedFrame> makeFrame(std::shared_ptr<ByteDocum
   // DONE has flushed decoder/cluster state; every retained text row must fit.
   // An empty logical row after the final separator adds no unseen content.
   frame->finalEndVisible =
-    scan.done && !scan.waiting && !rows.empty() && rows.size() <= static_cast<std::size_t>(intent.viewport.height);
+    scan.done && !scan.waiting && !rows.empty() &&
+    rows.size() <= static_cast<std::size_t>(documentProjectionViewport(intent.viewport, intent.config).height);
 
   std::size_t renderedBytes{};
-  for (const auto &row :
-       std::span(rows).first(std::min(rows.size(), static_cast<std::size_t>(intent.viewport.height)))) {
+  for (const auto &row : std::span(rows).first(std::min(
+         rows.size(), static_cast<std::size_t>(documentProjectionViewport(intent.viewport, intent.config).height)))) {
     std::string rendered(0, '\0');
     if (intent.config.lineNumbers) {
       std::array<char, 32> number{};
@@ -1011,10 +1072,10 @@ std::shared_ptr<const DocumentPreparedFrame> makeFrame(std::shared_ptr<ByteDocum
       }
       frame->gutters->push_back(std::move(*gutter));
     }
-    auto text =
-      GraphemeText::from(row.bytes, intent.width,
-                         {intent.config.maxFrameBytes + 32, DOCUMENT_CLUSTER_BYTES, intent.config.maxFrameBytes + 32,
-                          static_cast<std::size_t>(intent.viewport.width) + 32});
+    auto text = GraphemeText::from(
+      row.bytes, intent.width,
+      {intent.config.maxFrameBytes + 32, DOCUMENT_CLUSTER_BYTES, intent.config.maxFrameBytes + 32,
+       static_cast<std::size_t>(documentProjectionViewport(intent.viewport, intent.config).width) + 32});
     if (!text) {
       fail(SourceError::PAGE_TOO_LARGE);
     }
@@ -1270,7 +1331,8 @@ std::shared_ptr<const DocumentPreparation> prepareDocument(std::shared_ptr<ByteD
                      previous->decoderOptions.explicitEncoding != intent.config.decoder.explicitEncoding ||
                      previous->decoderOptions.hint != intent.config.decoder.hint ||
                      previous->decoderOptions.policy != intent.config.decoder.policy ||
-                     previous->decoderOptions.workLimit != intent.config.decoder.workLimit)) {
+                     previous->decoderOptions.workLimit != intent.config.decoder.workLimit ||
+                     previous->decoderOptions.rejectNul != intent.config.decoder.rejectNul)) {
       previous.reset();
     }
     constexpr std::size_t RESULT_ENVELOPE = 16 * 1024;

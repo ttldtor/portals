@@ -360,7 +360,8 @@ DocumentDecoderLocalResult DocumentDecoder::localCheckpoint(const DocumentDecode
     }
 
     if (anchor - position < unit.length) {
-      if (unit.malformed && options.policy == DocumentDecodePolicy::STRICT_MODE) {
+      if ((unit.malformed && options.policy == DocumentDecodePolicy::STRICT_MODE) ||
+          (options.rejectNul && !unit.malformed && unit.scalar == U'\0')) {
         result.errorOffset = position;
         result.errorLength = unit.length;
 
@@ -456,7 +457,8 @@ DocumentDecodeResult DocumentDecoder::feedImpl(std::span<const std::byte> input,
     eof = final && result.inputConsumed == input.size();
     auto unit = decode(pending_, pendingSize_, encoding_, eof);
     if (unit.length) {
-      if (unit.malformed && options_.policy == DocumentDecodePolicy::STRICT_MODE) {
+      if ((unit.malformed && options_.policy == DocumentDecodePolicy::STRICT_MODE) ||
+          (options_.rejectNul && !unit.malformed && unit.scalar == U'\0')) {
         result.errorOffset = pendingOffset_;
         result.errorLength = unit.length;
         return finish(DocumentDecodeStatus::MALFORMED);

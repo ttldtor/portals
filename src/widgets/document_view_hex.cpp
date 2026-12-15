@@ -141,6 +141,10 @@ std::shared_ptr<const DocumentPreparedFrame> hexFrame(ByteDocumentSource &source
   auto frame = std::make_shared<DocumentPreparedFrame>();
   frame->credit = std::move(*credit);
   frame->viewport = intent.viewport;
+  frame->columns = documentColumnLayout(intent.viewport, intent.config);
+  frame->status.effectiveColumnCount = 1;
+  frame->status.rowsPerColumn = intent.viewport.height;
+  frame->status.visibleRowCapacity = intent.viewport.height;
   frame->status.mode = DocumentViewMode::HEX;
   frame->status.language = intent.config.language;
   frame->status.revision = scan.metadata.revision;

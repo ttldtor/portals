@@ -14,8 +14,9 @@ void stageDocumentSearch(DocumentScan &scan, const DocumentPrepareIntent &intent
   auto staged = std::make_shared<DocumentSearchScan>();
 
   staged->selection = *intent.searchSelection;
-  staged->maps.reserve(static_cast<std::size_t>(intent.viewport.width) *
-                       (static_cast<std::size_t>(intent.viewport.height) + 1));
+  staged->maps.reserve(
+    static_cast<std::size_t>(documentProjectionViewport(intent.viewport, intent.config).width) *
+    (static_cast<std::size_t>(documentProjectionViewport(intent.viewport, intent.config).height) + 1));
   if (scan.search && scan.search->selection == *intent.searchSelection) {
     staged->maps.insert(staged->maps.end(), scan.search->maps.begin(), scan.search->maps.end());
   }
