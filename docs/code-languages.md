@@ -52,3 +52,29 @@ reuse canonical spellings and NUL-terminated backend keyword facts. Reader uses
 these APIs instead of keeping a generated catalogue. D keyword facts include
 modern D2 spellings from the [language reference](https://dlang.org/spec/lex.html#keywords).
 The historical `ps` spelling identifies PostScript; use `powershell` or `ps1` for PowerShell.
+
+## Worker syntax artifacts
+
+`<portals/code_syntax.hpp>` exposes `CodeSyntaxDocument`, a worker-owned artifact
+for a known seekable `ByteDocumentSource` with read sessions. Its generic backend
+uses the shared profile, keyword and role tables. It keeps bounded RAM caches and
+paged metadata/styles on quota-controlled scratch storage; it never materializes
+one whole-source string. UTF-8, UTF-16LE/BE, UTF-32LE/BE and Windows-1251/1252 reuse
+`DocumentDecoder`. Unsupported policies and capacity failures remain typed errors.
+
+Creation qualifies the complete generic lexical unit: decoder/index pass, one
+full lexer call, style flush, and a successful source revision seal. Only then can
+`project()` return exact roles for a finite original-byte interval. Its offsets
+are the original encoded bytes, including for UTF-16; they are independent of
+canonical UTF-8 offsets and paragraph-relative positions. Omitted BOM bytes have
+no role run. An empty projection does no I/O and certifies no new revision.
+
+Create and retire the artifact inside existing host worker jobs. Store it in
+`BackgroundWorkerStorage`, report `workspaceBytes()` when committing the value,
+and keep only the light `WorkerStorageLease` on the UI. The host must also bound
+transient build/projection capacity. A projection can borrow the const stored
+value; overlapping projections return `WOULD_BLOCK`. Cancelling one projection or
+the already completed build token does not retire the artifact. Discard the whole
+written output prefix on any failure, including a final seal failure. A full-source
+job's identity is source revision, codec and profile; viewport changes replace only
+its finite projections. This worker API creates no threads or managed view activity.

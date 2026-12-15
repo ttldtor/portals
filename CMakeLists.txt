@@ -82,7 +82,7 @@ else()
 endif()
 target_sources(portals_core PRIVATE $<TARGET_OBJECTS:portals_code_lexers>
   src/text/code_lexical_document.cpp src/text/code_decoded_input.cpp
-  src/text/code_source_input.cpp src/text/code_highlight_pass.cpp)
+  src/text/code_source_input.cpp src/text/code_highlight_pass.cpp src/text/code_syntax.cpp)
 target_include_directories(portals_core PRIVATE vendor/lexilla/include)
 
 target_sources(portals_core PRIVATE src/render/raster.cpp src/render/scene_frame.cpp src/terminal/scene_writer.cpp)
@@ -1986,7 +1986,7 @@ if(PORTALS_BUILD_TESTS)
   portals_enable_warnings(portals_code_document_storage)
   add_test(NAME portals.code-document-storage COMMAND portals_code_document_storage)
 
-  foreach(code_test IN ITEMS lexical_document decoded_input source_input highlight_pass)
+  foreach(code_test IN ITEMS lexical_document decoded_input source_input highlight_pass syntax)
     add_executable(portals_code_${code_test} tests/code_${code_test}.cpp)
     target_include_directories(portals_code_${code_test} SYSTEM PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/vendor/doctest")
     target_include_directories(portals_code_${code_test} PRIVATE vendor/lexilla/include)

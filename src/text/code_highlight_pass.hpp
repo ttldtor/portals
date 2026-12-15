@@ -6,6 +6,7 @@
 #include <memory>
 #include <optional>
 #include <portals/code_language.hpp>
+#include <portals/code_syntax.hpp>
 #include <portals/document_encoding.hpp>
 #include <portals/document_source.hpp>
 #include <portals/worker_storage.hpp>
@@ -23,34 +24,9 @@ struct CodeHighlightPassOptions {
   std::size_t projectionBytes{64 * 1024};  ///< Maximum original bytes in one finite projection request.
 };
 
-/** @brief Theme role over original encoded source bytes, never canonical byte positions. */
-struct CodeRoleRun {
-  std::uint64_t sourceOffset{}; ///< Inclusive original byte start.
-  std::uint64_t sourceLength{}; ///< Nonempty original byte count.
-  std::string_view role;        ///< Static syntax.* role key, independent of artifact lifetime.
-};
-
-/** @brief Finite projection; nonempty successful work is sealed and can resume at nextSourceOffset. */
-struct CodeRoleProjection {
-  std::size_t produced{};           ///< Initialized source-qualified prefix of caller output.
-  std::uint64_t nextSourceOffset{}; ///< First unprojected requested byte, or requested end.
-  bool complete{};                  ///< All requested original bytes have been projected.
-};
-
-/** @brief Source/native failure retaining a precise decoder diagnostic when present. */
-struct CodeHighlightFailure {
-  DocumentError source;                         ///< Source/admission/lexical failure and native cause.
-  std::optional<DocumentDecodeResult> decoding; ///< Unchanged raw error offset/length for decoder rejection.
-
-  /** @param error Existing typed source failure, without a decoder diagnostic. */
-  CodeHighlightFailure(DocumentError error) : source(std::move(error)) {
-  }
-
-  /** @param error Existing source category. @param diagnostic Precise decoder failure, if any. */
-  CodeHighlightFailure(DocumentError error, std::optional<DocumentDecodeResult> diagnostic)
-      : source(std::move(error)), decoding(diagnostic) {
-  }
-};
+using CodeRoleRun = CodeSyntaxRun;
+using CodeRoleProjection = CodeSyntaxProjection;
+using CodeHighlightFailure = CodeSyntaxFailure;
 struct CodeHighlightPassImpl;
 
 /** @brief Source-qualified worker-owned lexical artifact for one immutable source/profile/codec.
