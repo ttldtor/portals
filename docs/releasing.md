@@ -193,6 +193,16 @@ Debug; the SDK producer, assertions, header checks, runtime tests and their limi
 stay unchanged. This bounds repeated consumer debug information on hosted runners.
 Release consumers and the published Release SDK keep their existing flags.
 
+Before native compilation, GitHub-hosted Linux validation removes the unused
+preinstalled Android (`/usr/local/lib/android`) and Swift (`/usr/share/swift`)
+SDKs. The fixed paths must be canonical and separate from the workspace,
+runner temporary directory and tool cache. Windows and self-hosted runners do
+not run this step. Available bytes and inodes are reported before cleanup;
+reclaimed and remaining bytes are recorded in the job summary. Compilation
+requires `VALIDATION_MIN_FREE_GIB` (30 GiB by default) to remain available. This
+is an admission estimate, not a measured peak or a guarantee against exhaustion.
+The native toolchain, SDK build flags and complete test matrix are unchanged.
+
 For local builds, choose a project preset and override compilers with
 `-DCMAKE_C_COMPILER=...` and `-DCMAKE_CXX_COMPILER=...`, or pass the same options
 to a direct `cmake -S ... -B ...` configure command. Always choose a **new build
