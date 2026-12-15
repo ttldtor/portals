@@ -5,6 +5,8 @@ planned work is not included. An **Unreleased** heading has no publication date.
 
 ## Unreleased
 
+## v0.9.0 (2026-12-15)
+
 ### Added
 
 - DocumentView supports bounded one- or two-column text flow, accepted-frame
