@@ -53,7 +53,7 @@ struct BackgroundPool::State {
   std::vector<std::shared_ptr<BackgroundJob>> pending;
   std::vector<std::shared_ptr<BackgroundJob>> active;
   std::vector<std::jthread> workers;
-  std::size_t head{}, count{};
+  std::size_t head{}, count{}, longActive{};
   std::uint64_t capacity{}, retry{};
   bool closed{};
 
@@ -62,6 +62,17 @@ struct BackgroundPool::State {
         storage(options.storageSlots, options.storageBytes, signal), changed(signal->changed),
         wake(std::move(readiness)), pending(options.pending), active(options.workers) {
     workers.reserve(options.workers);
+  }
+
+  // Called only while holding mutex. Default jobs retain the original FIFO.
+  std::size_t eligibleOffset() const noexcept {
+    const bool allowLong = longActive + 1 < active.size();
+    for (std::size_t offset = 0; offset != count; ++offset) {
+      const auto &candidate = pending[(head + offset) % pending.size()];
+      if (candidate->workClass() == BackgroundWorkClass::INTERACTIVE || allowLong)
+        return offset;
+    }
+    return count;
   }
 
   void work(std::size_t index) noexcept {
@@ -74,7 +85,7 @@ struct BackgroundPool::State {
       // predicate-to-wait window without granting a lease ownership of State.
       signal->wait(observed, [&] {
         std::lock_guard lock(mutex);
-        return closed || count != 0 || storage.retirementPending();
+        return closed || eligibleOffset() != count || storage.retirementPending();
       });
       {
         std::unique_lock lock(mutex);
@@ -82,14 +93,23 @@ struct BackgroundPool::State {
         if (closed) {
           return;
         }
-        if (!count) {
+        const auto offset = eligibleOffset();
+        if (offset == count) {
           continue;
         }
 
-        job = std::move(pending[head]);
-        head = (head + 1) % pending.size();
+        job = std::move(pending[(head + offset) % pending.size()]);
+        if (offset == 0) {
+          head = (head + 1) % pending.size();
+        } else {
+          // Bypass only a blocked long-job class; compact bounded owners without allocation.
+          for (auto next = offset + 1; next != count; ++next)
+            pending[(head + next - 1) % pending.size()] = std::move(pending[(head + next) % pending.size()]);
+        }
         --count;
         active[index] = job;
+        if (job->workClass() == BackgroundWorkClass::LONG_RUNNING)
+          ++longActive;
         ++capacity;
       }
 
@@ -105,11 +125,21 @@ struct BackgroundPool::State {
 
       publish(*job);
 
+      const bool wasLong = job->workClass() == BackgroundWorkClass::LONG_RUNNING;
       {
         std::lock_guard lock(mutex);
-
         active[index].reset();
       }
+      // Payload retirement may close scratch files. Keep the long class reserved
+      // until our worker-owned payload is released, always outside the pool mutex.
+      job.reset();
+      {
+        std::lock_guard lock(mutex);
+        if (wasLong)
+          --longActive;
+        ++capacity;
+      }
+      signal->notify(false);
     }
   }
 
@@ -197,6 +227,13 @@ std::expected<BackgroundTicket, BackgroundError> BackgroundPool::submit(std::uni
     return std::unexpected(BackgroundError::CLOSED);
   }
 
+  if (job->workClass() != BackgroundWorkClass::INTERACTIVE && job->workClass() != BackgroundWorkClass::LONG_RUNNING) {
+    return std::unexpected(BackgroundError::INVALID_ARGUMENT);
+  }
+  if (!supportsWorkClass(job->workClass())) {
+    return std::unexpected(BackgroundError::UNAVAILABLE);
+  }
+
   if (state_->count == state_->pending.size()) {
     return std::unexpected(BackgroundError::WOULD_BLOCK);
   }
@@ -216,6 +253,11 @@ std::expected<BackgroundTicket, BackgroundError> BackgroundPool::submit(std::uni
   } catch (const std::bad_alloc &) {
     return std::unexpected(BackgroundError::NO_MEMORY);
   }
+}
+
+bool BackgroundPool::supportsWorkClass(BackgroundWorkClass workClass) const noexcept {
+  return workClass == BackgroundWorkClass::INTERACTIVE ||
+         (workClass == BackgroundWorkClass::LONG_RUNNING && state_->active.size() > 1);
 }
 
 void BackgroundPool::service() noexcept {
