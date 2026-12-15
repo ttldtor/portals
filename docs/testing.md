@@ -284,7 +284,8 @@ compilers reject this opt-in; Release and other configurations are unaffected.
 GCC retains backtrace information with fewer variable/type details; use the default
 for interactive debugging. See [GCC debugging options](https://gcc.gnu.org/onlinedocs/gcc-13.1.0/gcc/Debugging-Options.html).
 
-Linux CI enables the option to reduce nested compilation cost. Failed native jobs
+Linux PR CI and release validation enable the option to bound nested consumer
+Debug information on hosted runners. Failed native jobs
 retain completed Ninja action timings, compiler commands and CTest logs as a
 `native-failure-*` artifact. A killed build has no final aggregate resource report;
 completed-action timings do not describe unfinished commands or establish a cause.

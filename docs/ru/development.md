@@ -359,7 +359,8 @@ cmake --preset linux-gcc-debug -DPORTALS_PACKAGE_CONSUMER_MINIMAL_DEBUG_INFO=ON
 сокращаются: для интерактивной отладки оставьте значение по умолчанию.
 [Описание GCC](https://gcc.gnu.org/onlinedocs/gcc-13.1.0/gcc/Debugging-Options.html).
 
-Linux CI включает этот режим для вложенной сборки. При ошибке native job сохраняет
+Linux CI для PR и квалификации релизов включает этот режим, чтобы ограничить
+объём Debug-символов вложенных consumer на hosted runners. При ошибке native job сохраняет
 в `native-failure-*` выполненные действия Ninja с длительностями, команды компиляции
 и журналы CTest. Если сборка убита, итоговые сведения о её ресурсах отсутствуют;
 данные завершённых действий не описывают оставшиеся команды и сами по себе
