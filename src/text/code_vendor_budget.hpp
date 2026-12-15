@@ -103,8 +103,8 @@ inline bool operator>=(std::string_view left,
 /** @brief Integer-to-CodeString conversion with a fixed stack buffer and no
  * transient string. */
 template <class T>
-  requires std::is_integral_v<T> && !std::is_same_v<std::remove_cv_t<T>, bool>
-                                  CodeString codeVendorToString(T value) {
+  requires std::is_integral_v<T> && (!std::is_same_v<std::remove_cv_t<T>, bool>)
+CodeString codeVendorToString(T value) {
   char buffer[32]{};
   const auto converted = std::to_chars(buffer, buffer + sizeof(buffer), value);
   if (converted.ec != std::errc{}) {
