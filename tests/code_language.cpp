@@ -98,3 +98,66 @@ TEST_CASE("shared keyword facts and alias views retain static profile storage") 
     CHECK(portals::canonicalCodeLanguage(alias.name) == alias.canonical);
   }
 }
+
+TEST_CASE("lexer-specific legacy style roles use pinned numeric identities") {
+  // Numeric IDs come from the pinned LexicalStyles.iface corpus.
+  CHECK(portals::codeStyleRole("cmake", 5) == "syntax.keyword");    // SCE_CMAKE_COMMANDS
+  CHECK(portals::codeStyleRole("cmake", 6) == "syntax.keyword");    // SCE_CMAKE_PARAMETERS
+  CHECK(portals::codeStyleRole("csound", 6) == "syntax.keyword");   // SCE_CSOUND_OPCODE
+  CHECK(portals::codeStyleRole("csound", 7) == "syntax.keyword");   // SCE_CSOUND_HEADERSTMT
+  CHECK(portals::codeStyleRole("scriptol", 4) == "syntax.comment"); // SCE_SCRIPTOL_CSTYLE
+  CHECK(portals::codeStyleRole("ps", 12) == "syntax.string");       // SCE_PS_TEXT
+  CHECK(portals::codeStyleRole("metapost", 4) == "syntax.keyword"); // SCE_METAPOST_COMMAND
+  CHECK(portals::codeStyleRole("css", 6) == "syntax.attribute");    // CSS1 property identifier
+  CHECK(portals::codeStyleRole("css", 15) == "syntax.attribute");   // CSS2 property identifier
+  CHECK(portals::codeStyleRole("css", 17) == "syntax.attribute");   // CSS3 property identifier
+  CHECK(portals::codeStyleRole("css", 19) == "syntax.attribute");   // extended property identifier
+  CHECK(portals::codeStyleRole("css", 1) == "syntax.tag");
+  CHECK(portals::codeStyleRole("css", 2) == "syntax.type");         // existing class projection unchanged
+  CHECK(portals::codeStyleRole("css", 3) == "syntax.type");         // existing pseudoclass projection unchanged
+  CHECK(portals::codeStyleRole("css", 7) == "syntax.normal");       // unknown_identifier is not attribute
+  CHECK(portals::codeStyleRole("css", 8) == "syntax.normal");       // generic value unchanged
+  CHECK(portals::codeStyleRole("yaml", 2) == "syntax.attribute");   // key/identifier
+  CHECK(portals::codeStyleRole("haskell", 8) == "syntax.type");     // capital (approximate editor class)
+  CHECK(portals::codeStyleRole("tcl", 5) == "syntax.string");       // in_quote
+  CHECK(portals::codeStyleRole("markdown", 6) == "syntax.heading"); // HEADER1
+  CHECK(portals::codeStyleRole("markdown", 7) == "syntax.heading"); // HEADER2
+  CHECK(portals::codeStyleRole("markdown", 2) == "syntax.markup");  // STRONG1
+  CHECK(portals::codeStyleRole("markdown", 4) == "syntax.markup");  // EM1
+  CHECK(portals::codeStyleRole("markdown", 19) == "syntax.string"); // CODE
+  CHECK(portals::codeStyleRole("markdown", 20) == "syntax.string"); // CODE2
+  CHECK(portals::codeStyleRole("markdown", 21) == "syntax.string"); // CODEBK
+  CHECK(portals::codeStyleRole("forth", 4) == "syntax.keyword");    // control
+  CHECK(portals::codeStyleRole("gui4cli", 6) == "syntax.keyword");  // control
+  CHECK(portals::codeStyleRole("gui4cli", 7) == "syntax.keyword");  // command
+  CHECK(portals::codeStyleRole("gui4cli", 3) == "syntax.normal");   // global unchanged
+  CHECK(portals::codeStyleRole("nsis", 5) == "syntax.function");    // function remains function
+}
+
+TEST_CASE("named runtime style metadata retains precedence and lexer-specific projections") {
+  // YAML LexYAML lexicalClasses actual runtime metadata.
+  CHECK(portals::codeStyleRole("yaml", 2, "identifier", "SCE_YAML_IDENTIFIER") == "syntax.attribute");
+  CHECK(portals::codeStyleRole("yaml", 3, "keyword", "SCE_YAML_KEYWORD") == "syntax.keyword");
+  CHECK(portals::codeStyleRole("yaml", 4, "number", "SCE_YAML_NUMBER") == "syntax.number");
+  CHECK(portals::codeStyleRole("yaml", 2, "comment", "SCE_YAML_IDENTIFIER") == "syntax.comment");
+  // Markdown LexMarkdown lexicalClasses actual runtime metadata (tags "default").
+  CHECK(portals::codeStyleRole("markdown", 6, "default", "SCE_MARKDOWN_HEADER1") == "syntax.heading");
+  CHECK(portals::codeStyleRole("markdown", 11, "default", "SCE_MARKDOWN_HEADER6") == "syntax.heading");
+  CHECK(portals::codeStyleRole("markdown", 2, "default", "SCE_MARKDOWN_STRONG1") == "syntax.markup");
+  CHECK(portals::codeStyleRole("markdown", 3, "default", "SCE_MARKDOWN_STRONG2") == "syntax.markup");
+  CHECK(portals::codeStyleRole("markdown", 4, "default", "SCE_MARKDOWN_EM1") == "syntax.markup");
+  CHECK(portals::codeStyleRole("markdown", 5, "default", "SCE_MARKDOWN_EM2") == "syntax.markup");
+  CHECK(portals::codeStyleRole("markdown", 19, "default", "SCE_MARKDOWN_CODE") == "syntax.string");
+  CHECK(portals::codeStyleRole("markdown", 20, "default", "SCE_MARKDOWN_CODE2") == "syntax.string");
+  CHECK(portals::codeStyleRole("markdown", 21, "default", "SCE_MARKDOWN_CODEBK") == "syntax.string");
+  CHECK(portals::codeStyleRole("markdown", 0, "default", "SCE_MARKDOWN_DEFAULT") == "syntax.normal");
+  CHECK(portals::codeStyleRole("markdown", 4, "keyword", "SCE_MARKDOWN_EM1") == "syntax.keyword");
+  // Actual CSS style names when supplied as names, and NSIS function preservation.
+  CHECK(portals::codeStyleRole("css", 6, "identifier", "SCE_CSS_IDENTIFIER") == "syntax.attribute");
+  CHECK(portals::codeStyleRole("nsis", 5, "", "SCE_NSIS_FUNCTION") == "syntax.function");
+  // Additions are keyed by exact lexer and do not change unrelated profiles.
+  CHECK(portals::codeStyleRole("python", 5, "", "commands") == "syntax.normal");
+  CHECK(portals::codeStyleRole("python", 6, "", "SCE_CMAKE_COMMANDS") == "syntax.normal");
+  CHECK(portals::codeStyleRole("unknown", 6, "", "identifier") == "syntax.normal");
+  CHECK(portals::codeStyleRole("diff", 6, "default", "SCE_DIFF_ADDED") == "syntax.diff-added");
+}

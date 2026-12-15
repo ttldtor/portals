@@ -7,12 +7,65 @@ compiler and downloads nothing. Exits0 on pass/help, nonzero on unittest failure
 """
 from pathlib import Path
 import importlib.util
+import json
+import re
 import subprocess
 import sys
 import tempfile
 import unittest
 
 GENERATOR = Path(__file__).resolve().parents[1] / 'tools/generate_syntax_catalog.py'
+REQUIRED_LEXER_NAMES = ('cpp', 'lisp', 'bash', 'hypertext', 'null', 'caml', 'props', 'phpscript',
+                        'ruby', 'vb', 'python', 'pascal', 'makefile', 'SML', 'cil', 'forth', 'd', 'tex')
+BASE_CPP_PROPERTIES = 'file.patterns.cpp=*.cpp\nlexer.$(file.patterns.cpp)=cpp\nkeywords.$(file.patterns.cpp)=int return\n'
+BASE_PYTHON_PROPERTIES = 'file.patterns.py=*.py\nlexer.$(file.patterns.py)=python\nkeywords.$(file.patterns.py)=def return\n'
+
+
+def write_fixture(folder, extra_properties, embedded=''):
+    lexilla = folder / 'lexilla'
+    scite = folder / 'scite'
+    (lexilla / 'lexers').mkdir(parents=True)
+    (lexilla / 'include').mkdir()
+    (lexilla / 'src').mkdir()
+    declarations = []
+    registrations = []
+    for index, name in enumerate(REQUIRED_LEXER_NAMES):
+        symbol = f'lmSynthetic{index}'
+        declarations.append(f'LexerModule {symbol}(SCLEX_NULL, factory, "{name}");')
+        registrations.append(f'extern const LexerModule {symbol};')
+    (lexilla / 'lexers/LexSynthetic.cxx').write_text('\n'.join(declarations) + '\n', encoding='utf-8')
+    (lexilla / 'src/Lexilla.cxx').write_text('\n'.join(registrations) + '\n', encoding='utf-8')
+    (lexilla / 'include/LexicalStyles.iface').write_text('', encoding='utf-8')
+    (scite / 'src').mkdir(parents=True)
+    (scite / 'src/SciTEGlobal.properties').write_text('base=1\n', encoding='utf-8')
+    (scite / 'src/cpp.properties').write_text(BASE_CPP_PROPERTIES, encoding='utf-8')
+    (scite / 'src/python.properties').write_text(BASE_PYTHON_PROPERTIES, encoding='utf-8')
+    tex = ['file.patterns.tex=*.tex;*.sty', 'file.patterns.context=*.tex;*.ctx',
+           'lexer.$(file.patterns.tex)=tex', 'lexer.$(file.patterns.context)=tex',
+           'keywords.$(file.patterns.tex)=TeXOwn', 'keywords.$(file.patterns.context)=ContextOwn']
+    tex += [f'keywords{index + 1}.$(file.patterns.context)=Interface{index}Known'
+            for index in range(1, 8)]
+    (scite / 'src/tex.properties').write_text('\n'.join(tex) + '\n', encoding='utf-8')
+    for name, text in extra_properties.items():
+        (scite / 'src' / name).write_text(text, encoding='utf-8')
+    if embedded:
+        (scite / 'src/Embedded.properties').write_text(embedded, encoding='utf-8')
+    return lexilla, scite
+
+
+def run_fixture(folder, lexilla, scite, output):
+    return subprocess.run([sys.executable, '-E', str(GENERATOR), '--lexilla-dir', str(lexilla),
+                           '--scite-dir', str(scite), '--output', str(output)], cwd=folder,
+                          capture_output=True, text=True, timeout=15)
+
+
+def generated_records(output):
+    text = output.read_text(encoding='utf-8')
+    records = {}
+    for match in re.finditer(
+            r'^  \{"([^"]+)", "([^"]+)", \{("(?:[^"\\]|\\.)*"(?:, "(?:[^"\\]|\\.)*")*)\}\},$', text, re.M):
+        records[match.group(1)] = (match.group(2), json.loads('[' + match.group(3) + ']'))
+    return records
 
 
 class GeneratorContract(unittest.TestCase):
@@ -68,6 +121,143 @@ class GeneratorContract(unittest.TestCase):
                 output.write('val SCE_D_OTHER=6\n')
             with self.assertRaisesRegex(ValueError, 'Ambiguous'):
                 module.legacy_styles(folder, ['lmD'])
+
+    def test_explicit_language_properties_bind_php_sml_cil_and_lowercase_forth(self):
+        extra = {
+            'pascal.properties': '\n'.join([
+                'file.patterns.pascal=*.pas;*.inc',
+                'file.patterns.pascal.package=*.dpk',
+                'file.patterns.pascal.all=$(file.patterns.pascal);$(file.patterns.pascal.package)',
+                'lexer.$(file.patterns.pascal.all)=pascal',
+                'keywordclass.pascal=begin end program',
+                'keywordclass.pascal.package=package contains requires',
+                'keywords.$(file.patterns.pascal)=$(keywordclass.pascal)',
+                'keywords.$(file.patterns.pascal.package)=$(keywordclass.pascal) $(keywordclass.pascal.package)',
+            ]) + '\n',
+            'others.properties': '\n'.join([
+                'file.patterns.make=makefile;Makefile;*.mak;configure',
+                'lexer.$(file.patterns.make)=makefile',
+                'file.patterns.bash=*.sh;configure',
+                'keywords.$(file.patterns.bash)=alias echo',
+            ]) + '\n',
+            'html.properties': '\n'.join([
+                'file.patterns.web=*.html',
+                'file.patterns.php=*.php',
+                'file.patterns.html=$(file.patterns.web);$(file.patterns.php)',
+                'lexer.$(file.patterns.html)=hypertext',
+                'keywords.$(file.patterns.html)=htmltag',
+                'keywords2.$(file.patterns.html)=js',
+                'keywords3.$(file.patterns.html)=vb',
+                'keywords4.$(file.patterns.html)=py',
+                'keywords5.$(file.patterns.html)=echo function',
+                'keywords6.$(file.patterns.html)=sgml',
+            ]) + '\n',
+            'caml.properties': '\n'.join([
+                'file.patterns.caml=*.ml',
+                'file.patterns.sml=*.sml',
+                'lexer.$(file.patterns.caml)=caml',
+                'lexer.$(file.patterns.sml)=caml',
+                'keywords.$(file.patterns.caml)=let',
+                'keywords.$(file.patterns.sml)=fun val',
+                'keywords2.$(file.patterns.sml)=option',
+                'keywords3.$(file.patterns.sml)=int',
+            ]) + '\n',
+            'cil.properties': '\n'.join([
+                'file.patterns.cil=*.il',
+                'lexer.$(file.patterns.cil)=cil',
+                'keywordclass.cil.main=void class',
+                'keywordclass.cil.main.extras=int32 string',
+                'keywords.$(file.patterns.cil)=$(keywordclass.cil.main)',
+            ]) + '\n',
+            'forth.properties': '\n'.join([
+                'file.patterns.forth=*.forth',
+                'lexer.$(file.patterns.forth)=forth',
+                'keywords.$(file.patterns.forth)=IF THEN',
+                'keywords2.$(file.patterns.forth)=DUP 2DUP',
+            ]) + '\n',
+        }
+        embedded = '\n'.join([
+            'file.patterns.pascal=*.pas;*.inc',
+            'file.patterns.pascal.package=*.dpk',
+            'file.patterns.pascal.all=$(file.patterns.pascal);$(file.patterns.pascal.package)',
+            'lexer.$(file.patterns.pascal.all)=pascal',
+            'file.patterns.dataflex=*.pas;*.inc;*.df',
+            'keywords.$(file.patterns.dataflex)=DATAFLEX_WRONG',
+            'file.patterns.make=makefile;Makefile;*.mak;configure',
+            'lexer.$(file.patterns.make)=makefile',
+            'file.patterns.bash=*.sh;configure',
+            'keywords.$(file.patterns.bash)=BASH_FROM_EMBEDDED',
+        ]) + '\n'
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            lexilla, scite = write_fixture(folder, extra, embedded)
+            output = folder / 'catalogue.inc'
+            result = run_fixture(folder, lexilla, scite, output)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            records = generated_records(output)
+
+            lexer, pascal_words = records['pascal']
+            self.assertEqual(lexer, 'pascal')
+            self.assertEqual(pascal_words[0], 'begin end program')
+            self.assertNotIn('DATAFLEX_WRONG', pascal_words[0])
+            self.assertTrue(all(not word for word in pascal_words[1:]))
+
+            lexer, make_words = records['makefile']
+            self.assertEqual(lexer, 'makefile')
+            self.assertTrue(all(not word for word in make_words))
+
+            lexer, php_words = records['php']
+            self.assertEqual(lexer, 'phpscript')
+            self.assertEqual(php_words[:4], [''] * 4)
+            self.assertEqual(php_words[4], 'echo function')
+            self.assertEqual(php_words[5:], [''] * 4)
+
+            lexer, sml_words = records['sml']
+            self.assertEqual(lexer, 'SML')
+            self.assertEqual(sml_words[0], 'fun val')
+            self.assertEqual(sml_words[1], 'option')
+            self.assertEqual(sml_words[2], 'int')
+
+            lexer, cil_words = records['cil']
+            self.assertEqual(lexer, 'cil')
+            self.assertEqual(cil_words[0], 'void class int32 string')
+            self.assertTrue(all(not word for word in cil_words[1:]))
+
+            lexer, tex_words = records['tex']
+            self.assertEqual(lexer, 'tex')
+            self.assertEqual(tex_words[0], 'TeXOwn')
+            self.assertEqual(tex_words[1:8], [f'Interface{index}Known' for index in range(1, 8)])
+
+            lexer, forth_words = records['forth']
+            self.assertEqual(lexer, 'forth')
+            self.assertEqual(forth_words[0], 'if then')
+            self.assertEqual(forth_words[1], 'dup 2dup')
+            self.assertTrue(all(not word for word in forth_words[2:]))
+
+    def test_ambiguous_equal_rank_keyword_binding_reports_deterministic_diagnostic(self):
+        collision = '\n'.join([
+            'file.patterns.base=*.pas',
+            'file.patterns.alpha=$(file.patterns.base)',
+            'file.patterns.beta=$(file.patterns.base)',
+            'lexer.$(file.patterns.base)=pascal',
+            'keywords.$(file.patterns.alpha)=alpha beta',
+            'keywords.$(file.patterns.beta)=gamma delta',
+        ]) + '\n'
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            lexilla, scite = write_fixture(folder, {'collision.properties': collision})
+            output = folder / 'catalogue.inc'
+            original = b'previous verified catalogue\n'
+            output.write_bytes(original)
+            first = run_fixture(folder, lexilla, scite, output)
+            second = run_fixture(folder, lexilla, scite, output)
+            self.assertEqual(first.returncode, 1, first.stdout + first.stderr)
+            self.assertEqual(first.stderr, second.stderr)
+            self.assertIn('Ambiguous keyword binding', first.stderr)
+            self.assertIn('collision.properties', first.stderr)
+            self.assertIn('keywords.$(file.patterns.alpha)', first.stderr)
+            self.assertIn('keywords.$(file.patterns.beta)', first.stderr)
+            self.assertEqual(output.read_bytes(), original)
 
 
 if __name__ == '__main__':

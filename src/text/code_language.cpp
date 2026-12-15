@@ -111,6 +111,76 @@ std::string_view namedStyleRole(std::string_view tags, std::string_view name) no
   return "syntax.normal";
 }
 
+std::string_view lexerStyleNameRole(std::string_view lexer, std::string_view name) noexcept {
+  const auto is = [&](std::string_view candidate) {
+    return equalName(name, candidate);
+  };
+  if (lexer == "cmake") {
+    if (is("commands") || is("parameters") || is("SCE_CMAKE_COMMANDS") || is("SCE_CMAKE_PARAMETERS"))
+      return "syntax.keyword";
+  }
+  if (lexer == "csound") {
+    if (is("opcode") || is("headerstmt") || is("SCE_CSOUND_OPCODE") || is("SCE_CSOUND_HEADERSTMT"))
+      return "syntax.keyword";
+  }
+  if (lexer == "scriptol") {
+    if (is("cstyle") || is("SCE_SCRIPTOL_CSTYLE"))
+      return "syntax.comment";
+  }
+  if (lexer == "ps") {
+    if (is("text") || is("SCE_PS_TEXT"))
+      return "syntax.string";
+  }
+  if (lexer == "metapost") {
+    if (is("command") || is("SCE_METAPOST_COMMAND"))
+      return "syntax.keyword";
+  }
+  if (lexer == "css") {
+    // CSS property-name identifier styles map to attribute; tag, class,
+    // pseudoclass/pseudoelement and unknown identifier/value styles stay unchanged.
+    if (is("identifier") || is("identifier2") || is("identifier3") || is("extended_identifier") ||
+        is("SCE_CSS_IDENTIFIER") || is("SCE_CSS_IDENTIFIER2") || is("SCE_CSS_IDENTIFIER3") ||
+        is("SCE_CSS_EXTENDED_IDENTIFIER"))
+      return "syntax.attribute";
+  }
+  if (lexer == "yaml") {
+    if (is("identifier") || is("key") || is("SCE_YAML_IDENTIFIER") || is("SCE_YAML_KEY"))
+      return "syntax.attribute";
+  }
+  if (lexer == "haskell") {
+    // SCE_HA_CAPITAL is a lexical editor class covering uppercase constructors,
+    // data names and types; the pinned lexer has no separate type style. This
+    // type projection is therefore intentionally approximate, not a grammar claim.
+    if (is("capital") || is("SCE_HA_CAPITAL"))
+      return "syntax.type";
+  }
+  if (lexer == "tcl") {
+    if (is("in_quote") || is("SCE_TCL_IN_QUOTE"))
+      return "syntax.string";
+  }
+  if (lexer == "markdown") {
+    if (is("header1") || is("header2") || is("header3") || is("header4") || is("header5") || is("header6") ||
+        is("SCE_MARKDOWN_HEADER1") || is("SCE_MARKDOWN_HEADER2") || is("SCE_MARKDOWN_HEADER3") ||
+        is("SCE_MARKDOWN_HEADER4") || is("SCE_MARKDOWN_HEADER5") || is("SCE_MARKDOWN_HEADER6"))
+      return "syntax.heading";
+    if (is("em1") || is("em2") || is("strong1") || is("strong2") || is("SCE_MARKDOWN_EM1") || is("SCE_MARKDOWN_EM2") ||
+        is("SCE_MARKDOWN_STRONG1") || is("SCE_MARKDOWN_STRONG2"))
+      return "syntax.markup";
+    if (is("code") || is("code2") || is("codebk") || is("SCE_MARKDOWN_CODE") || is("SCE_MARKDOWN_CODE2") ||
+        is("SCE_MARKDOWN_CODEBK"))
+      return "syntax.string";
+  }
+  if (lexer == "forth") {
+    if (is("control") || is("SCE_FORTH_CONTROL"))
+      return "syntax.keyword";
+  }
+  if (lexer == "gui4cli") {
+    if (is("control") || is("command") || is("SCE_GC_CONTROL") || is("SCE_GC_COMMAND"))
+      return "syntax.keyword";
+  }
+  return {};
+}
+
 std::string_view legacyStyleRole(std::string_view lexer, std::string_view name) noexcept {
   if (lexer == "diff") {
     if (equalName(name, "added") || equalName(name, "patch_add"))
@@ -134,7 +204,11 @@ std::string_view legacyStyleRole(std::string_view lexer, std::string_view name) 
     return "syntax.error";
   if (lexer == "fsharp" && (name == "verbatim" || name == "format_spec"))
     return "syntax.string";
-  return namedStyleRole({}, name);
+  const auto role = namedStyleRole({}, name);
+  if (role != "syntax.normal")
+    return role;
+  const auto specific = lexerStyleNameRole(lexer, name);
+  return specific.empty() ? role : specific;
 }
 } // namespace
 
@@ -189,7 +263,11 @@ std::string_view codeStyleRole(std::string_view lexer, int style, std::string_vi
       // carries the more precise addition/removal/header semantics.
       return legacyStyleRole(lexer, name.substr(DIFF_PREFIX.size()));
     }
-    return namedStyleRole(tags, name);
+    const auto role = namedStyleRole(tags, name);
+    if (role != "syntax.normal")
+      return role;
+    const auto specific = lexerStyleNameRole(lexer, name);
+    return specific.empty() ? role : specific;
   }
   const auto key = std::tuple(lexer, style);
   const auto found = std::lower_bound(std::begin(LEGACY_STYLES), std::end(LEGACY_STYLES), key,

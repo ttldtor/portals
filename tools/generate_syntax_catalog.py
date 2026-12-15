@@ -32,6 +32,25 @@ EXTRA_PROFILES = {
     'dockerfile': ('bash', 'dockerfile'), 'vue': ('hypertext', 'html'),
     'svelte': ('hypertext', 'html'), 'visualbasic': ('vb', 'vb'),
 }
+EMBEDDED_PROPERTIES = 'Embedded.properties'
+# Canonical profiles whose pinned SciTE lists are defined under another profile.
+# Mapping values are destination word-list index -> source word-list index.
+KEYWORD_PROFILE_BINDINGS = {
+    # LexHTML phpscript expects PHP keywords in word list 4; SciTE stores them in
+    # hypertext/html keywords5 (0-based index 4).
+    'php': (('hypertext', 'html'), {4: 4}),
+    # LexSML module consumes word lists 0..2; SciTE routes .sml to caml profile.
+    'sml': (('caml', 'sml'), {0: 0, 1: 1, 2: 2}),
+    # LexTeX switches these interface dictionaries from a first-line directive.
+    # Retain TeX slot0 while explicitly binding the other seven ConTeXt lists.
+    'tex': (('tex', 'context'), {index: index for index in range(1, 8)}),
+}
+# Pinned SciTE keyword-class variables that extend a canonical profile list.
+KEYWORD_VARIABLE_EXTENSIONS = {
+    'cil': (0, ('keywordclass.cil.main.extras',)),
+}
+# Lexers whose token comparison is lowercased before keyword lookup.
+LOWERCASE_KEYWORD_PROFILES = {'forth'}
 
 
 # These concise language keyword facts supplement modes absent from the pinned SciTE corpus.
@@ -69,6 +88,36 @@ def expand(value, values, depth=0):
     if depth > 32:
         return ''
     return re.sub(r'\$\(([^)]+)\)', lambda m: expand(values.get(m[1], ''), values, depth + 1), value)
+
+
+def macro_name(pattern):
+    match = re.fullmatch(r'\$\(file\.patterns\.([^)]+)\)', pattern)
+    return 'file.patterns.' + match.group(1) if match else None
+
+
+def variable_references(variable, values):
+    return set(re.findall(r'\$\(([^)]+)\)', values.get(variable, '')))
+
+
+def keyword_match_score(lexer_pattern, keyword_pattern, all_values, expanded_values):
+    """Rank explicit SciTE pattern relationships; never intersect extension sets."""
+    if lexer_pattern == keyword_pattern:
+        return 5
+    lexer_macro = macro_name(lexer_pattern)
+    keyword_macro = macro_name(keyword_pattern)
+    if lexer_macro and keyword_macro:
+        lexer_name = lexer_macro[len('file.patterns.'):]
+        keyword_name = keyword_macro[len('file.patterns.'):]
+        if lexer_name.startswith(keyword_name + '.'):
+            return 4
+        if (lexer_macro in variable_references(keyword_macro, all_values) or
+                keyword_macro in variable_references(lexer_macro, all_values)):
+            return 3
+    lexer_files = set(expand(lexer_pattern, expanded_values).split(';')) - {''}
+    keyword_files = set(expand(keyword_pattern, expanded_values).split(';')) - {''}
+    if lexer_files and lexer_files == keyword_files:
+        return 2
+    return 0
 
 
 def legacy_styles(lexilla, registered):
@@ -114,9 +163,10 @@ def generate(lexilla, scite):
                                                 not (property_directory / name).stat().st_size
                                                 for name in required_properties):
         raise ValueError('SciTE source must contain src/SciTEGlobal.properties, cpp.properties and python.properties')
-    property_files = sorted(property_directory.glob('*.properties'))
+    property_files = sorted(property_directory.glob('*.properties'), key=lambda path: path.name)
     if not property_files:
         raise ValueError('SciTE source contains no property files')
+    explicit_property_files = [path for path in property_files if path.name != EMBEDDED_PROPERTIES]
 
     modules = {}
     for path in sorted((lexilla / 'lexers').glob('Lex*.cxx')):
@@ -128,9 +178,15 @@ def generate(lexilla, scite):
     if missing:
         raise ValueError('Unrecognized lexer registrations: ' + ', '.join(missing))
     lexer_names = sorted({modules[name] for name in registered})
+    # Embedded.properties is a generated composite of the explicit language files.
+    # Use it only as a value-expansion fallback; keyword/binding selection must prefer
+    # explicit per-language properties and never let Embedded defaults win.
     all_values = {}
+    embedded_path = property_directory / EMBEDDED_PROPERTIES
+    if embedded_path.is_file():
+        all_values.update(properties(embedded_path))
     files = []
-    for path in property_files:
+    for path in explicit_property_files:
         values = properties(path)
         files.append((path, values))
         all_values.update(values)
@@ -146,31 +202,71 @@ def generate(lexilla, scite):
             if lexer not in lexer_names:
                 continue
             pattern = key[len('lexer.'):]
-            expanded_pattern = set(expand(pattern, expanded_values).split(';')) - {''}
-            words = [''] * 9
-            word_scores = [0] * 9
+            macro = re.fullmatch(r'\$\(file\.patterns\.([^)]+)\)', pattern)
+            profile = macro[1] if macro else path.stem
+            candidates = [[] for _ in range(9)]
             for keyword_key, raw_words in values.items():
                 match = re.fullmatch(r'keywords([2-9]?)\.(.+)', keyword_key)
                 if not match:
                     continue
-                candidate = set(expand(match[2], expanded_values).split(';')) - {''}
-                score = 3 if pattern == match[2] else 2 if expanded_pattern and expanded_pattern == candidate else 1 if expanded_pattern & candidate else 0
+                score = keyword_match_score(pattern, match[2], all_values, expanded_values)
+                if not score:
+                    continue
                 index = int(match[1] or '1') - 1
-                if score > word_scores[index]:
-                    words[index] = ' '.join(expand(raw_words, expanded_values).split())
-                    word_scores[index] = score
-            macro = re.fullmatch(r'\$\(file\.patterns\.([^)]+)\)', pattern)
-            profile = macro[1] if macro else path.stem
+                candidates[index].append((score, keyword_key, ' '.join(expand(raw_words, expanded_values).split())))
+            words = [''] * 9
+            for index, ranked_candidates in enumerate(candidates):
+                if not ranked_candidates:
+                    continue
+                ranked_candidates.sort(key=lambda item: (-item[0], item[1]))
+                best_score = ranked_candidates[0][0]
+                best = [item for item in ranked_candidates if item[0] == best_score]
+                if len({item[2] for item in best}) > 1:
+                    keys = ', '.join(item[1] for item in best)
+                    raise ValueError(
+                        f'Ambiguous keyword binding for {lexer} profile {profile!r} pattern {pattern!r} '
+                        f'word list {index + 1}: {keys} in {path.name}')
+                words[index] = ranked_candidates[0][2]
             profiles[(lexer, profile)] = words
             if lexer not in defaults or profile == lexer or (profile == 'py' and lexer == 'python'):
                 defaults[lexer] = words
     if not {'cpp', 'python'} <= defaults.keys():
         raise ValueError('SciTE properties must contain C++ and Python lexer bindings')
-    records = {name.lower(): (name, defaults.get(name, [''] * 9)) for name in lexer_names if name != 'null'}
+    records = {name.lower(): (name, list(defaults.get(name, [''] * 9))) for name in lexer_names if name != 'null'}
     for canonical, (lexer, profile) in EXTRA_PROFILES.items():
         if lexer not in lexer_names:
             raise ValueError('Missing required lexer: ' + lexer)
-        records[canonical] = (lexer, profiles.get((lexer, profile), defaults.get(lexer, [''] * 9)))
+        records[canonical] = (lexer, list(profiles.get((lexer, profile), defaults.get(lexer, [''] * 9))))
+    for canonical, (source, index_map) in KEYWORD_PROFILE_BINDINGS.items():
+        if canonical not in records:
+            raise ValueError('Missing canonical profile for keyword binding: ' + canonical)
+        source_words = profiles.get(source)
+        if source_words is None:
+            raise ValueError(f'Missing SciTE keyword source profile {source!r} for {canonical}')
+        bound = list(records[canonical][1])
+        for destination_index, source_index in index_map.items():
+            bound[destination_index] = source_words[source_index]
+        if not any(bound):
+            raise ValueError(f'Empty SciTE keyword source lists for {canonical} from {source!r}')
+        records[canonical] = (records[canonical][0], bound)
+    for canonical, (index, variables) in KEYWORD_VARIABLE_EXTENSIONS.items():
+        if canonical not in records:
+            raise ValueError('Missing canonical profile for keyword extension: ' + canonical)
+        lexer, words = records[canonical]
+        words = list(words)
+        for variable in variables:
+            if variable not in all_values:
+                raise ValueError(f'Missing SciTE keyword variable {variable!r} for {canonical}')
+            extension = ' '.join(expand(all_values[variable], all_values).split())
+            if not extension:
+                raise ValueError(f'Empty SciTE keyword variable {variable!r} for {canonical}')
+            words[index] = ' '.join((words[index] + ' ' + extension).split())
+        records[canonical] = (lexer, words)
+    for canonical in LOWERCASE_KEYWORD_PROFILES:
+        if canonical not in records:
+            raise ValueError('Missing canonical profile for lowercasing: ' + canonical)
+        lexer, words = records[canonical]
+        records[canonical] = (lexer, [' '.join(token.lower() for token in word.split()) for word in words])
     for name, keywords in SUPPLEMENTAL_KEYWORDS.items():
         lexer, words = records[name]
         words = list(words)
