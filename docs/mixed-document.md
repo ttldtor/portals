@@ -70,6 +70,53 @@ target. Home, End, typed reveal and source changes establish a new navigation ba
 later relative requests apply to that base. Hidden or failed preparation does not
 consume uncommitted movement; a source failure waits for explicit retry.
 
+### Native reading columns
+
+`MixedDocumentViewConfig::columnCount` requests one column (the default) or two.
+Two columns are admitted when the content allocation fits two `minColumnCells`
+widths plus `columnGapCells`; defaults are 32 cells per column and a two-cell gap.
+A narrow allocation falls back to one column without changing the requested count.
+Both columns use the same wrap width; an odd spare cell remains background.
+
+This is one source projection and one immutable frame, not two independent views.
+The worker projects `2 * rowsPerColumn` consecutive visual rows at the column
+width. Paint maps the first half to the left column and the exact continuation
+into the right. Paragraph spacing, wrapping, links and partial image rows keep
+one reading order across the gutter. A raster crossing the boundary emits two
+clipped commands for the same owning image; it does not allocate a combined image.
+The existing source budget, worker pool, generation checks and atomic frame
+commit cover both columns. `maxFrameCells` still bounds the whole physical
+content allocation, including the gutter and spare cell.
+
+```cpp
+MixedDocumentViewConfig config;
+config.columnCount = 2;
+auto book = ui::mixedDocument(reference, source, revision, config);
+```
+
+`setMixedDocumentColumns(scene, node, count)` changes the request without
+replacing the source. It preserves the accepted frame until reflow commits,
+retires relative movement queued under the old layout, and retains explicit
+reveal/Home/End intent. A changed wrap width preserves the first logical anchor;
+an exact visual-row continuation is reused only under the same qualified layout.
+
+`MixedDocumentViewStatus::effectiveColumnCount`, `rowsPerColumn` and
+`visibleRowCapacity` describe the retained accepted frame, including while a
+replacement prepares. All three are zero before the first frame or after
+`DISCARD`; they do not predict the pending allocation. One-row movement remains
+one visual row in reading order. Native PageUp/PageDown in two-column mode moves
+one complete spread; the existing one-column one-row overlap is unchanged.
+The final two-column spread can be partial and is not backfilled with repeated
+rows. Further forward motion stops once the accepted frame proves final EOF.
+Queued forward movement is admitted at most one spread at a time, then retired
+at definitive EOF. Discovering EOF immediately after a full spread retains that
+nonempty spread instead of publishing an empty frame.
+
+End aligns the final spread when a global source origin proves the row phase;
+that path streams the source in bounded worker quanta without loading the whole
+document. A source that supplies only local predecessor context retains its
+bounded final-window policy because a global spread phase is unknown.
+
 Links start unselected: Enter does not follow a link until F6/Shift+F6 selects
 one. The first forward/backward selection chooses the first/last visual group.
 Adjacent text runs with the same complete typed target form one group across

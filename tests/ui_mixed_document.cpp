@@ -13,6 +13,7 @@
 #include <functional>
 #include <limits>
 #include <source_location>
+#include <stdexcept>
 #include <thread>
 #include <type_traits>
 
@@ -394,6 +395,8 @@ public:
   std::size_t images{};
   std::vector<std::string> text;
   std::vector<CellStyle> textStyles;
+  std::vector<CellPoint> textOrigins;
+  std::vector<CellRect> textClips;
   std::vector<FillCommand> fills;
   std::vector<std::string> order;
   std::vector<CanvasPixelRect> destinations;
@@ -409,6 +412,8 @@ public:
         order.push_back(std::string(run->text.bytes()));
         text.emplace_back(run->text.bytes());
         textStyles.push_back(run->style);
+        textOrigins.push_back(run->origin);
+        textClips.push_back(run->clip);
       }
     }
 
@@ -1891,4 +1896,532 @@ TEST_CASE("failed mixed preparation after explicit retirement cannot revive old 
   }));
   CHECK(failure.images == 0);
   CHECK(std::find(failure.text.begin(), failure.text.end(), "before") == failure.text.end());
+}
+
+TEST_CASE("two reading columns paint one exact logical flow with an empty gutter") {
+  MixedDocumentViewConfig config;
+
+  config.columnCount = 2;
+  config.columnGapCells = 2;
+  config.minColumnCells = 2;
+  Fixture f(false, config);
+
+  f.size = {15, 5};
+  f.provider->first = "r0\nr1\nr2\nr3\nr4\nr5\nr6\nr7\nr8\nr9\n";
+  f.provider->format.wrap = MixedParagraphWrap::PREFORMATTED;
+  f.settle();
+  const auto frame = f.frame();
+  const auto status = take(mixedDocumentViewStatus(f.app->tree(), f.node));
+
+  REQUIRE(frame);
+  REQUIRE(frame->rows.size() == 8);
+  CHECK(frame->intent.viewport == CellSize{6, 8});
+  CHECK(status.effectiveColumnCount == 2);
+  CHECK(status.rowsPerColumn == 4);
+  CHECK(status.visibleRowCapacity == 8);
+  CHECK(status.firstRow == 0);
+  const auto reads = f.provider->reads.load();
+  Capture paint(*f.app->rasterGeometry());
+
+  take(f.app->tree().frame([&] {
+    take(f.app->tree().paint(f.node, paint));
+  }));
+  for (std::size_t row = 0; row != 8; ++row) {
+    const auto text = "r" + std::to_string(row);
+    const auto found = std::find(paint.text.begin(), paint.text.end(), text);
+
+    REQUIRE(found != paint.text.end());
+    const auto index = static_cast<std::size_t>(found - paint.text.begin());
+    const auto column = row / 4;
+
+    CHECK(paint.textOrigins[index] == CellPoint{1 + static_cast<int>(column) * 8, static_cast<int>(row % 4)});
+    CHECK(paint.textClips[index] == *CellRect::from({1 + static_cast<int>(column) * 8, 0}, {6, 4}));
+    CHECK(std::count(paint.text.begin(), paint.text.end(), text) == 1);
+  }
+  CHECK(f.provider->reads == reads);
+  f.input(KeyEvent{.key = InputKey::PAGE_DOWN});
+  f.settle();
+  CHECK(take(mixedDocumentViewStatus(f.app->tree(), f.node)).firstRow == 8);
+  f.input(KeyEvent{.key = InputKey::UP});
+  f.settle();
+  CHECK(take(mixedDocumentViewStatus(f.app->tree(), f.node)).firstRow == 7);
+}
+
+TEST_CASE("two-column continuation retains paragraph spacing and splits one owning image") {
+  MixedDocumentViewConfig config;
+
+  config.columnCount = 2;
+  config.columnGapCells = 2;
+  config.minColumnCells = 2;
+  Fixture f(false, config);
+
+  f.size = {15, 5};
+  f.provider->first = "one";
+  f.provider->format.spaceAfter = 2;
+  f.settle();
+  const auto frame = f.frame();
+
+  REQUIRE(frame);
+  REQUIRE(frame->rows.size() == 8);
+  REQUIRE(frame->rowOrigins.size() == 8);
+  CHECK(std::get<detail::MixedProjectionTextRow>(frame->rows[0]).text.bytes() == "one");
+  CHECK(std::get<detail::MixedProjectionTextRow>(frame->rows[1]).text.bytes().empty());
+  CHECK(std::get<detail::MixedProjectionTextRow>(frame->rows[2]).text.bytes().empty());
+  CHECK(frame->rowOrigins[1].rowWithinBlock == 1);
+  CHECK(frame->rowOrigins[2].rowWithinBlock == 2);
+  for (std::size_t index = 3; index != 8; ++index) {
+    const auto &image = std::get<detail::MixedProjectionImageRow>(frame->rows[index]);
+
+    CHECK(image.rowWithinImage == index - 3);
+    CHECK(image.image.id() == f.provider->image.id());
+    CHECK(frame->rowOrigins[index].rowWithinBlock == index - 3);
+  }
+  Capture paint(*f.app->rasterGeometry());
+  const auto reads = f.provider->reads.load();
+
+  take(f.app->tree().frame([&] {
+    take(f.app->tree().paint(f.node, paint));
+  }));
+  REQUIRE(paint.images == 2);
+  REQUIRE(paint.cellClips.size() == 2);
+  CHECK(paint.cellClips[0].origin() == CellPoint{1, 3});
+  CHECK(paint.cellClips[0].size() == CellSize{6, 1});
+  CHECK(paint.cellClips[1].origin() == CellPoint{9, 0});
+  CHECK(paint.cellClips[1].size() == CellSize{6, 4});
+  CHECK(f.provider->reads == reads);
+  take(scrollMixedDocument(*f.scene, f.node, 1));
+  f.settle();
+  REQUIRE(f.frame());
+  CHECK(f.frame()->rowOrigins.front() == frame->rowOrigins[1]);
+  CHECK(f.frame()->rowOrigins[3] == frame->rowOrigins[4]);
+}
+
+TEST_CASE("requested columns survive narrow fallback and expose only accepted frame geometry") {
+  MixedDocumentViewConfig config;
+
+  config.columnCount = 2;
+  config.columnGapCells = 2;
+  config.minColumnCells = 4;
+  Fixture f(false, config);
+
+  f.size = {10, 5};
+  f.provider->first = "r0\nr1\nr2\nr3\nr4\nr5\nr6\nr7\n";
+  f.settle();
+  const auto narrow = f.frame();
+
+  REQUIRE(narrow);
+  CHECK(take(mixedDocumentViewStatus(f.app->tree(), f.node)).effectiveColumnCount == 1);
+  CHECK(narrow->intent.viewport == CellSize{9, 4});
+  f.size.width = 11;
+  f.pump();
+  CHECK(f.frame() == narrow);
+  CHECK(take(mixedDocumentViewStatus(f.app->tree(), f.node)).effectiveColumnCount == 1);
+  f.settle();
+  const auto wide = take(mixedDocumentViewStatus(f.app->tree(), f.node));
+
+  CHECK(wide.effectiveColumnCount == 2);
+  CHECK(wide.rowsPerColumn == 4);
+  CHECK(wide.visibleRowCapacity == 8);
+  take(f.app->tree().read(f.node, [](const MixedDocumentView &view) {
+    CHECK(detail::MixedViewAccess::state(view).config.columnCount == 2);
+  }));
+}
+
+TEST_CASE("column changes retain their old frame and revoke stale in-flight presentation") {
+  MixedDocumentViewConfig config;
+
+  config.columnCount = 2;
+  config.minColumnCells = 2;
+  Fixture f(false, config);
+
+  f.size = {15, 5};
+  f.provider->first = "r0\nr1\nr2\nr3\nr4\nr5\nr6\nr7\nr8\nr9\n";
+  f.settle();
+  const auto accepted = f.frame();
+
+  REQUIRE(accepted);
+  take(scrollMixedDocument(*f.scene, f.node, 1));
+  f.pump();
+  REQUIRE(f.executor.job);
+  take(setMixedDocumentColumns(*f.scene, f.node, 1));
+  CHECK(f.frame() == accepted);
+  CHECK(take(mixedDocumentViewStatus(f.app->tree(), f.node)).effectiveColumnCount == 2);
+  const auto invalid = setMixedDocumentColumns(*f.scene, f.node, 3);
+
+  CHECK_FALSE(invalid);
+  take(f.app->tree().read(f.node, [](const MixedDocumentView &view) {
+    CHECK(detail::MixedViewAccess::state(view).config.columnCount == 1);
+  }));
+  Capture waiting(*f.app->rasterGeometry());
+
+  take(f.app->tree().frame([&] {
+    take(f.app->tree().paint(f.node, waiting));
+  }));
+  CHECK(std::find(waiting.textOrigins.begin(), waiting.textOrigins.end(), CellPoint{9, 0}) !=
+        waiting.textOrigins.end());
+  f.executor.runOne();
+  f.settle();
+  const auto status = take(mixedDocumentViewStatus(f.app->tree(), f.node));
+
+  CHECK(status.effectiveColumnCount == 1);
+  CHECK(status.visibleRowCapacity == 4);
+  CHECK(status.firstRow == accepted->globalTopRow);
+  CHECK(f.frame()->intent.presentation.columnCount == 1);
+}
+
+TEST_CASE("visible links retain reading order across the column boundary") {
+  MixedDocumentViewConfig config;
+
+  config.columnCount = 2;
+  config.minColumnCells = 2;
+  Fixture f(false, config);
+
+  f.size = {15, 3};
+  f.provider->first = "AAAAaAAAaaBBBBCCCC";
+  f.provider->multipleLinks = true;
+  f.provider->linkResource = f.source->resource();
+  f.settle();
+  REQUIRE(f.frame());
+  const auto reads = f.provider->reads.load();
+
+  for (const auto offset : {0u, 6u, 7u}) {
+    f.input(KeyEvent{.key = InputKey::F6});
+    const auto link = take(selectedMixedDocumentLink(f.app->tree(), f.node));
+
+    REQUIRE(link);
+    CHECK(std::get<MixedTextPosition>(link->position).byteOffset == offset);
+  }
+  CHECK(f.provider->reads == reads);
+  Capture paint(*f.app->rasterGeometry());
+
+  take(f.app->tree().frame([&] {
+    take(f.app->tree().paint(f.node, paint));
+  }));
+  CHECK(std::any_of(paint.textOrigins.begin(), paint.textOrigins.end(), [](CellPoint point) {
+    return point.x >= 9;
+  }));
+}
+
+TEST_CASE("column configuration and physical frame capacity remain bounded") {
+  SUBCASE("invalid public configuration") {
+    MixedDocumentViewConfig config;
+
+    SUBCASE("count") {
+      config.columnCount = 3;
+    }
+    SUBCASE("negative gutter") {
+      config.columnGapCells = -1;
+    }
+    SUBCASE("empty minimum") {
+      config.minColumnCells = 0;
+    }
+    CHECK_THROWS_AS(MixedDocumentView({}, config), std::invalid_argument);
+  }
+  SUBCASE("empty gutter cells still count against actual viewport capacity") {
+    MixedDocumentViewConfig config;
+
+    config.columnCount = 2;
+    config.columnGapCells = 6;
+    config.minColumnCells = 2;
+    config.maxFrameCells = 40;
+    Fixture f(false, config);
+
+    f.size = {15, 5};
+    f.settle();
+    CHECK_FALSE(f.frame());
+    CHECK(take(mixedDocumentViewStatus(f.app->tree(), f.node)).error == SourceError::PAGE_TOO_LARGE);
+  }
+}
+
+TEST_CASE("two-column page movement leaves a partial final spread without backfill") {
+  MixedDocumentViewConfig config;
+
+  config.columnCount = 2;
+  config.minColumnCells = 2;
+  Fixture f(false, config);
+
+  // Ten text rows, nine scaled image rows, and three final text rows: 22 total.
+  f.size = {15, 5};
+  f.provider->first = "r0\nr1\nr2\nr3\nr4\nr5\nr6\nr7\nr8\nr9\n";
+  f.provider->last = "a\nb\nc\n";
+  f.settle();
+  REQUIRE(f.frame());
+  CHECK(f.frame()->globalTopRow == 0);
+  f.input(KeyEvent{.key = InputKey::PAGE_DOWN});
+  f.settle();
+  CHECK(f.frame()->globalTopRow == 8);
+  f.input(KeyEvent{.key = InputKey::PAGE_DOWN});
+  f.settle();
+  REQUIRE(f.frame());
+  CHECK(f.frame()->globalTopRow == 16);
+  CHECK(f.frame()->rows.size() == 6);
+  CHECK(f.frame()->finalEnd);
+  const auto last = f.frame();
+  const auto reads = f.provider->reads.load();
+
+  f.input(KeyEvent{.key = InputKey::PAGE_DOWN});
+  f.settle();
+  CHECK(f.frame() == last);
+  CHECK(f.provider->reads == reads);
+  f.input(KeyEvent{.key = InputKey::HOME});
+  f.settle();
+  f.input(KeyEvent{.key = InputKey::END});
+  f.settle();
+  REQUIRE(f.frame());
+  CHECK(f.frame()->globalTopRow == 16);
+  CHECK(f.frame()->rows.size() == 6);
+  CHECK(f.frame()->finalEnd);
+}
+
+TEST_CASE("two-column queued advances stop at the first proven final spread") {
+  MixedDocumentViewConfig config;
+
+  config.columnCount = 2;
+  config.minColumnCells = 2;
+  Fixture f(false, config);
+
+  f.size = {15, 5};
+  f.provider->first = "r0\nr1\nr2\nr3\nr4\nr5\nr6\nr7\nr8\nr9\n";
+  f.provider->last = "a\nb\nc\n";
+  f.settle();
+  take(scrollMixedDocument(*f.scene, f.node, config.maxPendingRows));
+  for (unsigned turn = 0; turn != 24; ++turn) {
+    f.pump();
+    f.executor.runOne();
+    REQUIRE(f.frame());
+    CHECK_FALSE(f.frame()->rows.empty());
+  }
+  f.pump();
+  CHECK(f.frame()->globalTopRow == 16);
+  CHECK(f.frame()->rows.size() == 6);
+  CHECK(f.frame()->finalEnd);
+  CHECK_FALSE(take(mixedDocumentViewStatus(f.app->tree(), f.node)).preparing);
+}
+
+TEST_CASE("exact full final two-column frame is retained when the next step discovers EOF") {
+  MixedDocumentViewConfig config;
+
+  config.columnCount = 2;
+  config.minColumnCells = 2;
+  Fixture f(false, config);
+
+  // Five text rows and nine image rows, then two final text rows: 16 total.
+  f.size = {15, 5};
+  f.provider->first = "r0\nr1\nr2\nr3\nr4\n";
+  f.settle();
+  f.input(KeyEvent{.key = InputKey::PAGE_DOWN});
+  f.settle();
+  REQUIRE(f.frame());
+  CHECK(f.frame()->globalTopRow == 8);
+  CHECK(f.frame()->rows.size() == 8);
+  f.input(KeyEvent{.key = InputKey::PAGE_DOWN});
+  f.settle();
+  REQUIRE(f.frame());
+  CHECK(f.frame()->globalTopRow == 8);
+  CHECK(f.frame()->rows.size() == 8);
+  CHECK(f.frame()->finalEnd);
+  const auto reads = f.provider->reads.load();
+
+  f.input(KeyEvent{.key = InputKey::PAGE_DOWN});
+  f.settle();
+  CHECK(f.provider->reads == reads);
+}
+
+TEST_CASE("one-column final navigation retains its last-full-viewport policy") {
+  Fixture f;
+
+  // The same 22-row flow at width six, with an eight-row physical viewport.
+  f.size = {7, 9};
+  f.provider->first = "r0\nr1\nr2\nr3\nr4\nr5\nr6\nr7\nr8\nr9\n";
+  f.provider->last = "a\nb\nc\n";
+  f.settle();
+  take(scrollMixedDocument(*f.scene, f.node, 8));
+  f.settle();
+  CHECK(f.frame()->globalTopRow == 8);
+  take(scrollMixedDocument(*f.scene, f.node, 8));
+  f.settle();
+  REQUIRE(f.frame());
+  CHECK(f.frame()->globalTopRow == 14);
+  CHECK(f.frame()->rows.size() == 8);
+  // Legacy replay commits immediately when the last full viewport fills;
+  // it has not re-observed the source-end marker in that accepted frame.
+  CHECK_FALSE(f.frame()->finalEnd);
+}
+
+TEST_CASE("old two-column EOF does not constrain a pending Home or reveal base") {
+  MixedDocumentViewConfig config;
+
+  config.columnCount = 2;
+  config.minColumnCells = 2;
+  Fixture f(false, config);
+  Fixture reference(false, config);
+
+  f.size = reference.size = {15, 5};
+  f.provider->first = reference.provider->first = "r0\nr1\nr2\nr3\nr4\nr5\nr6\nr7\nr8\nr9\n";
+  f.provider->last = reference.provider->last = "a\nb\nc\n";
+  f.settle();
+  reference.settle();
+  f.input(KeyEvent{.key = InputKey::END});
+  f.settle();
+  REQUIRE(f.frame());
+  REQUIRE(f.frame()->finalEnd);
+  REQUIRE(f.frame()->globalTopRow == 16);
+  bool reveal{};
+  bool page{};
+
+  SUBCASE("Home followed by Down before commit") {
+  }
+  SUBCASE("Home followed by PageDown before commit") {
+    page = true;
+  }
+  SUBCASE("reveal followed by Down before commit") {
+    reveal = true;
+  }
+  SUBCASE("reveal followed by PageDown before commit") {
+    reveal = true;
+    page = true;
+  }
+  const auto absolute = [&](Fixture &fixture) {
+    if (reveal) {
+      take(revealMixedDocument(*fixture.scene, fixture.node,
+                               {fixture.source->resource(), 1, MixedTextPosition{{1, 1}, 0}}));
+    } else {
+      fixture.input(KeyEvent{.key = InputKey::HOME});
+    }
+  };
+
+  absolute(reference);
+  reference.settle();
+  reference.input(KeyEvent{.key = page ? InputKey::PAGE_DOWN : InputKey::DOWN});
+  reference.settle();
+  absolute(f);
+  f.input(KeyEvent{.key = page ? InputKey::PAGE_DOWN : InputKey::DOWN});
+  take(f.app->tree().read(f.node, [&](const MixedDocumentView &view) {
+    const auto &state = detail::MixedViewAccess::state(view);
+
+    CHECK(state.rows == (page ? 8 : 1));
+    CHECK(state.frameNavigationSerial != state.navigationSerial);
+  }));
+  f.settle(64);
+  const auto actual = take(mixedDocumentViewStatus(f.app->tree(), f.node));
+  const auto expected = take(mixedDocumentViewStatus(reference.app->tree(), reference.node));
+
+  REQUIRE(actual.anchor);
+  REQUIRE(expected.anchor);
+  CHECK_FALSE(actual.error);
+  CHECK_FALSE(actual.preparing);
+  CHECK(actual.anchor->position == expected.anchor->position);
+}
+
+TEST_CASE("two-column EOF zero-delta retry recovers an interrupted backward movement") {
+  MixedDocumentViewConfig config;
+
+  config.columnCount = 2;
+  config.minColumnCells = 2;
+  Fixture f(false, config);
+
+  f.size = {15, 5};
+  f.provider->first = "r0\nr1\nr2\nr3\nr4\nr5\nr6\nr7\nr8\nr9\n";
+  f.provider->last = "a\nb\nc\n";
+  f.settle();
+  f.input(KeyEvent{.key = InputKey::END});
+  f.settle();
+  const auto accepted = f.frame();
+
+  REQUIRE(accepted);
+  REQUIRE(accepted->finalEnd);
+  f.provider->failed = true;
+  take(scrollMixedDocument(*f.scene, f.node, -1));
+  f.settle();
+  REQUIRE(take(mixedDocumentViewStatus(f.app->tree(), f.node)).error == SourceError::IO_ERROR);
+  CHECK(f.frame() == accepted);
+  const auto reads = f.provider->reads.load();
+  std::uint64_t failedSerial{};
+
+  take(f.app->tree().read(f.node, [&](const MixedDocumentView &view) {
+    const auto &state = detail::MixedViewAccess::state(view);
+
+    failedSerial = state.serial;
+    CHECK(state.rows == -1);
+  }));
+  f.settle();
+  CHECK(f.provider->reads == reads);
+  f.provider->failed = false;
+  take(scrollMixedDocument(*f.scene, f.node, 0));
+  take(f.app->tree().read(f.node, [&](const MixedDocumentView &view) {
+    CHECK(detail::MixedViewAccess::state(view).serial > failedSerial);
+  }));
+  f.settle(64);
+  const auto status = take(mixedDocumentViewStatus(f.app->tree(), f.node));
+
+  CHECK_FALSE(status.error);
+  CHECK_FALSE(status.preparing);
+  CHECK(status.firstRow == 15);
+  REQUIRE(f.frame());
+  CHECK(f.frame()->rows.size() == 7);
+  CHECK(f.frame()->finalEnd);
+}
+
+TEST_CASE("retained two-column EOF does not discard movement after a column-layout change") {
+  MixedDocumentViewConfig config;
+
+  config.columnCount = 2;
+  config.minColumnCells = 2;
+  Fixture f(false, config);
+
+  f.size = {15, 5};
+  f.provider->first = "r0\nr1\nr2\nr3\nr4\nr5\nr6\nr7\nr8\nr9\n";
+  f.provider->last = "a\nb\nc\n";
+  f.settle();
+  f.input(KeyEvent{.key = InputKey::END});
+  f.settle();
+  REQUIRE(f.frame()->finalEnd);
+  take(setMixedDocumentColumns(*f.scene, f.node, 1));
+  take(scrollMixedDocument(*f.scene, f.node, 1));
+  take(f.app->tree().read(f.node, [](const MixedDocumentView &view) {
+    const auto &state = detail::MixedViewAccess::state(view);
+
+    CHECK(state.rows == 1);
+    CHECK(state.frameNavigationSerial != state.navigationSerial);
+  }));
+  f.settle(64);
+  const auto status = take(mixedDocumentViewStatus(f.app->tree(), f.node));
+
+  CHECK_FALSE(status.error);
+  CHECK_FALSE(status.preparing);
+  CHECK(status.effectiveColumnCount == 1);
+}
+
+TEST_CASE("old two-column EOF does not constrain a pending resized projection") {
+  MixedDocumentViewConfig config;
+
+  config.columnCount = 2;
+  config.minColumnCells = 2;
+  Fixture f(false, config);
+
+  f.size = {15, 5};
+  f.provider->first = "r0\nr1\nr2\nr3\nr4\nr5\nr6\nr7\nr8\nr9\n";
+  f.provider->last = "a\nb\nc\n";
+  f.settle();
+  f.input(KeyEvent{.key = InputKey::END});
+  f.settle();
+  const auto accepted = f.frame();
+
+  REQUIRE(accepted);
+  REQUIRE(accepted->finalEnd);
+  f.size.width = 17;
+  f.pump();
+  REQUIRE(f.executor.job);
+  CHECK(f.frame() == accepted);
+  take(scrollMixedDocument(*f.scene, f.node, 1));
+  take(f.app->tree().read(f.node, [](const MixedDocumentView &view) {
+    CHECK(detail::MixedViewAccess::state(view).rows == 1);
+  }));
+  f.settle(64);
+  const auto status = take(mixedDocumentViewStatus(f.app->tree(), f.node));
+
+  CHECK_FALSE(status.error);
+  CHECK_FALSE(status.preparing);
+  CHECK(status.effectiveColumnCount == 2);
+  CHECK(f.frame()->intent.viewport == CellSize{7, 8});
 }

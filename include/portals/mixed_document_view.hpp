@@ -24,7 +24,10 @@ struct MixedDocumentViewConfig {
   std::int32_t imageMaxWidth{};         ///< Maximum image width in graphics units; zero uses the viewport limit.
   bool imageUpscale{true};              ///< Permit enlarging images to the configured width limit.
   bool imageCentered{};                 ///< Center images within the content viewport, in exact graphics units.
-  std::uint8_t workerQuanta{1};          ///< Advances per worker job, 1..255; each retains the workBytes limit.
+  std::uint8_t workerQuanta{1};         ///< Advances per worker job, 1..255; each retains the workBytes limit.
+  std::uint8_t columnCount{1};          ///< Requested reading columns, 1 or 2; narrow allocations fall back to one.
+  std::int32_t columnGapCells{2};       ///< Nonnegative empty cell columns between two reading columns.
+  std::int32_t minColumnCells{32};      ///< Positive minimum text width of each column before two-column admission.
 };
 
 /** @brief Accepted-frame ownership policy for an explicit model/presentation replacement. */
@@ -35,12 +38,15 @@ enum class MixedDocumentFrameRetention {
 
 /** @brief Owning observation; reading it performs no source I/O or navigation. */
 struct MixedDocumentViewStatus {
-  std::uint64_t revision{};              ///< Requested positive source revision.
+  std::uint64_t revision{};          ///< Requested positive source revision.
   std::optional<MixedAnchor> anchor; ///< First logical position of the retained accepted frame; absent after DISCARD.
   std::optional<std::uint64_t> firstRow; ///< Proven global visual row, absent without origin proof.
   bool preparing{};                      ///< A complete replacement is being prepared.
   bool finalEnd{};                       ///< Committed slice reaches definitive source end.
   std::optional<SourceError> error;      ///< Last preparation error; PRESERVE keeps any retained accepted frame.
+  std::uint8_t effectiveColumnCount{};   ///< Retained frame's column count, or zero when no frame is retained.
+  std::int32_t rowsPerColumn{};          ///< Retained frame's physical column height, or zero without a frame.
+  std::int32_t visibleRowCapacity{};     ///< Retained frame's read-order row capacity across all columns.
 };
 
 /** @brief Retained mixed viewport; source reads and text/image layout run on existing workers.
@@ -83,6 +89,15 @@ std::expected<void, ManagedError> revealMixedDocument(ManagedScene &scene, Node<
  */
 std::expected<void, ManagedError> scrollMixedDocument(ManagedScene &scene, Node<MixedDocumentView> node,
                                                       std::int64_t rows);
+/** @brief Change the requested column count without replacing the document or source.
+ * @param scene Live UI owner. @param node Mounted view. @param count Requested count, 1 or 2.
+ * @return Deferred reflow admission, preserving the accepted frame until replacement commits.
+ * Narrow allocations use one column without changing the requested count. Reflow preserves
+ * the first logical anchor; relative motion pending under the old layout is retired, while
+ * an explicit reveal, Home or End remains pending. Invalid counts leave the view unchanged.
+ */
+std::expected<void, ManagedError> setMixedDocumentColumns(ManagedScene &scene, Node<MixedDocumentView> node,
+                                                          std::uint8_t count);
 /** @param scene Live UI owner. @param node Mounted view. @param previous Select in reverse visual order.
  * @return True when a visible link was selected, false when the committed current source has no links,
  * or a managed ownership/lifetime failure. Performs no source reads or navigation.

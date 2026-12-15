@@ -7,6 +7,10 @@ planned work is not included. An **Unreleased** heading has no publication date.
 
 ### Added
 
+- MixedDocumentView supports one or two flowing text columns with a configurable
+  gap, a narrow-window fallback, and accepted-frame column geometry for consumers.
+  Paging, links and illustrations share the same bounded document pipeline.
+
 - MenuBar presents shared actions in a horizontal row with nested popup menus,
   explicit keyboard activation, pointer switching and accessible narrow-window
   overflow. Declarative and loaded scenes share the same Ref and action graph.

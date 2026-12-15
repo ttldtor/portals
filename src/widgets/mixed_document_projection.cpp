@@ -123,6 +123,32 @@ MixedAnchor rowAnchor(const MixedProjectionRow &row, ModelResource resource, std
     row);
 }
 
+bool validPresentation(const MixedProjectionIntent &intent) noexcept {
+  const auto &presentation = intent.presentation;
+  const auto count = presentation.columnCount;
+  const auto gap = presentation.columnGapCells;
+  const auto physical = presentation.viewport;
+
+  if ((count != 1 && count != 2) || gap < 0) {
+    return false;
+  }
+
+  if (physical.width == 0 && physical.height == 0) {
+    return count == 1 && gap == 0;
+  }
+
+  if (physical.width <= 0 || physical.height <= 0 ||
+      static_cast<std::int64_t>(physical.height) * count != intent.viewport.height) {
+    return false;
+  }
+
+  if (count == 1) {
+    return gap == 0 && physical.width == intent.viewport.width;
+  }
+
+  return physical.width > gap && (physical.width - gap) / 2 == intent.viewport.width;
+}
+
 MixedAnchor blockAnchor(const MixedFragment &fragment, ModelResource resource, std::uint64_t revision) {
   return std::visit(
     [&](const auto &value) -> MixedAnchor {
@@ -188,6 +214,8 @@ struct MixedProjectionWork::State {
   std::uint64_t predecessorDistance{};
   std::optional<MixedAnchor> seek;
   std::uint64_t targetRow{};
+  std::optional<std::uint64_t> relativeBaseRow;
+  std::optional<std::uint64_t> knownEndRow;
   std::uint64_t row{};
   std::size_t remaining{};
   std::size_t payload{};
@@ -342,6 +370,8 @@ struct MixedProjectionWork::State {
     locating = !tailMode && (exactSeek || seek.has_value());
     targetRow = frame->intent.absoluteTopRow.value_or(0);
     clamped = false;
+    relativeBaseRow.reset();
+    knownEndRow.reset();
     restart({});
   }
 
@@ -406,6 +436,7 @@ struct MixedProjectionWork::State {
     const auto delta = frame->intent.rowDelta;
 
     if (delta >= 0) {
+      relativeBaseRow = at;
       targetRow = addPosition(at, static_cast<std::uint64_t>(delta));
     } else {
       const auto before = static_cast<std::uint64_t>(-(delta + 1)) + 1;
@@ -488,9 +519,17 @@ struct MixedProjectionWork::State {
     const auto height = static_cast<std::size_t>(frame->intent.viewport.height);
 
     if (tailMode && frame->rows.size() == height) {
-      payload -= rowBytes(frame->rows.front());
-      frame->rows.erase(frame->rows.begin());
-      frame->rowOrigins.erase(frame->rowOrigins.begin());
+      if (global && frame->intent.presentation.columnCount == 2) {
+        // A proven document origin lets End retain the last aligned spread,
+        // including a partial final spread, instead of backfilling older rows.
+        frame->rows.clear();
+        frame->rowOrigins.clear();
+        payload = 0;
+      } else {
+        payload -= rowBytes(frame->rows.front());
+        frame->rows.erase(frame->rows.begin());
+        frame->rowOrigins.erase(frame->rowOrigins.begin());
+      }
     }
 
     const auto bytes = rowBytes(value);
@@ -510,7 +549,7 @@ struct MixedProjectionWork::State {
 
     if (!tailMode && !locating && !measuring &&
         frame->rows.size() == static_cast<std::size_t>(frame->intent.viewport.height)) {
-      finish(false);
+      finish(knownEndRow && row == *knownEndRow);
     }
   }
 
@@ -1485,8 +1524,10 @@ struct MixedProjectionWork::State {
 
     const auto height = static_cast<std::uint64_t>(frame->intent.viewport.height);
 
-    if (scoped && next.edge == SourceEdge::FINAL_END && row < height && (tailMode || frame->rows.size() < height) &&
-        seedContext && seedContext->previousBlockStart) {
+    const bool columns = frame->intent.presentation.columnCount == 2;
+
+    if (scoped && next.edge == SourceEdge::FINAL_END && row < height &&
+        (tailMode || (!columns && frame->rows.size() < height)) && seedContext && seedContext->previousBlockStart) {
       neededRows = height - row;
       tailMode = true;
       prepend();
@@ -1494,8 +1535,20 @@ struct MixedProjectionWork::State {
       return;
     }
 
-    // A finite end clamps an overlarge row intent to the last complete viewport.
-    if (!clamped && !tailMode && next.edge == SourceEdge::FINAL_END && row && frame->rows.size() < height &&
+    if (columns && !clamped && !tailMode && next.edge == SourceEdge::FINAL_END && row && frame->rows.empty()) {
+      // Filling a previous frame does not itself prove EOF. A following request
+      // can land exactly beyond the source; retain that nonempty base, then
+      // publish the definitive end observation instead of an empty replacement.
+      knownEndRow = row;
+      targetRow = relativeBaseRow.value_or(((row - 1) / height) * height);
+      clamped = true;
+      replay = true;
+
+      return;
+    }
+
+    // The one-column viewport retains its existing last-full-window policy.
+    if (!columns && !clamped && !tailMode && next.edge == SourceEdge::FINAL_END && row && frame->rows.size() < height &&
         targetRow > (row > height ? row - height : 0)) {
       targetRow = row > height ? row - height : 0;
       clamped = true;
@@ -1736,10 +1789,19 @@ MixedProjectionWork::create(std::shared_ptr<MixedDocumentSource> source, MixedPr
       return std::unexpected(SourceError::INVALID_ARGUMENT);
     }
 
+    if (!validPresentation(intent)) {
+      return std::unexpected(SourceError::INVALID_ARGUMENT);
+    }
+
+    const auto &presentation = intent.presentation;
+    const bool captured = presentation.viewport.width != 0 || presentation.viewport.height != 0;
     const auto cells =
       multiplySize(static_cast<std::size_t>(intent.viewport.width), static_cast<std::size_t>(intent.viewport.height));
+    const auto physicalCells = captured ? multiplySize(static_cast<std::size_t>(presentation.viewport.width),
+                                                       static_cast<std::size_t>(presentation.viewport.height))
+                                        : cells;
 
-    if (cells > config.maxFrameCells) {
+    if (cells > config.maxFrameCells || physicalCells > config.maxFrameCells) {
       return std::unexpected(SourceError::PAGE_TOO_LARGE);
     }
 
@@ -1834,7 +1896,9 @@ MixedProjectionWork::create(std::shared_ptr<MixedDocumentSource> source, MixedPr
     state->locating = state->seek.has_value();
     state->global = state->source->hasGlobalOrigin() && !intent.request.reveal;
     state->tailMode = intent.tail;
-    state->bootstrapTail = intent.tail;
+    // Aligned End needs a proven global row phase. Sources without that proof
+    // keep the existing bounded predecessor-context tail path.
+    state->bootstrapTail = intent.tail && !(intent.presentation.columnCount == 2 && state->global);
 
     if (intent.origin) {
       state->scoped = state->exactSeek = state->locating = true;
