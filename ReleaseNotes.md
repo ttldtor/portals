@@ -5,6 +5,8 @@ planned work is not included. An **Unreleased** heading has no publication date.
 
 ## Unreleased
 
+## v0.10.0 (2026-12-16)
+
 ### Added
 
 - Shared language metadata and worker-owned syntax artifacts for bounded source
