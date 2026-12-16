@@ -37,6 +37,54 @@ function(expectResult expected pattern)
   endif()
 endfunction()
 
+# Exercise the real prepared verifier/preflight with an instrumented payload
+# phase. This proves admission ordering, not native SDK/consumer qualification.
+set(toolingProbe "${testRoot}/tooling-origin-probe")
+file(MAKE_DIRECTORY "${toolingProbe}/tools/package" "${toolingProbe}/tests")
+foreach(input IN ITEMS common.cmake verify_prepared.cmake)
+  file(COPY_FILE "${SOURCE_DIR}/tools/package/${input}" "${toolingProbe}/tools/package/${input}")
+endforeach()
+file(WRITE "${toolingProbe}/tests/bundle_smoke.cmake"
+  "if(VERIFY_ONLY)\ninclude(\"${smoke}\")\nelse()\nfile(MAKE_DIRECTORY \"\${TEST_WORK_DIR}\")\nfile(WRITE \"\${TEST_WORK_DIR}/payload-phase-ran\" \"probe\")\nendif()\n")
+if(CMAKE_HOST_WIN32)
+  set(probePlatform windows)
+else()
+  set(probePlatform linux)
+endif()
+set(probeRoot "${toolingProbe}/input")
+set(probePayload "${probeRoot}/portals-mvp-${probePlatform}-x64-release")
+file(MAKE_DIRECTORY "${probePayload}")
+file(WRITE "${probePayload}/probe.txt" "identity probe only\n")
+bundleWriteHashes("${probePayload}" probeFiles)
+string(REPEAT a 40 probeCommit)
+string(REPEAT b 40 foreignTooling)
+string(REPEAT c 64 probeSourceHash)
+file(WRITE "${probePayload}/manifest.json"
+  "{\"schema_version\":1,\"files\":${probeFiles},\"commit\":\"${probeCommit}\",\"platform\":\"${probePlatform}\",\"configuration\":\"Release\",\"architecture\":\"x64\",\"linkStatus\":\"passed\",\"sourceArchiveHash\":\"${probeSourceHash}\",\"bundleToolingCommit\":\"${probeCommit}\",\"validated_build_proof_sha256\":\"${probeSourceHash}\"}\n")
+execute_process(COMMAND "${CMAKE_COMMAND}" -E tar cf "${toolingProbe}/candidate.zip" --format=zip
+  "portals-mvp-${probePlatform}-x64-release" WORKING_DIRECTORY "${probeRoot}" COMMAND_ERROR_IS_FATAL ANY)
+file(SHA256 "${toolingProbe}/candidate.zip" probeArchiveHash)
+file(WRITE "${toolingProbe}/candidate.txt"
+  "commit=${probeCommit}\nsha256=${probeArchiveHash}\nsource_archive_sha256=${probeSourceHash}\nconfiguration=Release\nheadless_bundle_smoke=not_run\nprepared_bundle=1\ncompiled_source=${toolingProbe}/source\ncompiled_build=${toolingProbe}/build\n")
+set(probeArgs "-DARCHIVE=${toolingProbe}/candidate.zip" "-DCANDIDATE_RECEIPT=${toolingProbe}/candidate.txt"
+  "-DSOURCE_REVISION=${probeCommit}" "-DPLATFORM=${probePlatform}" -DCXX_COMPILER=unused -DGENERATOR=Ninja)
+expectResult(fail "original tooling identity differs" "${CMAKE_COMMAND}" ${probeArgs}
+  "-DEXPECTED_TOOLING_REVISION=${foreignTooling}" "-DWORK_DIR=${toolingProbe}/rejected"
+  -P "${toolingProbe}/tools/package/verify_prepared.cmake")
+if(EXISTS "${toolingProbe}/rejected/consumer")
+  message(FATAL_ERROR "Foreign tooling executed the payload phase")
+endif()
+expectResult(pass "" "${CMAKE_COMMAND}" ${probeArgs}
+  "-DEXPECTED_TOOLING_REVISION=${probeCommit}" "-DWORK_DIR=${toolingProbe}/accepted"
+  -P "${toolingProbe}/tools/package/verify_prepared.cmake")
+if(NOT EXISTS "${toolingProbe}/accepted/consumer/payload-phase-ran")
+  message(FATAL_ERROR "Matching original tooling did not reach the instrumented payload phase")
+endif()
+file(SHA256 "${toolingProbe}/candidate.zip" retainedProbeHash)
+if(NOT retainedProbeHash STREQUAL probeArchiveHash)
+  message(FATAL_ERROR "Original-tooling checks modified prepared archive bytes")
+endif()
+
 # The installed SDK needs both archives even when none of the examples uses SIXEL.
 set(producer "${testRoot}/producer")
 file(MAKE_DIRECTORY "${producer}")

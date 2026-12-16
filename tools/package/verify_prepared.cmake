@@ -7,6 +7,8 @@ Required: ARCHIVE, CANDIDATE_RECEIPT (absolute existing files), SOURCE_REVISION
 (40-hex exact source), PLATFORM=windows|linux, WORK_DIR (new absolute directory),
 CXX_COMPILER and GENERATOR (compatible native consumer toolchain).
 Optional: PYTHON_EXECUTABLE for documentation links. No SDK library compilation.
+EXPECTED_TOOLING_REVISION optionally requires the original bundle tooling SHA;
+paired Debug recovery must supply it. It is checked before payload execution.
 Verifies prepared archive identity/hashes before code execution, fresh unpack,
 example help and a relocated installed consumer. Writes final bundle-receipt.txt
 beside WORK_DIR/preflight/unpacked bundle é/portals-mvp-<platform>-x64-release.
@@ -97,6 +99,16 @@ endforeach()
 string(JSON manifestSourceHash GET "${manifest}" sourceArchiveHash)
 if(NOT manifestSourceHash STREQUAL source_archive_sha256)
   message(FATAL_ERROR "Prepared SDK source archive identity differs")
+endif()
+if(DEFINED EXPECTED_TOOLING_REVISION AND NOT EXPECTED_TOOLING_REVISION STREQUAL "")
+  string(LENGTH "${EXPECTED_TOOLING_REVISION}" toolingLength)
+  if(NOT toolingLength EQUAL 40 OR NOT EXPECTED_TOOLING_REVISION MATCHES "^[0-9a-f]+$")
+    message(FATAL_ERROR "Expected original tooling identity is invalid")
+  endif()
+  string(JSON originalTooling GET "${manifest}" bundleToolingCommit)
+  if(NOT originalTooling STREQUAL EXPECTED_TOOLING_REVISION)
+    message(FATAL_ERROR "Prepared SDK original tooling identity differs")
+  endif()
 endif()
 string(JSON buildProofHash GET "${manifest}" validated_build_proof_sha256)
 string(LENGTH "${buildProofHash}" proofLength)

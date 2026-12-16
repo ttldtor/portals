@@ -3,6 +3,8 @@
 """Offline fixtures: python tools/ci/test_release_qualification.py."""
 
 import copy
+import base64
+import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -215,7 +217,8 @@ class ReceiptTests(unittest.TestCase):
 
 class CLITests(unittest.TestCase):
     def test_help_requires_no_inputs_or_network(self):
-        for arguments in (["--help"], ["verify-run", "--help"], ["verify-receipts", "--help"]):
+        for arguments in (["--help"], ["verify-run", "--help"], ["verify-receipts", "--help"],
+                          ["verify-debug-repair", "--help"], ["compose-debug-receipts", "--help"], ["record-debug-repair", "--help"]):
             with self.subTest(arguments=arguments), patch.object(qualification.subprocess, "run") as invoke:
                 with self.assertRaises(SystemExit) as result:
                     qualification.main(arguments)
@@ -246,6 +249,304 @@ class SingleBuildWorkflowTests(unittest.TestCase):
         self.assertIn("qualification_sdk_artifact_ids)[matrix.toolchain]", package)
         self.assertIn("Package source, documentation and the checked platform manifest", package)
         self.assertIn("full_matrix: true", workflow)
+
+
+REPAIR_RUN = 124
+REPAIR_TOOLING = "b" * 40
+PACKAGE_TOOLING = "c" * 40
+PROFILE = hashlib.sha256(b"reviewed policy").hexdigest()
+
+
+class PairAPI:
+    def __init__(self):
+        original = FakeAPI()
+        self.workflow = original.workflow
+        self.runs = {RUN: copy.deepcopy(original.run), REPAIR_RUN: copy.deepcopy(original.run)}
+        self.runs[REPAIR_RUN].update(id=REPAIR_RUN, head_sha=REPAIR_TOOLING, head_branch="main", conclusion="success")
+        original_jobs = [dict(job, conclusion="failure" if job["name"] == qualification.REPAIR_JOB else "success")
+                         for job in original.jobs if job["name"] in qualification.REQUIRED_JOBS or job["name"] == "wasm / selection"]
+        skipped = [{"name": name, "status": "completed", "conclusion": "skipped", "run_attempt": 1}
+                   for name in ("package", "assemble", "publish")]
+        repair_jobs = [{"name": name, "status": "completed", "conclusion": "success", "run_attempt": 1}
+                       for name in ("prepare", qualification.REPAIR_JOB)]
+        repair_jobs += skipped + [{"name": name, "status": "completed", "conclusion": "skipped", "run_attempt": 1}
+                                  for name in ("naming", "wasm")]
+        self.jobs = {RUN: [dict(job, id=index + 10) for index, job in enumerate(original_jobs + skipped)],
+                     REPAIR_RUN: [dict(job, id=index + 100) for index, job in enumerate(repair_jobs)]}
+        self.artifacts = {RUN: [dict(a, size_in_bytes=100) for a in original.artifacts if a["name"] != qualification.REPAIR_ARTIFACT],
+                          REPAIR_RUN: [{"name": qualification.REPAIR_ARTIFACT, "id": 900, "expired": False,
+                                        "size_in_bytes": 100, "workflow_run": {"id": REPAIR_RUN, "head_sha": REPAIR_TOOLING}}]}
+
+    def get(self, endpoint, paginated=False):
+        if "/workflows/" in endpoint:
+            return self.workflow
+        if "/commits/" in endpoint:
+            return {"sha": COMMIT}
+        if "/compare/" in endpoint:
+            return {"status": "ahead"}
+        if "/contents/" in endpoint:
+            return {"encoding": "base64", "content": base64.b64encode(b"reviewed policy").decode()}
+        selected = REPAIR_RUN if f"/runs/{REPAIR_RUN}" in endpoint else RUN
+        if "/jobs?" in endpoint:
+            assert paginated and "/attempts/1/jobs?" in endpoint
+            return [{"jobs": self.jobs[selected]}]
+        if "/artifacts?" in endpoint:
+            assert paginated
+            return [{"artifacts": self.artifacts[selected]}]
+        return copy.deepcopy(self.runs[selected])
+
+
+class DebugRepairTests(unittest.TestCase):
+    def verify(self, api=None):
+        return qualification.verify_debug_repair(api or PairAPI(), REPO, RUN, REPAIR_RUN, COMMIT, TAG,
+                                                  REPAIR_TOOLING, PACKAGE_TOOLING, PROFILE)
+
+    def test_exact_origins_and_original_schema2_still_rejects_native_failure(self):
+        api = PairAPI()
+        proof = self.verify(api)
+        self.assertEqual(proof["schema"], 3)
+        self.assertEqual(set(proof["artifacts"]), qualification.ARTIFACTS)
+        for name, origin in proof["artifacts"].items():
+            self.assertEqual(origin["source_commit"], COMMIT)
+            self.assertEqual(origin["run_id"], REPAIR_RUN if name == qualification.REPAIR_ARTIFACT else RUN)
+            self.assertEqual(origin["workflow_sha"], REPAIR_TOOLING if name == qualification.REPAIR_ARTIFACT else COMMIT)
+        with self.assertRaises(ValueError):
+            qualification.verify_run(api, REPO, RUN, COMMIT, TAG)
+
+    def test_rejects_incomplete_foreign_attempt_and_workflow(self):
+        for run in (RUN, REPAIR_RUN):
+            for key, value in (("status", "in_progress"), ("conclusion", "cancelled"), ("run_attempt", 2),
+                               ("head_sha", "e" * 40), ("path", "other.yml"), ("event", "pull_request"),
+                               ("head_repository", {"full_name": "fork/repo"})):
+                api = PairAPI(); api.runs[run][key] = value
+                with self.subTest(run=run, key=key), self.assertRaises(ValueError): self.verify(api)
+        api = PairAPI(); api.runs[REPAIR_RUN]["head_branch"] = "unreviewed"
+        with self.assertRaises(ValueError): self.verify(api)
+
+    def test_rejects_missing_failed_or_extra_jobs(self):
+        for run in (RUN, REPAIR_RUN):
+            for index in range(len(PairAPI().jobs[run])):
+                api = PairAPI(); api.jobs[run][index]["conclusion"] = "cancelled"
+                with self.subTest(run=run, index=index), self.assertRaises(ValueError): self.verify(api)
+        api = PairAPI(); api.jobs[RUN] = [j for j in api.jobs[RUN] if j["name"] != "Validate gcc14 / Debug"]
+        with self.assertRaises(ValueError): self.verify(api)
+        api = PairAPI(); api.jobs[RUN].append(dict(api.jobs[RUN][0], name="unknown", id=500))
+        with self.assertRaises(ValueError): self.verify(api)
+
+    def test_rejects_missing_expired_empty_duplicate_and_foreign_artifacts(self):
+        for run in (RUN, REPAIR_RUN):
+            for change in ("missing", "expired", "empty", "duplicate", "foreign", "overlap"):
+                api = PairAPI(); artifacts = api.artifacts[run]
+                if change == "missing": artifacts.pop()
+                if change == "expired": artifacts[0]["expired"] = True
+                if change == "empty": artifacts[0]["size_in_bytes"] = 0
+                if change == "duplicate": artifacts.append(copy.deepcopy(artifacts[0]))
+                if change == "foreign": artifacts[0]["workflow_run"]["head_sha"] = "e" * 40
+                if change == "overlap": artifacts[0]["id"] = api.artifacts[REPAIR_RUN if run == RUN else RUN][0]["id"]
+                with self.subTest(run=run, change=change), self.assertRaises(ValueError): self.verify(api)
+
+    def test_pair_rechecks_original_after_repair_verification_and_tag(self):
+        class ChangingAPI(PairAPI):
+            def __init__(self):
+                super().__init__(); self.original_reads = 0
+
+            def get(self, endpoint, paginated=False):
+                value = super().get(endpoint, paginated)
+                if endpoint.endswith(f"/runs/{RUN}"):
+                    self.original_reads += 1
+                    if self.original_reads >= 3:
+                        value["run_attempt"] = 2
+                return value
+        with self.assertRaisesRegex(ValueError, "metadata changed"):
+            self.verify(ChangingAPI())
+        for endpoint, replacement in (("/commits/", {"sha": REPAIR_TOOLING}),
+                                       ("/compare/", {"status": "diverged"}),
+                                       ("/contents/", {"encoding": "base64", "content": "d3Jvbmc="})):
+            api = PairAPI(); original_get = api.get
+            def changed(path, paginated=False):
+                return replacement if endpoint in path else original_get(path, paginated)
+            with self.subTest(endpoint=endpoint), patch.object(api, "get", side_effect=changed), self.assertRaises(ValueError):
+                self.verify(api)
+
+    def test_composed_receipts_keep_original_bytes_and_bind_repair_results(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary); original = root / "original"; repair = root / "repair"
+            original.mkdir(); repair.mkdir()
+            proof = self.verify(); (root / "proof.json").write_text(json.dumps(proof))
+            for name, (toolchain, configuration) in qualification.RECEIPTS.items():
+                target = repair if name == "msvc-Debug.json" else original
+                (target / name).write_text(json.dumps(receipt(toolchain, configuration)), encoding="utf-8-sig")
+            (repair / "ctest-inventory.json").write_text(json.dumps({"tests": [{"name": "fixture"}, {"name": "portals.package-install"}]}))
+            (repair / "ctest-results.xml").write_text('<testsuite><testcase name="fixture"/><testcase name="portals.package-install"/></testsuite>')
+            envelope = {"schema": 1, "kind": "msvc-debug-repair-origin", "repository": REPO, "source_commit": COMMIT,
+                        "tag": TAG, "run_id": REPAIR_RUN, "run_attempt": 1, "workflow_path": qualification.WORKFLOW_PATH,
+                        "workflow_ref": f"{REPO}/{qualification.WORKFLOW_PATH}@refs/heads/main", "workflow_sha": REPAIR_TOOLING,
+                        "profile_sha256": PROFILE, "full_headless_tests": 2, "consumer_cache_sha256": ["e" * 64],
+                        "files": {name: qualification.sha256(repair / name) for name in ("msvc-Debug.json", "ctest-inventory.json", "ctest-results.xml")}}
+            origin = repair / "msvc-Debug-origin.json"; origin.write_text(json.dumps(envelope))
+            output = root / "composed"
+            result = qualification.compose_debug_receipts(root / "proof.json", original, repair, output, COMMIT, TAG)
+            self.assertEqual(result["schema"], 3)
+            for name in qualification.RECEIPTS:
+                self.assertEqual((output / name).read_bytes(), ((repair if name == "msvc-Debug.json" else original) / name).read_bytes())
+            with self.assertRaisesRegex(ValueError, "must be new"):
+                qualification.compose_debug_receipts(root / "proof.json", original, repair, output, COMMIT, TAG)
+            for key, value in (("workflow_sha", COMMIT), ("run_id", RUN), ("profile_sha256", "e" * 64)):
+                wrong = dict(envelope, **{key: value}); origin.write_text(json.dumps(wrong))
+                with self.subTest(key=key), self.assertRaises(ValueError):
+                    qualification.compose_debug_receipts(root / "proof.json", original, repair, root / "bad", COMMIT, TAG)
+            origin.write_text(json.dumps(envelope))
+            (repair / "ctest-results.xml").write_text('<testsuite><testcase name="fixture"/></testsuite>')
+            with self.assertRaisesRegex(ValueError, "complete configured"):
+                qualification.compose_debug_receipts(root / "proof.json", original, repair, root / "partial", COMMIT, TAG)
+
+
+class RepairAdmissionTests(unittest.TestCase):
+    def mode(self, **overrides):
+        values = dict(repair_only=False, publish=False, original_run="", repair_run="", repair_tooling="",
+                      packaging_tooling="", profile_hash="", workflow_sha=REPAIR_TOOLING, branch="main",
+                      event="workflow_dispatch", attempt="1")
+        values.update(overrides)
+        return qualification.release_mode(**values)
+
+    def test_explicit_modes_and_unchanged_four_profiles(self):
+        self.assertEqual(self.mode(), "fresh")
+        self.assertEqual(self.mode(original_run=str(RUN)), "full")
+        repair = dict(repair_only=True, repair_tooling=REPAIR_TOOLING, profile_hash=PROFILE)
+        self.assertEqual(self.mode(**repair), "repair-only")
+        self.assertEqual(self.mode(original_run=str(RUN), repair_run=str(REPAIR_RUN), repair_tooling=REPAIR_TOOLING,
+                                   packaging_tooling=REPAIR_TOOLING, profile_hash=PROFILE), "paired")
+        profiles = qualification.validation_matrix("fresh")["include"]
+        self.assertEqual({(p["toolchain"], p["configuration"]) for p in profiles},
+                         {(t, c) for t in ("msvc", "gcc14") for c in ("Debug", "Release")})
+        self.assertEqual(qualification.validation_matrix("repair-only")["include"], [profiles[0]])
+        self.assertEqual((profiles[0]["toolchain"], profiles[0]["configuration"], profiles[0]["msvc_runtime"]),
+                         ("msvc", "Debug", "MultiThreadedDebug"))
+
+    def test_repair_only_rejects_mixed_inputs_unreviewed_workflow_and_publication(self):
+        repair = dict(repair_only=True, repair_tooling=REPAIR_TOOLING, profile_hash=PROFILE)
+        for key, value in (("publish", True), ("original_run", str(RUN)), ("repair_run", str(REPAIR_RUN)),
+                           ("packaging_tooling", PACKAGE_TOOLING), ("repair_tooling", COMMIT),
+                           ("profile_hash", "bad"), ("branch", "feature/unreviewed"), ("event", "pull_request"), ("attempt", "2")):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                self.mode(**(repair | {key: value}))
+        for field in ("repair_tooling", "packaging_tooling", "profile_hash"):
+            with self.subTest(field=field), self.assertRaises(ValueError): self.mode(**{field: PROFILE})
+
+    def test_full_debug_test_evidence_rejects_subsets_and_failed_or_skipped_cases(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary); inventory = root / "inventory.json"; junit = root / "junit.xml"
+            inventory.write_text(json.dumps({"tests": [{"name": name} for name in ("fixture", "portals.package-install", "portals.line-edit.native")]}))
+            valid = '<testsuite><testcase name="fixture"/><testcase name="portals.package-install"/></testsuite>'
+            junit.write_text(valid)
+            self.assertEqual(qualification.repair_tests(inventory, junit), 2)
+            for wrong in ('<testsuite><testcase name="fixture"/></testsuite>',
+                          valid.replace('name="fixture"/>', 'name="fixture"><failure/></testcase>'),
+                          valid.replace('name="fixture"/>', 'name="fixture"><skipped/></testcase>')):
+                junit.write_text(wrong)
+                with self.assertRaises(ValueError): qualification.repair_tests(inventory, junit)
+
+    def test_profile_is_the_measured_consumer_only_policy(self):
+        source = Path(__file__).resolve().parents[2]
+        policy = source / "tools/release/msvc_debug_consumer.cmake"
+        measured = "b2a7ad9cc237964362ca7d9eaa3f10cdfa5dc75534dbd7ca79874007f3dbb13e"
+        self.assertEqual(hashlib.sha256(qualification.debug_policy_bytes(policy.read_bytes())).hexdigest(), measured)
+        with tempfile.TemporaryDirectory() as temporary:
+            for project in ("Portals", "UnrelatedProfileControl", "PortalsPackageConsumer"):
+                script = Path(temporary) / (project + ".cmake")
+                expected = "/DEBUG:FULL /INCREMENTAL:NO" if project == "PortalsPackageConsumer" else "/debug /INCREMENTAL"
+                script.write_text('cmake_minimum_required(VERSION 3.24)\n'
+                    f'set(CMAKE_PROJECT_NAME "{project}")\n'
+                    'set(CMAKE_EXE_LINKER_FLAGS_DEBUG "/debug /INCREMENTAL" CACHE STRING "")\n'
+                    'set(CMAKE_CXX_FLAGS_DEBUG "/Zi /Od /RTC1")\n'
+                    'set(CMAKE_MSVC_RUNTIME_LIBRARY MultiThreadedDebug)\n'
+                    f'include("{policy.as_posix()}")\n'
+                    f'if(NOT CMAKE_EXE_LINKER_FLAGS_DEBUG STREQUAL "{expected}" OR '
+                    'NOT CMAKE_CXX_FLAGS_DEBUG STREQUAL "/Zi /Od /RTC1" OR '
+                    'NOT CMAKE_MSVC_RUNTIME_LIBRARY STREQUAL MultiThreadedDebug)\n'
+                    'message(FATAL_ERROR "Consumer-only profile contract differs")\nendif()\n', encoding="utf-8")
+                result = subprocess.run(["cmake", "-P", str(script)], capture_output=True)
+                self.assertEqual(result.returncode, 0, result.stderr.decode(errors="replace"))
+
+    def test_exact_profile_execution_bytes_ignore_checkout_eol_and_never_overwrite(self):
+        policy = Path(__file__).resolve().parents[2] / "tools/release/msvc_debug_consumer.cmake"
+        measured = "b2a7ad9cc237964362ca7d9eaa3f10cdfa5dc75534dbd7ca79874007f3dbb13e"
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / "tooling"
+            destination = source / "tools/release/msvc_debug_consumer.cmake"
+            destination.parent.mkdir(parents=True)
+            destination.write_bytes(policy.read_bytes().replace(b"\r\n", b"\n"))
+            def git(*args):
+                return subprocess.check_output(["git", "-c", "core.autocrlf=false", "-c", "user.name=Fixture",
+                                                "-c", "user.email=fixture@example.invalid", "-C", str(source), *args])
+            git("init", "-q"); git("add", "."); git("commit", "-qm", "profile fixture")
+            revision = git("rev-parse", "HEAD").decode().strip()
+            blob = qualification.debug_policy_blob(source, revision)
+            expected = qualification.debug_policy_bytes(blob)
+            self.assertEqual(hashlib.sha256(expected).hexdigest(), measured)
+            self.assertEqual(qualification.debug_policy_bytes(blob.replace(b"\r\n", b"\n")), expected)
+            self.assertEqual(qualification.debug_policy_bytes(expected), expected)
+            output = Path(temporary) / "consumer.cmake"
+            result = qualification.materialize_debug_policy(source, revision, measured, output)
+            self.assertEqual(output.read_bytes(), expected)
+            self.assertEqual(result["profile_sha256"], measured)
+            self.assertEqual(result["profile_blob_sha256"], hashlib.sha256(blob).hexdigest())
+            with self.assertRaises(FileExistsError): qualification.materialize_debug_policy(source, revision, measured, output)
+            with self.assertRaises(ValueError): qualification.materialize_debug_policy(source, revision, "f" * 64, output.with_suffix('.bad'))
+            self.assertFalse(output.with_suffix('.bad').exists())
+
+    def test_recording_checks_actual_caches_checkout_and_full_results_without_rewriting_receipt(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary); build = root / "build"; directory = root / "receipt"
+            consumer = build / "package-install-Debug-fixture/consumer build"
+            consumer.mkdir(parents=True); directory.mkdir()
+            policy = Path(__file__).resolve().parents[2] / "tools/release/msvc_debug_consumer.cmake"
+            cache = {"CMAKE_BUILD_TYPE": "Debug", "CMAKE_GENERATOR": "Ninja", "CMAKE_MSVC_RUNTIME_LIBRARY": "MultiThreadedDebug",
+                     "PORTALS_BUILD_TESTS": "ON", "PORTALS_BUILD_EXAMPLES": "ON", "PORTALS_BUILD_TOOLS": "ON", "PORTALS_ENABLE_SIXEL": "ON",
+                     "CMAKE_CXX_FLAGS_DEBUG": "/Zi /Ob0 /Od /RTC1", "CMAKE_CXX_FLAGS": "/EHsc /bigobj"}
+            def write_cache(path, values):
+                path.write_text(''.join(f'{key}:STRING={value}\n' for key, value in values.items()), encoding="utf-8")
+            write_cache(build / "CMakeCache.txt", cache)
+            write_cache(consumer / "CMakeCache.txt", cache | {"CMAKE_PROJECT_NAME": "PortalsPackageConsumer", "CMAKE_EXE_LINKER_FLAGS_DEBUG": "/DEBUG:FULL /INCREMENTAL:NO"})
+            native = directory / "msvc-Debug.json"; native.write_text(json.dumps(receipt("msvc", "Debug")), encoding="utf-8-sig")
+            native_bytes = native.read_bytes()
+            (directory / "ctest-inventory.json").write_text(json.dumps({"tests": [{"name": "portals.package-install"}]}))
+            (directory / "ctest-results.xml").write_text('<testsuite><testcase name="portals.package-install"/></testsuite>')
+            args = (root, build, directory, COMMIT, TAG, REPO, REPAIR_RUN, REPAIR_TOOLING, qualification.sha256(policy), policy)
+            with patch.object(qualification.subprocess, "check_output", return_value=COMMIT), \
+                    patch.object(qualification.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)):
+                result = qualification.record_debug_repair(*args)
+                self.assertEqual(result["full_headless_tests"], 1)
+                self.assertEqual(native.read_bytes(), native_bytes)
+                with self.assertRaises(FileExistsError): qualification.record_debug_repair(*args)
+                (directory / "msvc-Debug-origin.json").unlink()
+                for key, value in (("CMAKE_CXX_FLAGS_DEBUG", "/O2 /DNDEBUG"), ("CMAKE_BUILD_TYPE", "Release"),
+                                   ("CMAKE_MSVC_RUNTIME_LIBRARY", "MultiThreaded"), ("CMAKE_TOOLCHAIN_FILE", str(policy))):
+                    write_cache(build / "CMakeCache.txt", cache | {key: value})
+                    with self.subTest(key=key), self.assertRaises(ValueError): qualification.record_debug_repair(*args)
+                write_cache(build / "CMakeCache.txt", cache)
+                write_cache(consumer / "CMakeCache.txt", cache | {"CMAKE_PROJECT_NAME": "PortalsPackageConsumer", "CMAKE_EXE_LINKER_FLAGS_DEBUG": "/debug /INCREMENTAL"})
+                with self.assertRaisesRegex(ValueError, "consumer symbols"):
+                    qualification.record_debug_repair(*args)
+            with patch.object(qualification.subprocess, "check_output", return_value=REPAIR_TOOLING), \
+                    patch.object(qualification.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)):
+                with self.assertRaisesRegex(ValueError, "immutable source"):
+                    qualification.record_debug_repair(*args)
+
+    def test_workflow_repair_cannot_reach_package_or_publish_and_hook_is_step_local(self):
+        workflow = (Path(__file__).resolve().parents[2] / ".github/workflows/release.yml").read_text()
+        for name, next_name in (("package", "assemble"), ("assemble", "publish")):
+            section = workflow.split(f"  {name}:\n", 1)[1].split(f"  {next_name}:\n", 1)[0]
+            self.assertIn("needs.prepare.outputs.mode != 'repair-only'", section)
+        self.assertIn("needs.prepare.outputs.mode != 'repair-only'", workflow.split("  publish:\n", 1)[1])
+        self.assertIn("release-msvc-debug-repair", workflow)
+        self.assertIn("cancel-in-progress: false", workflow)
+        self.assertNotIn('"CMAKE_TOOLCHAIN_FILE=$policy" >> $env:GITHUB_ENV', workflow)
+        repair = workflow.split("Run the entire repaired MSVC Debug suite", 1)[1].split("Record repair disk capacity after CTest", 1)[0]
+        self.assertIn('$env:CMAKE_TOOLCHAIN_FILE =', repair)
+        self.assertIn('--output-junit', repair)
+        self.assertNotIn(' -R ', repair)
+        self.assertIn('HEADLESS_EXCLUSION', repair)
 
 if __name__ == "__main__":
     unittest.main()

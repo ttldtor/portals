@@ -46,13 +46,14 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       mode: ${{ steps.select.outputs.mode }}
+      wasm_required: ${{ steps.select.outputs.wasm_required }}
     steps:
       - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.checkout_ref || github.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - name: Recognize exact release preparation metadata
+      - name: Recognize exact release-only tooling or preparation metadata
         id: select
         if: github.event_name == 'pull_request'
         env:
@@ -63,7 +64,7 @@ jobs:
 
   wasm:
     needs: selection
-    if: github.event_name != 'pull_request' || needs.selection.outputs.mode != 'release-metadata'
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.selection.result != 'success' || needs.selection.outputs.wasm_required != 'false') }}
     name: WASM ${{ matrix.mode }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30

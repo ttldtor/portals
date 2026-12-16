@@ -133,6 +133,42 @@ No fixed wall-clock saving is promised; other validation jobs can dominate.
 
 ## Release assets and compatibility
 
+### Repair only a failed MSVC Debug qualification
+
+The explicit `repair_only` dispatch mode runs the complete MSVC Debug suite and
+installed consumers against the existing immutable tag. It cannot package or
+publish, even when publication is requested. It has separate, non-cancelling
+concurrency, so other original qualification jobs may finish independently.
+Only a reviewed main workflow revision and the exact `repair_profile_sha256`
+are accepted. The consumer-only toolchain is scoped to the CTest process;
+producer compilation retains its original settings, full Debug symbols and CRT.
+Disk snapshots before/after producer compilation and after CTest retain free
+bytes, extension totals and largest owned outputs. This mode deletes no files.
+
+After both runs complete, `qualification_run_id` together with
+`debug_repair_run_id`, `repair_tooling_sha`, `packaging_tooling_sha` and
+`repair_profile_sha256` requests the separate schema3 paired proof. The original
+run must have passed both Release jobs, produced both complete SDKs, and passed
+GNU Debug, naming and both WASM configurations. Only its MSVC Debug failure and
+the enumerated consequent packaging/publication skips are permitted. The repair
+must pass full MSVC Debug on exactly the same tagged source. Both source runs
+must be first attempts; use a new repair run rather than mixing rerun artifacts.
+
+Schema3 retains each artifact's original run, job, workflow revision and
+immutable artifact ID. Original receipt bytes and Release SDK bytes are kept;
+the new repair envelope separately records actual source/cache/profile and the
+complete CTest inventory/results. Packaging verifies the original SDK tooling
+identity before executing payload code, retains fresh unpack/relocation and
+the independent Linux source consumer, and reconfirms the remote tag before
+publication. Missing, foreign, expired, duplicate or incomplete evidence fails.
+Source, repair workflow and packaging workflow commits are distinct identities.
+The ordinary full-matrix path and schema2 recovery retain their existing rules.
+
+Repair-only qualification may overlap implementation of the final verifier,
+after its own profile, source binding and publication guards have been reviewed.
+It does not itself authorize artifact reuse or release publication. See the
+[qualification tool reference](developer-tools-release.md).
+
 The first release set contains:
 
 - Windows x64 MSVC Release ZIP with five examples, installed static SDK including

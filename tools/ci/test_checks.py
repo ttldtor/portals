@@ -95,7 +95,7 @@ class SelectionTests(unittest.TestCase):
             self.assertEqual(result["mode"], "docs")
             self.assertEqual(len(result["paths"]), 351)
             self.assertEqual((root / "outputs").read_text(),
-                             "mode=docs\nnative_profile=full\ntargets=[]\ntests=[]\nctest_regex=\n")
+                             "mode=docs\nnative_profile=full\ntargets=[]\ntests=[]\nctest_regex=\nwasm_required=true\n")
             self.assertIn("Selected checks: docs", (root / "summary").read_text())
             result = subprocess.run(
                 [sys.executable, str(script), "select", "--base", "missing-ref",
@@ -224,7 +224,7 @@ class NativeProfileTests(unittest.TestCase):
         self.assertEqual(json.loads(stdout.getvalue())["paths"],
                          ["docs/guide\nnative_profile=file-dialog=spoof.md"])
         self.assertEqual(output.read_text(),
-                         "mode=docs\nnative_profile=full\ntargets=[]\ntests=[]\nctest_regex=\n")
+                         "mode=docs\nnative_profile=full\ntargets=[]\ntests=[]\nctest_regex=\nwasm_required=true\n")
 
     def test_cli_focus_and_output_escaping_use_complete_git_diff(self):
         script = Path(__file__).with_name("checks.py").resolve()
@@ -270,7 +270,8 @@ class NativeProfileTests(unittest.TestCase):
         self.assertEqual(json.loads(emitted["tests"]), output["tests"])
         self.assertEqual(json.loads(emitted["targets"]), output["targets"])
         self.assertEqual(emitted["ctest_regex"], output["ctest_regex"])
-        self.assertEqual(set(emitted), {"mode", "native_profile", "targets", "tests", "ctest_regex"})
+        self.assertEqual(set(emitted), {"mode", "native_profile", "targets", "tests", "ctest_regex", "wasm_required"})
+        self.assertEqual(emitted["wasm_required"], "true")
         # A rename into a documentation-looking path must expose its old code path.
         base = git("rev-parse", "HEAD")
         git("mv", "src/widgets/ui_file_dialog.cpp", "docs/output=spoof.md")
@@ -389,6 +390,7 @@ class HostedLightweightTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             for path in ("tools/release/qualification.py", "tools/ci/test_release_qualification.py",
+                         "tools/release/msvc_debug_consumer.cmake",
                          "tools/ci/new_policy.py", "tools/package/bundle.cmake", "docs/guide.md"):
                 file = root / path
                 file.parent.mkdir(parents=True, exist_ok=True)
@@ -408,6 +410,64 @@ class HostedLightweightTests(unittest.TestCase):
             self.assertEqual(checks.select_hosted_mode(changes, root, "base", "head", ""), "full")
             with patch.object(Path, "is_symlink", return_value=True):
                 self.assertEqual(choose("tools/release/qualification.py", "A"), "full")
+
+    def test_exact_repair_profile_and_prepared_verifier_paths_preserve_full_fallback(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            paths = ["tools/release/msvc_debug_consumer.cmake", "tools/package/verify_prepared.cmake",
+                     "tools/release/unreviewed.cmake", "src/runtime.cpp", "CMakeLists.txt", "docs/releasing.md"]
+            for path in paths:
+                file = root / path; file.parent.mkdir(parents=True, exist_ok=True); file.write_text("fixture")
+            def choose(changes):
+                return checks.select_hosted_mode(changes, root, "base", "head", "")
+            profile = {"path": paths[0], "status": "A"}
+            verifier = {"path": paths[1], "status": "M"}
+            self.assertEqual(choose([profile, verifier]), "tooling")
+            self.assertEqual(choose([profile, {"path": paths[5], "status": "M"}]), "tooling")
+            for path in paths[2:5]:
+                self.assertEqual(choose([profile, {"path": path, "status": "M"}]), "full")
+            for status in ("A", "D", "T", "R100"):
+                self.assertEqual(choose([{"path": paths[1], "status": status}]), "full")
+            for status in ("D", "T", "R100"):
+                self.assertEqual(choose([{"path": paths[0], "status": status}]), "full")
+            (root / paths[0]).unlink()
+            self.assertEqual(choose([profile]), "full")
+
+    def test_wasm_skip_is_exact_release_tooling_and_self_change_stays_required(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            paths = ["tools/release/msvc_debug_consumer.cmake", "tools/package/verify_prepared.cmake",
+                     "tools/ci/checks.py", "tools/ci/check_contracts.json", ".github/workflows/release.yml",
+                     ".github/workflows/wasm.yml", "src/runtime.cpp", "CMakeLists.txt", "examples/wasm_gallery/main.cpp",
+                     "tools/release/unknown.py", "docs/releasing.md"]
+            for path in paths:
+                file = root / path; file.parent.mkdir(parents=True, exist_ok=True); file.write_text("fixture")
+            release = [{"path": path, "status": "A" if path == paths[0] else "M"} for path in paths[:5]]
+            def required(changes):
+                return checks.wasm_required(changes, root, "base", "head", "")
+            self.assertFalse(required(release))
+            self.assertFalse(required(release + [{"path": paths[-1], "status": "M"}]))
+            for path in paths[5:-1]:
+                self.assertTrue(required(release + [{"path": path, "status": "M"}]), path)
+            for status in ("D", "T", "R100"):
+                self.assertTrue(required([{"path": paths[0], "status": status}]))
+            self.assertTrue(required([]))
+            (root / paths[0]).unlink()
+            self.assertTrue(required(release))
+
+    def test_wasm_workflow_only_explicit_false_can_skip_pr_and_full_matrix_stays(self):
+        workflow = (Path(__file__).resolve().parents[2] / ".github/workflows/wasm.yml").read_text()
+        self.assertIn("needs.selection.result != 'success'", workflow)
+        self.assertIn("needs.selection.outputs.wasm_required != 'false'", workflow)
+        self.assertIn("github.event_name != 'pull_request'", workflow)
+        self.assertIn("inputs.full_matrix && '[\"debug\",\"release\"]'", workflow)
+        # Truth table for the exact documented fail-closed guard.
+        for event in ("pull_request", "workflow_call", "workflow_dispatch"):
+            for result in ("success", "failure", "skipped", ""):
+                for predicate in ("false", "true", "", None):
+                    run = event != "pull_request" or result != "success" or predicate != "false"
+                    skip = event == "pull_request" and result == "success" and predicate == "false"
+                    self.assertEqual(run, not skip)
 
     def test_select_uses_github_head_ref_default(self):
         branch = "task/PRTLS-416-BUILD-prepare-release-v0.8.0"

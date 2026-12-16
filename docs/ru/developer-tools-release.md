@@ -376,6 +376,46 @@ GNU 14, включая официальный Linux release matrix. Компил
 
 ## Сборка артефактов выпуска в CI
 
+### Доказательство восстановления MSVC Debug
+
+Дополнительные команды `qualification.py` сохраняют готовые Release SDK при
+единственном отказе исходного MSVC Debug. У всех есть `--help` без входных
+данных, сети и побочных действий. Общие обязательные параметры: точные
+`--commit` и `--tag`; `--output` создаёт новый JSON без перезаписи. Exit0 —
+успех/справка, exit1 — отказ проверки/I/O, exit2 — неверный CLI. Команды не
+компилируют, не запускают workflow, не удаляют бинарники и не публикуют выпуск.
+
+| Команда | Обязательные входы | Результат и побочные действия |
+| --- | --- | --- |
+| `verify-debug-repair` | `--repository`, `--run-id`, `--repair-run-id`, `--repair-tooling-commit`, `--packaging-tooling-commit`, `--profile-sha256` | Онлайн-проверка official runs/artifacts/main/tag; schema3 с отдельным происхождением каждого артефакта |
+| `record-debug-repair` | `--source`, `--build`, `--directory`, `--repository`, `--run-id`, `--tooling-commit`, `--profile-sha256`, `--policy` | После полного CTest читает фактические source/cache/results, создаёт новый `msvc-Debug-origin.json`; native receipt не меняется |
+| `compose-debug-receipts` | `--proof-file`, `--original-directory`, `--repair-directory`, `--output-directory` | Проверяет исходные3 receipts и repaired Debug/envelope/inventory/JUnit, копирует четыре неизменённых receipt в новый каталог, фиксирует хеши/происхождение; отказ сохраняет рабочие файлы |
+
+Онлайн-проверке нужен аутентифицированный `gh`. Допустим только исходный отказ
+MSVC Debug при успешных остальных обязательных gates, двух полных Release SDK
+и новом полном Debug PASS на том же tagged source под точными reviewed main
+revision/profile hash. Source и workflow commits проверяются раздельно.
+Принимаются только первые attempts; неизвестные, смешанные, неполные и
+неоднозначные доказательства отклоняются. `repair_only` отвергает publish/reuse
+inputs и не может перейти к Package/assemble/publish. Полный путь и schema2
+сохраняют прежние правила.
+
+[`msvc_debug_consumer.cmake`](../../tools/release/msvc_debug_consumer.cmake) —
+внутренний toolchain, передаваемый через `CMAKE_TOOLCHAIN_FILE` только окружению
+дочернего CTest repair-запуска. Точный project-name guard меняет лишь Debug
+executable link проекта `PortalsPackageConsumer` на `/DEBUG:FULL /INCREMENTAL:NO`.
+Compiler flags, Debug CRT/assertions и полный PDB сохраняются; producer и другие
+проекты сохраняют свои настройки. Существующий environment toolchain вызывает
+отказ; перезаписи нет. Хеш байтов helper должен совпасть с reviewed input.
+Workflow записывает committed Git blob с измеренными Windows CRLF-переносами
+в новый временный файл: настройки EOL checkout не меняют execution hash.
+Идентичность исходного tooling и измеренные байты сохраняются; producer этот
+временный профиль не загружает.
+
+При paired packaging `verify_prepared.cmake` также требует
+`EXPECTED_TOOLING_REVISION`, совпадающий с исходным `bundleToolingCommit`, до
+запуска примеров/потребителей. Байты и маркировка SDK не меняются.
+
 Исходник: [package.cmake](../../tools/release/package.cmake). Внутренний
 помощник CMake 3.24+/Git, вызываемый [release.yml](../../.github/workflows/release.yml).
 Он использует проверенные сборки и сам не запускает полные наборы тестов
