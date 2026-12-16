@@ -241,7 +241,8 @@ std::expected<BackgroundTicket, BackgroundError> BackgroundPool::submit(std::uni
   try {
     auto retained = std::shared_ptr<BackgroundJob>(std::move(job));
 
-    state_->pending[(state_->head + state_->count) % state_->pending.size()] = retained;
+    const std::weak_ptr<BackgroundJob> ticket{retained};
+    state_->pending[(state_->head + state_->count) % state_->pending.size()] = std::move(retained);
     ++state_->count;
 
     lock.unlock();
@@ -249,7 +250,7 @@ std::expected<BackgroundTicket, BackgroundError> BackgroundPool::submit(std::uni
     // predicate. Wake all so a blocked publisher cannot consume the sole signal.
     state_->signal->notify(false);
 
-    return BackgroundTicket(retained);
+    return BackgroundTicket(ticket);
   } catch (const std::bad_alloc &) {
     return std::unexpected(BackgroundError::NO_MEMORY);
   }

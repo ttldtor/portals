@@ -7,8 +7,10 @@
 
 #include "support/examples/replay/terminal.hpp"
 
+#include <condition_variable>
 #include <future>
 #include <latch>
+#include <mutex>
 
 namespace {
 using namespace portals;
@@ -26,19 +28,18 @@ struct Probe {
   std::promise<void> entered;
   std::latch release{1};
   std::atomic<unsigned> runs{}, publications{};
-  std::atomic<bool> available{true}, finished{};
+  std::atomic<bool> available{true}, finished{}, retiredOnWorker{};
   std::atomic<const void *> prepared{};
   std::thread::id worker;
 };
 
 struct Release {
   std::shared_ptr<Probe> probe;
-  bool released{};
+  std::atomic<bool> released{};
 
   void now() {
-    if (!released) {
+    if (!released.exchange(true)) {
       probe->release.count_down();
-      released = true;
     }
   }
 
@@ -100,11 +101,13 @@ public:
   ~RetiringLongJob() override {
     if (!ran_)
       return;
+    retirement_->retiredOnWorker = retirement_->worker == std::this_thread::get_id();
     retirement_->entered.set_value();
     retirement_->release.wait();
   }
 
   void run(std::stop_token) noexcept override {
+    retirement_->worker = std::this_thread::get_id();
     ran_ = true;
   }
 
@@ -125,11 +128,24 @@ TEST_CASE("long class reservation survives worker payload destruction") {
   auto second = std::make_shared<Probe>();
   auto interactive = std::make_shared<Probe>();
   Release releaseRetirement{retirement}, releaseSecond{second}, releaseInteractive{interactive};
+  std::mutex watchdogMutex;
+  std::condition_variable_any watchdogChanged;
+  std::jthread watchdog([&](std::stop_token stop) {
+    std::unique_lock lock(watchdogMutex);
+    watchdogChanged.wait_for(lock, stop, 5s, [] {
+      return false;
+    });
+    if (!stop.stop_requested()) {
+      releaseRetirement.now();
+    }
+  });
   auto destructorEntered = retirement->entered.get_future();
   auto interactiveEntered = interactive->entered.get_future();
   std::unique_ptr<BackgroundJob> first = std::make_unique<RetiringLongJob>(retirement);
   auto firstTicket = take(pool->submit(first));
   REQUIRE(destructorEntered.wait_for(5s) == std::future_status::ready);
+  CHECK(retirement->retiredOnWorker);
+  CHECK(retirement->worker != std::this_thread::get_id());
   auto queued = job(second, BackgroundWorkClass::LONG_RUNNING);
   auto secondTicket = take(pool->submit(queued));
   auto shortJob = job(interactive);
