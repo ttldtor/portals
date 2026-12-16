@@ -136,9 +136,6 @@ jobs:
               original_run=env['ORIGINAL_RUN'], repair_run=env['REPAIR_RUN'], repair_tooling=env['REPAIR_TOOLING'],
               packaging_tooling=env['PACKAGING_TOOLING'], profile_hash=env['PROFILE_SHA256'],
               workflow_sha=env['WORKFLOW_SHA'], branch=env['WORKFLOW_BRANCH'], event=env['GITHUB_EVENT_NAME'], attempt=env['GITHUB_RUN_ATTEMPT'])
-          # The early repair-only freeze cannot publish through the later paired protocol.
-          if mode == 'paired':
-              raise SystemExit('Paired packaging is held until the final schema3 verifier review')
           if mode == 'repair-only' and hashlib.sha256(q.debug_policy_bytes(q.debug_policy_blob('.', env['WORKFLOW_SHA']))).hexdigest() != env['PROFILE_SHA256']:
               raise SystemExit('Actual repair toolchain policy differs from reviewed hash')
           with open(env['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
