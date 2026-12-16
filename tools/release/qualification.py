@@ -31,7 +31,10 @@ REPAIR_JOB = "Validate msvc / Debug"
 REPAIR_ARTIFACT = "validation-msvc-Debug"
 REPAIR_FILES = {"msvc-Debug.json", "msvc-Debug-origin.json", "ctest-inventory.json", "ctest-results.xml"}
 ORIGINAL_REPAIR_ARTIFACTS = ARTIFACTS - {REPAIR_ARTIFACT}
-DEPENDENT_SKIPS = PACKAGE_JOBS | {"package", "assemble", "publish"}
+# GitHub retains the literal display template when skipping before matrix expansion.
+PACKAGE_MATRIX_PLACEHOLDER = "Package ${{ matrix.toolchain }} / ${{ matrix.configuration }}"
+PACKAGE_AGGREGATE_SKIPS = {"package", PACKAGE_MATRIX_PLACEHOLDER}
+DEPENDENT_SKIPS = PACKAGE_JOBS | PACKAGE_AGGREGATE_SKIPS | {"assemble", "publish"}
 
 
 def release_mode(repair_only, publish, original_run, repair_run, repair_tooling, packaging_tooling,
@@ -232,7 +235,8 @@ def repair_run_snapshot(api, repository, workflow, run_id, head, conclusion, rep
             raise ValueError(f"unexpected original/repair job: {name}")
     if not repair and by_name.get(REPAIR_JOB, {}).get("conclusion") != "failure":
         raise ValueError("original run must have exactly the MSVC Debug failure")
-    if "package" in by_name and PACKAGE_JOBS & by_name.keys():
+    aggregates = PACKAGE_AGGREGATE_SKIPS & by_name.keys()
+    if len(aggregates) > 1 or (aggregates and PACKAGE_JOBS & by_name.keys()):
         raise ValueError("ambiguous dependent package jobs")
     expected_artifacts = {REPAIR_ARTIFACT} if repair else ORIGINAL_REPAIR_ARTIFACTS
     artifacts = page_items(api.get(f"{prefix}/runs/{run_id}/artifacts?per_page=100", paginated=True), "artifacts")

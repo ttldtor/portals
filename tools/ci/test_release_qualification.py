@@ -266,7 +266,7 @@ class PairAPI:
         original_jobs = [dict(job, conclusion="failure" if job["name"] == qualification.REPAIR_JOB else "success")
                          for job in original.jobs if job["name"] in qualification.REQUIRED_JOBS or job["name"] == "wasm / selection"]
         skipped = [{"name": name, "status": "completed", "conclusion": "skipped", "run_attempt": 1}
-                   for name in ("package", "assemble", "publish")]
+                   for name in (qualification.PACKAGE_MATRIX_PLACEHOLDER, "assemble", "publish")]
         repair_jobs = [{"name": name, "status": "completed", "conclusion": "success", "run_attempt": 1}
                        for name in ("prepare", qualification.REPAIR_JOB)]
         repair_jobs += skipped + [{"name": name, "status": "completed", "conclusion": "skipped", "run_attempt": 1}
@@ -332,6 +332,37 @@ class DebugRepairTests(unittest.TestCase):
         with self.assertRaises(ValueError): self.verify(api)
         api = PairAPI(); api.jobs[RUN].append(dict(api.jobs[RUN][0], name="unknown", id=500))
         with self.assertRaises(ValueError): self.verify(api)
+
+    def test_exact_unexpanded_package_job_from_original_and_repair_runs(self):
+        # This is the actual official skipped-job display shape, not a wildcard.
+        placeholder = "Package ${{ matrix.toolchain }} / ${{ matrix.configuration }}"
+        self.assertEqual(qualification.PACKAGE_MATRIX_PLACEHOLDER, placeholder)
+        self.verify(PairAPI())
+        for run in (RUN, REPAIR_RUN):
+            for conclusion in ("success", "failure", "cancelled"):
+                api = PairAPI()
+                selected = next(job for job in api.jobs[run] if job["name"] == placeholder)
+                selected["conclusion"] = conclusion
+                with self.subTest(run=run, conclusion=conclusion), self.assertRaises(ValueError): self.verify(api)
+            for name in ("package", "Package msvc / Release", "Package gcc14 / Release"):
+                api = PairAPI()
+                selected = next(job for job in api.jobs[run] if job["name"] == placeholder)
+                api.jobs[run].append(dict(selected, id=9000, name=name))
+                with self.subTest(run=run, coexist=name), self.assertRaisesRegex(ValueError, "ambiguous dependent"):
+                    self.verify(api)
+            api = PairAPI()
+            next(job for job in api.jobs[run] if job["name"] == placeholder)["name"] = "package"
+            self.verify(api)
+            api = PairAPI()
+            selected = next(job for job in api.jobs[run] if job["name"] == placeholder)
+            api.jobs[run] = [job for job in api.jobs[run] if job["name"] != placeholder]
+            api.jobs[run] += [dict(selected, id=9000 + index, name=name)
+                              for index, name in enumerate(sorted(qualification.PACKAGE_JOBS))]
+            self.verify(api)
+            for name in ("Package anything / Release", "Package ${{ matrix.other }} / ${{ matrix.configuration }}"):
+                api = PairAPI()
+                next(job for job in api.jobs[run] if job["name"] == placeholder)["name"] = name
+                with self.subTest(run=run, unknown=name), self.assertRaises(ValueError): self.verify(api)
 
     def test_rejects_missing_expired_empty_duplicate_and_foreign_artifacts(self):
         for run in (RUN, REPAIR_RUN):
