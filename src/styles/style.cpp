@@ -740,7 +740,21 @@ StyleSheet themeFromTokens(ThemeTokens tokens) {
                                           {"identifier", {.foreground = tokens.foreground}},
                                           {"operator", {.foreground = tokens.foreground}},
                                           {"heading", {.foreground = tokens.heading, .bold = true}},
-                                          {"markup", {.foreground = tokens.accent}}});
+                                          {"markup", {.foreground = tokens.accent}},
+                                          {"type", {.foreground = tokens.heading}},
+                                          {"function", {.foreground = tokens.accent}},
+                                          {"tag", {.foreground = tokens.accent, .bold = true}},
+                                          {"attribute", {.foreground = tokens.heading}},
+                                          {"preprocessor", {.foreground = tokens.accent, .bold = true}},
+                                          {"punctuation", {.foreground = tokens.foreground}},
+                                          {"variable", {.foreground = tokens.heading}},
+                                          {"error", {.foreground = tokens.heading, .bold = true}},
+                                          {"diff-added", {.foreground = tokens.heading}},
+                                          {"diff-removed", {.foreground = tokens.accent, .bold = true}},
+                                          {"diff-header", {.foreground = tokens.heading, .bold = true}},
+                                          {"prompt", {.foreground = tokens.accent, .bold = true}},
+                                          {"output", {.foreground = tokens.muted}}});
+  const auto syntaxRoles = syntax.roles;
   sheet.rules.push_back(std::move(syntax));
 
   const auto matchRoles = std::make_shared<const std::vector<StyleRolePatch>>(std::initializer_list<StyleRolePatch>{
@@ -768,8 +782,8 @@ StyleSheet themeFromTokens(ThemeTokens tokens) {
   syntaxDisabled.selector.type = "DocumentView";
   syntaxDisabled.selector.state = StyleState::DISABLED;
   auto disabledRoles = std::make_shared<std::vector<StyleRolePatch>>(0);
-  for (const auto name : {"keyword", "number", "string", "comment", "identifier", "operator", "heading", "markup"}) {
-    disabledRoles->push_back({name, {.foreground = tokens.muted, .bold = false}});
+  for (const auto &role : *syntaxRoles) {
+    disabledRoles->push_back({role.name, {.foreground = tokens.muted, .bold = false}});
   }
   syntaxDisabled.roles = std::move(disabledRoles);
   sheet.rules.push_back(std::move(syntaxDisabled));

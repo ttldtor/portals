@@ -1141,3 +1141,32 @@ TEST_CASE("rejectNul accepts zero bytes inside nonzero UTF16 and UTF32 scalars")
     CHECK(out[0].scalar == U'A');
   }
 }
+
+TEST_CASE("canonical extracted UTF8 retains authored FEFF across every split") {
+  const std::array bytes{std::byte{0xef}, std::byte{0xbb}, std::byte{0xbf}, std::byte{0x41}};
+  for (std::size_t split = 0; split <= bytes.size(); ++split) {
+    DocumentDecoderOptions options;
+    options.explicitEncoding = DocumentEncoding::UTF8;
+    options.recognizeBom = false;
+    DocumentDecoder decoder(options);
+    std::array<DecodedScalar, 4> output{};
+    const auto first = decoder.feed(std::span(bytes).first(split), 0, false, output);
+    REQUIRE(first.status == DocumentDecodeStatus::NEED_INPUT);
+    const auto last =
+      decoder.feed(std::span(bytes).subspan(split), split, true, std::span(output).subspan(first.outputProduced));
+    REQUIRE(last.status == DocumentDecodeStatus::DONE);
+    REQUIRE(first.outputProduced + last.outputProduced == 2);
+    CHECK(output[0].scalar == U'\ufeff');
+    CHECK(output[0].byteOffset == 0);
+    CHECK(output[0].byteLength == 3);
+    CHECK(output[1].scalar == U'A');
+    CHECK(output[1].byteOffset == 3);
+    CHECK(decoder.bomLength() == 0);
+    CHECK_FALSE(decoder.bomMismatch());
+  }
+  DocumentDecoderOptions options;
+  options.recognizeBom = false;
+  DocumentDecoder unresolved(options);
+  std::array<DecodedScalar, 4> output{};
+  CHECK(unresolved.feed(bytes, 0, true, output).status == DocumentDecodeStatus::ENCODING_UNRESOLVED);
+}

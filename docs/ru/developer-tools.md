@@ -32,6 +32,7 @@
 | Подготовить PR релиза | `tools/release/start.ps1` или `start.py` | [Подготовка релиза](developer-tools-release.md) |
 | Проверить повторно используемую квалификацию | `python tools/release/qualification.py --help` | [Квалификация выпуска](developer-tools-release.md#tool-release-qualification-ru) |
 | Собрать и опубликовать файлы релиза | Workflow релиза | [Помощники CI](developer-tools-release.md) |
+| Создать приватные лексеры кода | `python tools/generate_code_lexers.py --help` | [Зафиксированный генератор](developer-tools-build.md#tool-code-lexers) |
 
 ## Как читать команды
 

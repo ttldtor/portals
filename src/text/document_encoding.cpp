@@ -423,13 +423,15 @@ DocumentDecodeResult DocumentDecoder::feedImpl(std::span<const std::byte> input,
     if (!selected_) {
       const Bom *match = nullptr;
       bool possibleLonger = false;
-      for (const auto &bom : BOMS) {
-        auto compared = std::min<int>(pendingSize_, bom.size);
-        if (std::equal(pending_.begin(), pending_.begin() + compared, bom.bytes.begin())) {
-          if (pendingSize_ >= bom.size && !match)
-            match = &bom;
-          if (pendingSize_ < bom.size)
-            possibleLonger = true;
+      if (options_.recognizeBom) {
+        for (const auto &bom : BOMS) {
+          auto compared = std::min<int>(pendingSize_, bom.size);
+          if (std::equal(pending_.begin(), pending_.begin() + compared, bom.bytes.begin())) {
+            if (pendingSize_ >= bom.size && !match)
+              match = &bom;
+            if (pendingSize_ < bom.size)
+              possibleLonger = true;
+          }
         }
       }
       if (possibleLonger && !eof && result.inputConsumed < input.size() && result.inputConsumed < options_.workLimit) {

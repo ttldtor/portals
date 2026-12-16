@@ -5,6 +5,35 @@ planned work is not included. An **Unreleased** heading has no publication date.
 
 ## Unreleased
 
+### Added
+
+- Shared language metadata and worker-owned syntax artifacts for bounded source
+  viewing and embedded code consumers, including D and F#. The runtime corpus
+  covers 100 distinct language examples with and without a final line break.
+- Optional viewer code profiles with immediate local previews and background
+  source-qualified refinement. Original encoded byte coordinates are preserved;
+  source text and source-sized style vectors are not materialized in RAM.
+  Scratch storage has an explicit disk quota and capacity failures remain typed.
+- Independent read-session capability for providers that can read through separate
+  handles. Default providers retain serialized access.
+- Background work classes preserve interactive worker capacity beside long source
+  jobs; executors without that capability retain finite previews.
+
+### Fixed
+
+- Finite SQL previews reuse the same bounded dialect tokenizer as complete SQL
+  artifacts, including MySQL executable comments.
+- Pinned Asymptote, MetaPost, Magik and PowerBASIC lexical cases, and Standard ML
+  and Gui4Cli end-of-file styling. Gui4Cli commands following line comments are
+  recognized again.
+
+### Compatibility
+
+- Rebuild the static SDK and consumers together after appended decoder,
+  source-capability, viewer-configuration and status fields.
+- Emscripten scratch-backed syntax operations report UNSUPPORTED rather than
+  retaining source-sized artifacts in the default in-memory filesystem.
+
 ## v0.9.0 (2026-12-15)
 
 ### Added

@@ -54,6 +54,40 @@ target_sources(portals_core PRIVATE src/terminal/legacy.cpp)
 target_sources(portals_core PRIVATE src/widgets/input_mask.cpp src/widgets/masked_input.cpp)
 target_sources(portals_core PRIVATE src/widgets/text_area_layout.cpp src/widgets/text_area.cpp src/widgets/ui_text_area.cpp)
 target_sources(portals_core PRIVATE src/text/text_annotations.cpp src/text/text_annotation_scan.cpp)
+include("${CMAKE_CURRENT_SOURCE_DIR}/vendor/code-language-data/verify.cmake")
+target_sources(portals_core PRIVATE src/text/code_language.cpp)
+
+target_sources(portals_core PRIVATE src/widgets/document_view_code.cpp src/widgets/document_view_code_activity.cpp)
+target_sources(portals_core PRIVATE src/text/code_scratch_store.cpp)
+target_sources(portals_core PRIVATE src/text/code_allocation_budget.cpp)
+target_sources(portals_core PRIVATE src/text/code_document_storage.cpp)
+
+# Vendor implementation objects stay private: no Lexilla types or targets enter the SDK.
+include("${CMAKE_CURRENT_SOURCE_DIR}/vendor/lexilla/verify.cmake")
+file(GLOB portals_code_lexlib_sources CONFIGURE_DEPENDS
+  "${CMAKE_CURRENT_SOURCE_DIR}/vendor/lexilla/generated/lexlib/*.cxx")
+file(GLOB portals_code_lexer_sources CONFIGURE_DEPENDS
+  "${CMAKE_CURRENT_SOURCE_DIR}/vendor/lexilla/generated/lexers/*.cxx")
+add_library(portals_code_lexers OBJECT ${portals_code_lexlib_sources} ${portals_code_lexer_sources}
+  vendor/lexilla/generated/vendor_lexers.cxx)
+target_compile_features(portals_code_lexers PRIVATE cxx_std_23)
+set_target_properties(portals_code_lexers PROPERTIES CXX_EXTENSIONS OFF DISABLE_PRECOMPILE_HEADERS ON)
+target_include_directories(portals_code_lexers PRIVATE include src/text
+  vendor/lexilla/include vendor/lexilla/generated/lexlib)
+target_compile_definitions(portals_code_lexers PRIVATE LEXILLA_NO_EXPORT)
+if(MSVC)
+  target_compile_options(portals_code_lexers PRIVATE
+    "/FI${CMAKE_CURRENT_SOURCE_DIR}/src/text/code_vendor_budget.hpp")
+else()
+  target_compile_options(portals_code_lexers PRIVATE
+    -include "${CMAKE_CURRENT_SOURCE_DIR}/src/text/code_vendor_budget.hpp")
+endif()
+target_sources(portals_core PRIVATE $<TARGET_OBJECTS:portals_code_lexers>
+  src/text/code_lexical_document.cpp src/text/code_decoded_input.cpp
+  src/text/code_source_input.cpp src/text/code_highlight_pass.cpp src/text/code_syntax.cpp
+  src/text/code_native_syntax.cpp src/text/code_lexer.cpp src/text/code_syntax_fragment.cpp)
+target_include_directories(portals_core PRIVATE vendor/lexilla/include)
+
 target_sources(portals_core PRIVATE src/render/raster.cpp src/render/scene_frame.cpp src/terminal/scene_writer.cpp)
 target_sources(portals_core PRIVATE src/runtime/canvas_view.cpp)
 target_sources(portals_core PRIVATE src/widgets/ui_canvas_view.cpp)
@@ -228,6 +262,18 @@ install(TARGETS portals_core portals_utf8proc portals_aggregate portals_lyra EXP
   ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}/$<CONFIG>"
 )
 install(DIRECTORY include/portals DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}")
+install(FILES vendor/code-language-data/LICENSE.txt
+  DESTINATION "${CMAKE_INSTALL_DATADIR}/Portals/licenses" RENAME code-language-data-LICENSE.txt)
+install(FILES vendor/code-language-data/lexilla-LICENSE.txt
+  DESTINATION "${CMAKE_INSTALL_DATADIR}/Portals/licenses" RENAME lexilla-style-data-LICENSE.txt)
+install(FILES vendor/code-language-data/manifest.json vendor/code-language-data/README.md
+  DESTINATION "${CMAKE_INSTALL_DATADIR}/Portals/code-language-data")
+install(FILES vendor/lexilla/generated/License.txt
+  DESTINATION "${CMAKE_INSTALL_DATADIR}/Portals/licenses" RENAME lexilla-runtime-LICENSE.txt)
+install(FILES vendor/lexilla/License-scintilla.txt
+  DESTINATION "${CMAKE_INSTALL_DATADIR}/Portals/licenses" RENAME scintilla-runtime-LICENSE.txt)
+install(FILES vendor/lexilla/generated/manifest.json vendor/lexilla/headers-manifest.json vendor/lexilla/README.md
+  DESTINATION "${CMAKE_INSTALL_DATADIR}/Portals/code-lexers")
 install(FILES include/portals.hpp DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}")
 install(DIRECTORY vendor/pfr/include/boost DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/Portals/pfr")
 install(FILES vendor/pfr/LICENSE_1_0.txt DESTINATION "${CMAKE_INSTALL_DATADIR}/Portals/licenses" RENAME pfr-LICENSE.txt)
@@ -401,9 +447,20 @@ if(PORTALS_BUILD_TESTS)
       "-DGENERATOR=${CMAKE_GENERATOR}"
       -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/release_package.cmake")
   set_tests_properties(portals.release-package PROPERTIES TIMEOUT 90)
+  add_test(NAME portals.validated-build
+    COMMAND "${CMAKE_COMMAND}"
+      "-DTEST_ROOT_DIR=${CMAKE_CURRENT_BINARY_DIR}/validated-build-fixtures"
+      "-DC_COMPILER=${CMAKE_C_COMPILER}" "-DCXX_COMPILER=${CMAKE_CXX_COMPILER}"
+      "-DGENERATOR=${CMAKE_GENERATOR}"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/validated_build_driver.cmake")
+  set_tests_properties(portals.validated-build PROPERTIES TIMEOUT 300)
 
   find_package(Python3 3.10 QUIET COMPONENTS Interpreter)
   if(Python3_Interpreter_FOUND)
+    add_test(NAME portals.generate-syntax-catalog
+      COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/generate_syntax_catalog.py")
+    set_tests_properties(portals.generate-syntax-catalog PROPERTIES TIMEOUT 30)
+
     add_test(NAME portals.architecture-docs COMMAND "${Python3_EXECUTABLE}"
       -m unittest discover -s "${CMAKE_CURRENT_SOURCE_DIR}/tools/docs" -p architecture_test.py -v)
     set_tests_properties(portals.architecture-docs PROPERTIES TIMEOUT 30)
@@ -1918,6 +1975,53 @@ if(PORTALS_BUILD_TESTS)
   add_test(NAME portals.document-encoding COMMAND portals_document_encoding)
   set_tests_properties(portals.document-encoding PROPERTIES TIMEOUT 30)
 
+  add_executable(portals_code_allocation tests/code_allocation_budget.cpp)
+  target_include_directories(portals_code_allocation SYSTEM PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/vendor/doctest")
+  target_link_libraries(portals_code_allocation PRIVATE portals::core)
+  portals_enable_warnings(portals_code_allocation)
+  add_test(NAME portals.code-allocation COMMAND portals_code_allocation)
+  set_tests_properties(portals.code-allocation PROPERTIES TIMEOUT 30)
+
+  add_executable(portals_code_scratch tests/code_scratch_store.cpp src/text/code_scratch_store.cpp)
+  target_include_directories(portals_code_scratch SYSTEM PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/vendor/doctest")
+  target_compile_definitions(portals_code_scratch PRIVATE PORTALS_CODE_SCRATCH_STORE_TESTING)
+  target_link_libraries(portals_code_scratch PRIVATE portals::core)
+  portals_enable_warnings(portals_code_scratch)
+  add_test(NAME portals.code-scratch COMMAND portals_code_scratch)
+  set_tests_properties(portals.code-scratch PROPERTIES TIMEOUT 30)
+
+  add_executable(portals_code_document_storage tests/code_document_storage.cpp)
+  target_include_directories(portals_code_document_storage SYSTEM PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/vendor/doctest")
+  target_link_libraries(portals_code_document_storage PRIVATE portals::core)
+  portals_enable_warnings(portals_code_document_storage)
+  add_test(NAME portals.code-document-storage COMMAND portals_code_document_storage)
+
+  foreach(code_test IN ITEMS lexical_document decoded_input source_input highlight_pass syntax native_syntax syntax_fragment grammar)
+    add_executable(portals_code_${code_test} tests/code_${code_test}.cpp)
+    target_include_directories(portals_code_${code_test} SYSTEM PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/vendor/doctest")
+    target_include_directories(portals_code_${code_test} PRIVATE vendor/lexilla/include)
+    target_link_libraries(portals_code_${code_test} PRIVATE portals::core)
+    portals_enable_warnings(portals_code_${code_test})
+    string(REPLACE "_" "-" code_test_name "${code_test}")
+    add_test(NAME portals.code-${code_test_name} COMMAND portals_code_${code_test})
+    set_tests_properties(portals.code-${code_test_name} PROPERTIES TIMEOUT 30)
+  endforeach()
+  set_tests_properties(portals.code-grammar PROPERTIES TIMEOUT 120)
+  foreach(document_code_test IN ITEMS maps ui)
+    add_executable(portals_document_code_${document_code_test} tests/document_code_${document_code_test}.cpp)
+    target_include_directories(portals_document_code_${document_code_test} SYSTEM PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/vendor/doctest")
+    target_link_libraries(portals_document_code_${document_code_test} PRIVATE portals::core)
+    portals_enable_warnings(portals_document_code_${document_code_test})
+    add_test(NAME portals.document-code-${document_code_test} COMMAND portals_document_code_${document_code_test})
+    set_tests_properties(portals.document-code-${document_code_test} PROPERTIES TIMEOUT 60)
+  endforeach()
+  add_executable(portals_code_language tests/code_language.cpp)
+  target_include_directories(portals_code_language SYSTEM PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/vendor/doctest")
+  target_link_libraries(portals_code_language PRIVATE portals::core)
+  portals_enable_warnings(portals_code_language)
+  add_test(NAME portals.code-language COMMAND portals_code_language)
+  set_tests_properties(portals.code-language PROPERTIES TIMEOUT 30)
+
   add_executable(portals_document_highlight tests/document_highlight.cpp)
   target_include_directories(portals_document_highlight SYSTEM PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/vendor/doctest")
   target_link_libraries(portals_document_highlight PRIVATE portals::core)
@@ -2402,6 +2506,9 @@ if(PORTALS_BUILD_DOCS)
   list(APPEND portals_documentation_inputs docs/canvas-gallery.md docs/ru/canvas-gallery.md)
   list(APPEND portals_documentation_inputs docs/log-view.md docs/ru/log-view.md)
   list(APPEND portals_documentation_inputs docs/document-view.md docs/ru/document-view.md)
+  list(APPEND portals_documentation_inputs docs/code-languages.md docs/ru/code-languages.md)
+  list(APPEND portals_documentation_inputs vendor/code-language-data/README.md)
+  list(APPEND portals_documentation_inputs vendor/lexilla/README.md)
   list(APPEND portals_documentation_inputs docs/editable-document.md docs/ru/editable-document.md)
   list(APPEND portals_documentation_inputs docs/document-probe-reference.md docs/ru/document-probe-reference.md)
   list(APPEND portals_documentation_inputs docs/document-qualification.md docs/ru/document-qualification.md)

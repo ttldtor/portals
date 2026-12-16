@@ -277,6 +277,10 @@ with GCC to use `-g1` for the fresh installed-package consumer's Debug configura
 cmake --preset linux-gcc-debug -DPORTALS_PACKAGE_CONSUMER_MINIMAL_DEBUG_INFO=ON
 ```
 
+On Linux, this option also compresses linked Debug DWARF sections with zlib,
+including sections pulled from the SDK archive. It retains their contents; it
+does not strip debug information. See [GNU ld compression options](https://sourceware.org/binutils/docs/ld/Options.html).
+
 This opt-in changes debug-information detail only. Debug configuration, assertions,
 standalone-header translation units, runtime tests and their individual limits stay
 in place. The SDK producer and ordinary SDK users keep their existing flags. Other

@@ -195,7 +195,7 @@ FileDocumentProvider::create(std::shared_ptr<FileLogModel> model) {
 }
 
 ByteDocumentCapabilities FileDocumentProvider::capabilities() const noexcept {
-  return {true, false, true};
+  return {true, false, true, true};
 }
 
 std::expected<ByteDocumentMetadata, DocumentError> FileDocumentProvider::metadata(std::stop_token stop) {
@@ -433,7 +433,10 @@ ByteDocumentSource::readImpl(DocumentReadRequest request, std::stop_token stop, 
     return std::unexpected(failure(SourceError::CANCELLED));
   }
 
-  std::unique_lock providerLock(providerMutex_);
+  std::unique_lock providerLock(providerMutex_, std::defer_lock);
+  if (!session || !capabilities_.independentReadSessions) {
+    providerLock.lock();
+  }
 
   if (stop.stop_requested()) {
     return std::unexpected(failure(SourceError::CANCELLED));
@@ -612,7 +615,10 @@ std::expected<void, DocumentError> DocumentReadBatch::seal(std::stop_token stop)
     if (stop.stop_requested()) {
       return std::unexpected(failure(SourceError::CANCELLED));
     }
-    std::unique_lock lock(source_->providerMutex_);
+    std::unique_lock lock(source_->providerMutex_, std::defer_lock);
+    if (!source_->capabilities_.independentReadSessions) {
+      lock.lock();
+    }
     if (stop.stop_requested()) {
       return std::unexpected(failure(SourceError::CANCELLED));
     }

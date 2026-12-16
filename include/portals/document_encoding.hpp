@@ -66,6 +66,7 @@ struct DocumentDecoderOptions {
   std::size_t workLimit{65536}; ///< Maximum input bytes admitted per call; must be nonzero.
   bool rejectNul{
     false}; ///< Reject decoded U+0000 as transactional MALFORMED, independent of policy; false preserves controls.
+  bool recognizeBom{true}; ///< False selects only explicit/hint encoding and preserves leading encoded U+FEFF.
 };
 
 class DocumentDecoder;
@@ -123,7 +124,9 @@ struct DocumentDecoderLocalResult {
  * final denotes confirmed EOF, not temporary absence of bytes. A matching BOM
  * at byte zero is omitted and reported by bomLength(); a conflicting BOM is
  * retained as input and reported by bomMismatch(). The explicit choice takes
- * precedence over a BOM, followed by the hint. No selection is an error.
+ * precedence over a BOM, followed by the hint. With recognizeBom=false, no BOM
+ * is detected or omitted; canonical extracted text can retain authored U+FEFF.
+ * No selection is an error.
  *
  * NEED_INPUT requests another chunk; OUTPUT_FULL requests output space;
  * WORK_LIMIT requests another call with the unconsumed suffix; DONE marks EOF.

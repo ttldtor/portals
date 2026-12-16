@@ -7,6 +7,7 @@
 
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
@@ -2240,3 +2241,64 @@ TEST_CASE("file dialog actions keep visible contours and focus in narrow and wid
     }
   }
 }
+
+namespace {
+// Report the active case before a hosted timeout without logging individual assertions.
+class FileDialogProgress final : public doctest::IReporter {
+public:
+  explicit FileDialogProgress(const doctest::ContextOptions &) {
+  }
+
+  void report_query(const doctest::QueryData &) override {
+  }
+
+  void test_run_start() override {
+  }
+
+  void test_run_end(const doctest::TestRunStats &) override {
+  }
+
+  void test_case_start(const doctest::TestCaseData &data) override {
+    name_ = data.m_name;
+    started_ = std::chrono::steady_clock::now();
+    std::fprintf(stderr, "FILE_DIALOG CASE_BEGIN %s\n", name_);
+    std::fflush(stderr);
+  }
+
+  void test_case_reenter(const doctest::TestCaseData &) override {
+  }
+
+  void test_case_end(const doctest::CurrentTestCaseStats &) override {
+    const auto elapsed =
+      std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started_).count();
+    std::fprintf(stderr, "FILE_DIALOG CASE_END %s elapsed_ms=%lld\n", name_, static_cast<long long>(elapsed));
+    std::fflush(stderr);
+  }
+
+  void test_case_exception(const doctest::TestCaseException &) override {
+    std::fprintf(stderr, "FILE_DIALOG CASE_EXCEPTION %s\n", name_);
+    std::fflush(stderr);
+  }
+
+  void subcase_start(const doctest::SubcaseSignature &) override {
+  }
+
+  void subcase_end() override {
+  }
+
+  void log_assert(const doctest::AssertData &) override {
+  }
+
+  void log_message(const doctest::MessageData &) override {
+  }
+
+  void test_case_skipped(const doctest::TestCaseData &) override {
+  }
+
+private:
+  const char *name_{""};
+  std::chrono::steady_clock::time_point started_{};
+};
+
+DOCTEST_REGISTER_LISTENER("file-dialog-progress", 0, FileDialogProgress);
+} // namespace

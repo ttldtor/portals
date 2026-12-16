@@ -113,8 +113,14 @@ file(COPY "${BUNDLE_DIR}/examples/external-consumer/" DESTINATION "${consumerSou
 if(NOT DEFINED GENERATOR)
   set(GENERATOR Ninja)
 endif()
+file(GLOB_RECURSE relocatedConfigs "${prefix}/*/PortalsConfig.cmake")
+list(LENGTH relocatedConfigs relocatedConfigCount)
+if(NOT relocatedConfigCount EQUAL 1)
+  message(FATAL_ERROR "Relocated SDK requires exactly one Portals package config")
+endif()
+get_filename_component(relocatedConfigDir "${relocatedConfigs}" DIRECTORY)
 set(configureArgs -S "${consumerSource}" -B "${consumerBuild}" -G "${GENERATOR}"
-  -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=${prefix}"
+  -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=${prefix}" "-DPortals_DIR:PATH=${relocatedConfigDir}"
   -DCMAKE_FIND_USE_PACKAGE_REGISTRY=OFF -DCMAKE_FIND_USE_SYSTEM_PACKAGE_REGISTRY=OFF
   -DCMAKE_FIND_USE_CMAKE_ENVIRONMENT_PATH=OFF)
 if(CMAKE_HOST_WIN32)
@@ -152,6 +158,20 @@ foreach(export IN LISTS exports)
   endforeach()
 endforeach()
 bundleRun("${CMAKE_COMMAND}" ${configureArgs})
+# A version/config mismatch must never silently select an installed system SDK.
+# Keep normal tool/dependency discovery, but prove the selected Portals config is
+# physically under this relocated prefix before compiling/running the consumer.
+file(STRINGS "${consumerBuild}/CMakeCache.txt" packageSelection
+  REGEX "^Portals_DIR:PATH=" ENCODING UTF-8)
+list(LENGTH packageSelection selectionCount)
+if(NOT selectionCount EQUAL 1)
+  message(FATAL_ERROR "Consumer must record one Portals_DIR")
+endif()
+string(REGEX REPLACE "^[^=]*=" "" selectedPackage "${packageSelection}")
+bundlePathIsInside("${prefix}" "${selectedPackage}" selectedInside)
+if(NOT selectedInside)
+  message(FATAL_ERROR "Consumer selected Portals outside relocated prefix")
+endif()
 bundleRun("${CMAKE_COMMAND}" --build "${consumerBuild}" --config Release --parallel 2)
 bundleRun("${CMAKE_CTEST_COMMAND}" --test-dir "${consumerBuild}" -C Release
   --output-on-failure --no-tests=error)

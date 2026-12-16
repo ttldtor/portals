@@ -48,6 +48,7 @@ jobs:
       publish: ${{ steps.select.outputs.publish }}
       qualification_run_id: ${{ steps.verify.outputs.run_id }}
       qualification_artifact_ids: ${{ steps.verify.outputs.artifact_ids }}
+      qualification_sdk_artifact_ids: ${{ steps.verify.outputs.sdk_artifact_ids }}
     steps:
       - name: Validate tag input before checkout
         id: select
@@ -99,7 +100,8 @@ jobs:
           proof = json.loads((Path(os.environ['RUNNER_TEMP']) / 'qualification-proof.json').read_text())
           with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
               output.write(f"run_id={proof['run_id']}\n")
-              output.write('artifact_ids=' + ','.join(str(value) for value in proof['artifacts'].values()) + '\n')
+              output.write('sdk_artifact_ids=' + json.dumps({toolchain: proof['artifacts'][f'prepared-sdk-{toolchain}-Release'] for toolchain in ('msvc', 'gcc14')}) + '\n')
+              output.write('artifact_ids=' + ','.join(str(value) for name, value in proof['artifacts'].items() if name.startswith('validation-')) + '\n')
           PY
       - name: Download the immutable validation receipt artifacts
         if: inputs.qualification_run_id != ''
@@ -236,6 +238,10 @@ jobs:
       VALIDATION_MIN_FREE_GIB: '30'
       FILE_DIALOG_QUALIFICATION_TIMEOUT: '120'
       RELEASE_TEST_POLICY: ''
+      ARCHIVE_EXTENSION: ${{ matrix.platform == 'windows' && 'zip' || 'tar.gz' }}
+      DOXYGEN_ARCHIVE_SUFFIX: ${{ matrix.platform == 'windows' && 'windows.x64.bin.zip' || 'linux.bin.tar.gz' }}
+      DOXYGEN_EXECUTABLE: ${{ matrix.platform == 'windows' && 'doxygen.exe' || 'doxygen' }}
+      DOXYGEN_SHA256: ${{ matrix.platform == 'windows' && 'e84f54cfd49ef06b0b16536056dbec0c496323de28abcce53a4269463de35eaf' || '14fa81bdc34171edb5f1f02b1d60e74802f0439b77fa44e592565d517d72df90' }}
     defaults:
       run:
         shell: pwsh
@@ -244,6 +250,13 @@ jobs:
         with:
           ref: ${{ needs.prepare.outputs.commit }}
           fetch-depth: 0
+          persist-credentials: false
+      - name: Check out the pinned packaging toolchain
+        if: matrix.configuration == 'Release'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .release-tooling
           persist-credentials: false
       - name: Install the matrix toolchain
         if: runner.os == 'Linux'
@@ -323,6 +336,54 @@ jobs:
           if after < minimum_gib * 1024**3:
               raise SystemExit('Insufficient validation disk capacity; refusing to compile')
           PY
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: matrix.configuration == 'Release'
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Install checksum-pinned Doxygen
+        if: matrix.configuration == 'Release'
+        run: |
+          $archiveName = "doxygen-$env:DOXYGEN_VERSION.$env:DOXYGEN_ARCHIVE_SUFFIX"
+          $releaseName = 'Release_' + $env:DOXYGEN_VERSION.Replace('.', '_')
+          $toolDirectory = "$env:RUNNER_TEMP/doxygen"
+          New-Item -ItemType Directory -Path $toolDirectory | Out-Null
+          $archive = "$toolDirectory/$archiveName"
+          Invoke-WebRequest "https://github.com/doxygen/doxygen/releases/download/$releaseName/$archiveName" -OutFile $archive
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant() -ne $env:DOXYGEN_SHA256) { throw 'Doxygen checksum mismatch' }
+          Push-Location $toolDirectory
+          try {
+            cmake -E tar xf $archive
+            if ($LASTEXITCODE) { throw 'Doxygen extraction failed' }
+          } finally { Pop-Location }
+          $binaries = @(Get-ChildItem -LiteralPath $toolDirectory -Recurse -File | Where-Object Name -EQ $env:DOXYGEN_EXECUTABLE)
+          if ($binaries.Count -ne 1) { throw 'Expected one Doxygen executable' }
+          $version = & $binaries[0].FullName --version
+          if ($LASTEXITCODE -or -not $version.StartsWith($env:DOXYGEN_VERSION)) { throw 'Unexpected Doxygen version' }
+          $binaries[0].DirectoryName >> $env:GITHUB_PATH
+      - name: Install pinned Mermaid
+        if: matrix.configuration == 'Release'
+        run: |
+          npm install --global "@mermaid-js/mermaid-cli@$env:MERMAID_VERSION"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Configure Mermaid Chromium only for this renderer
+        if: matrix.configuration == 'Release' && runner.os == 'Linux'
+        run: |
+          $rendererDirectory = "$env:RUNNER_TEMP/mermaid-renderer"
+          New-Item -ItemType Directory -Path $rendererDirectory | Out-Null
+          '{"args":["--no-sandbox"]}' | Set-Content -Encoding utf8 "$rendererDirectory/puppeteer.json"
+          $mmdcPath = (Get-Command mmdc -ErrorAction Stop).Source
+          if ($mmdcPath.Contains("'") -or $rendererDirectory.Contains("'")) { throw 'Unexpected quote in tool path' }
+          $wrapper = "#!/bin/sh`nexec '$mmdcPath' --puppeteerConfigFile '$rendererDirectory/puppeteer.json' " + '"$@"' + "`n"
+          [IO.File]::WriteAllText("$rendererDirectory/mmdc", $wrapper)
+          chmod +x "$rendererDirectory/mmdc"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $rendererDirectory >> $env:GITHUB_PATH
+      - name: Resolve compiler paths
+        if: matrix.configuration == 'Release'
+        run: |
+          "C_COMPILER_PATH=$((Get-Command $env:C_COMPILER -ErrorAction Stop).Source)" >> $env:GITHUB_ENV
+          "CXX_COMPILER_PATH=$((Get-Command $env:CXX_COMPILER -ErrorAction Stop).Source)" >> $env:GITHUB_ENV
+          "PYTHON_EXECUTABLE=$((Get-Command python -ErrorAction Stop).Source)" >> $env:GITHUB_ENV
       - name: Configure the explicit compiler and configuration
         run: >-
           cmake -S "$env:GITHUB_WORKSPACE" -B "$env:RUNNER_TEMP/validation-build"
@@ -331,7 +392,7 @@ jobs:
           "-DCMAKE_MSVC_RUNTIME_LIBRARY=$env:MSVC_RUNTIME_LIBRARY"
           "-DCMAKE_PROJECT_Portals_INCLUDE=$env:RELEASE_TEST_POLICY"
           -DPORTALS_BUILD_TESTS=ON -DPORTALS_BUILD_EXAMPLES=ON
-          -DPORTALS_BUILD_TOOLS=ON -DPORTALS_BUILD_DOCS=OFF -DPORTALS_BUILD_FUZZERS=OFF
+          -DPORTALS_BUILD_TOOLS=ON -DPORTALS_BUILD_DOCS=${{ matrix.configuration == 'Release' && 'ON' || 'OFF' }} -DPORTALS_BUILD_FUZZERS=OFF
           -DPORTALS_ENABLE_SIXEL=ON
           -DPORTALS_PACKAGE_CONSUMER_MINIMAL_DEBUG_INFO=${{ matrix.toolchain == 'gcc14' && 'ON' || 'OFF' }}
           -DPORTALS_PACKAGE_TEST_TIMEOUT=${{ matrix.toolchain == 'msvc' && matrix.configuration == 'Release' && '2400' || '1200' }}
@@ -350,6 +411,9 @@ jobs:
           "Windows Debug portals.ui-file-dialog TIMEOUT=$($timeout[0].value) seconds; all test cases remain enabled"
       - name: Build
         run: cmake --build "$env:RUNNER_TEMP/validation-build" --config $env:BUILD_CONFIGURATION --parallel $env:CMAKE_BUILD_PARALLEL_LEVEL
+      - name: Build documentation in the tested Release build
+        if: matrix.configuration == 'Release'
+        run: cmake --build "$env:RUNNER_TEMP/validation-build" --config Release --parallel $env:CMAKE_BUILD_PARALLEL_LEVEL --target portals_docs
       - name: Run the full headless suite and installed consumers
         run: >-
           ctest --test-dir "$env:RUNNER_TEMP/validation-build" -C $env:BUILD_CONFIGURATION
@@ -377,6 +441,40 @@ jobs:
         with:
           name: validation-${{ matrix.toolchain }}-${{ matrix.configuration }}
           path: ${{ runner.temp }}/validation
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Seal the tested Release outputs
+        if: matrix.configuration == 'Release'
+        run: >-
+          cmake "-DSOURCE_DIR=$env:GITHUB_WORKSPACE" "-DSOURCE_REVISION=$env:RELEASE_COMMIT"
+          "-DBUILD_DIR=$env:RUNNER_TEMP/validation-build"
+          "-DHEADLESS_RECEIPT=$env:RUNNER_TEMP/validation/$env:TOOLCHAIN-Release.json"
+          "-DPROOF_FILE=$env:RUNNER_TEMP/validated-build.json" -DSEAL=ON
+          -P .release-tooling/tools/package/validated_build.cmake
+      - name: Prepare the tested Release archive without recompilation
+        if: matrix.configuration == 'Release'
+        run: >-
+          cmake "-DSOURCE_DIR=$env:GITHUB_WORKSPACE" "-DSOURCE_REVISION=$env:RELEASE_COMMIT"
+          "-DWORK_DIR=$env:RUNNER_TEMP/bundle-work"
+          "-DOUTPUT_ARCHIVE=$env:RUNNER_TEMP/prepared-sdk/portals-$env:RELEASE_TAG-$env:RELEASE_PLATFORM-x64-release.$env:ARCHIVE_EXTENSION"
+          "-DGENERATOR=$env:CMAKE_GENERATOR" "-DPARALLEL=$env:CMAKE_BUILD_PARALLEL_LEVEL"
+          "-DC_COMPILER=$env:C_COMPILER_PATH" "-DCXX_COMPILER=$env:CXX_COMPILER_PATH"
+          "-DMSVC_RUNTIME_LIBRARY=$env:MSVC_RUNTIME_LIBRARY" "-DPYTHON_EXECUTABLE=$env:PYTHON_EXECUTABLE"
+          "-DTOOLING_REVISION=${{ github.workflow_sha }}"
+          -DPREPARE_ONLY=ON
+          "-DVALIDATED_BUILD_DIR=$env:RUNNER_TEMP/validation-build"
+          "-DBUILD_PROOF=$env:RUNNER_TEMP/validated-build.json"
+          "-DHEADLESS_RECEIPT=$env:RUNNER_TEMP/validation/$env:TOOLCHAIN-Release.json"
+          -P .release-tooling/tools/package/bundle.cmake
+      - name: Stage the immutable bundle receipt
+        if: matrix.configuration == 'Release'
+        run: Copy-Item -LiteralPath "$env:RUNNER_TEMP/bundle-work/bundle-receipt.txt" -Destination "$env:RUNNER_TEMP/prepared-sdk/bundle-receipt.txt"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: matrix.configuration == 'Release'
+        with:
+          name: prepared-sdk-${{ matrix.toolchain }}-Release
+          path: ${{ runner.temp }}/prepared-sdk
           if-no-files-found: error
           retention-days: 14
 
@@ -468,48 +566,9 @@ jobs:
           foreach ($name in @('PATH', 'INCLUDE', 'LIB', 'LIBPATH')) {
             "$name=$([Environment]::GetEnvironmentVariable($name))" >> $env:GITHUB_ENV
           }
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: ${{ env.NODE_VERSION }}
       - uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c # v6.0.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
-      - name: Install checksum-pinned Doxygen
-        run: |
-          $archiveName = "doxygen-$env:DOXYGEN_VERSION.$env:DOXYGEN_ARCHIVE_SUFFIX"
-          $releaseName = 'Release_' + $env:DOXYGEN_VERSION.Replace('.', '_')
-          $toolDirectory = "$env:RUNNER_TEMP/doxygen"
-          New-Item -ItemType Directory -Path $toolDirectory | Out-Null
-          $archive = "$toolDirectory/$archiveName"
-          Invoke-WebRequest "https://github.com/doxygen/doxygen/releases/download/$releaseName/$archiveName" -OutFile $archive
-          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant() -ne $env:DOXYGEN_SHA256) { throw 'Doxygen checksum mismatch' }
-          Push-Location $toolDirectory
-          try {
-            cmake -E tar xf $archive
-            if ($LASTEXITCODE) { throw 'Doxygen extraction failed' }
-          } finally { Pop-Location }
-          $binaries = @(Get-ChildItem -LiteralPath $toolDirectory -Recurse -File | Where-Object Name -EQ $env:DOXYGEN_EXECUTABLE)
-          if ($binaries.Count -ne 1) { throw 'Expected one Doxygen executable' }
-          $version = & $binaries[0].FullName --version
-          if ($LASTEXITCODE -or -not $version.StartsWith($env:DOXYGEN_VERSION)) { throw 'Unexpected Doxygen version' }
-          $binaries[0].DirectoryName >> $env:GITHUB_PATH
-      - name: Install pinned Mermaid
-        run: |
-          npm install --global "@mermaid-js/mermaid-cli@$env:MERMAID_VERSION"
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - name: Configure Mermaid Chromium only for this renderer
-        if: runner.os == 'Linux'
-        run: |
-          $rendererDirectory = "$env:RUNNER_TEMP/mermaid-renderer"
-          New-Item -ItemType Directory -Path $rendererDirectory | Out-Null
-          '{"args":["--no-sandbox"]}' | Set-Content -Encoding utf8 "$rendererDirectory/puppeteer.json"
-          $mmdcPath = (Get-Command mmdc -ErrorAction Stop).Source
-          if ($mmdcPath.Contains("'") -or $rendererDirectory.Contains("'")) { throw 'Unexpected quote in tool path' }
-          $wrapper = "#!/bin/sh`nexec '$mmdcPath' --puppeteerConfigFile '$rendererDirectory/puppeteer.json' " + '"$@"' + "`n"
-          [IO.File]::WriteAllText("$rendererDirectory/mmdc", $wrapper)
-          chmod +x "$rendererDirectory/mmdc"
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $rendererDirectory >> $env:GITHUB_PATH
       - name: Resolve compiler paths
         run: |
           "C_COMPILER_PATH=$((Get-Command $env:C_COMPILER -ErrorAction Stop).Source)" >> $env:GITHUB_ENV
@@ -530,16 +589,33 @@ jobs:
           artifact-ids: ${{ needs.prepare.outputs.qualification_artifact_ids }}
           path: ${{ runner.temp }}/validation
           merge-multiple: true
-      - name: Build and verify the immutable Release bundle
+      - name: Download this run's validated SDK
+        if: needs.prepare.outputs.qualification_run_id == ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: prepared-sdk-${{ matrix.toolchain }}-Release
+          path: ${{ runner.temp }}/prepared-sdk
+      - name: Download the verified original SDK by immutable artifact ID
+        if: needs.prepare.outputs.qualification_run_id != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.prepare.outputs.qualification_run_id }}
+          artifact-ids: ${{ fromJSON(needs.prepare.outputs.qualification_sdk_artifact_ids)[matrix.toolchain] }}
+          path: ${{ runner.temp }}/prepared-sdk
+      - name: Verify the prepared SDK with fresh unpack and relocated consumer
         run: >-
-          cmake "-DSOURCE_DIR=$env:GITHUB_WORKSPACE" "-DSOURCE_REVISION=$env:RELEASE_COMMIT"
-          "-DWORK_DIR=$env:RUNNER_TEMP/bundle-work"
-          "-DOUTPUT_ARCHIVE=$env:RUNNER_TEMP/release-assets/portals-$env:RELEASE_TAG-$env:RELEASE_PLATFORM-x64-release.$env:ARCHIVE_EXTENSION"
-          "-DGENERATOR=$env:CMAKE_GENERATOR" "-DPARALLEL=$env:CMAKE_BUILD_PARALLEL_LEVEL"
-          "-DC_COMPILER=$env:C_COMPILER_PATH" "-DCXX_COMPILER=$env:CXX_COMPILER_PATH"
-          "-DMSVC_RUNTIME_LIBRARY=$env:MSVC_RUNTIME_LIBRARY" "-DPYTHON_EXECUTABLE=$env:PYTHON_EXECUTABLE"
-          "-DTOOLING_REVISION=${{ github.workflow_sha }}"
-          -P .release-tooling/tools/package/bundle.cmake
+          cmake "-DARCHIVE=$env:RUNNER_TEMP/prepared-sdk/portals-$env:RELEASE_TAG-$env:RELEASE_PLATFORM-x64-release.$env:ARCHIVE_EXTENSION"
+          "-DCANDIDATE_RECEIPT=$env:RUNNER_TEMP/prepared-sdk/bundle-receipt.txt"
+          "-DSOURCE_REVISION=$env:RELEASE_COMMIT" "-DPLATFORM=$env:RELEASE_PLATFORM"
+          "-DWORK_DIR=$env:RUNNER_TEMP/verified-bundle" "-DGENERATOR=$env:CMAKE_GENERATOR"
+          "-DCXX_COMPILER=$env:CXX_COMPILER_PATH" "-DPYTHON_EXECUTABLE=$env:PYTHON_EXECUTABLE"
+          -P .release-tooling/tools/package/verify_prepared.cmake
+      - name: Stage the verified archive for final package checks
+        run: |
+          $archiveName = "portals-$env:RELEASE_TAG-$env:RELEASE_PLATFORM-x64-release.$env:ARCHIVE_EXTENSION"
+          New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/release-assets" -ErrorAction Stop | Out-Null
+          Copy-Item -LiteralPath "$env:RUNNER_TEMP/prepared-sdk/$archiveName" -Destination "$env:RUNNER_TEMP/release-assets/$archiveName"
       - name: Package source, documentation and the checked platform manifest
         env:
           PAGES_DIR: ${{ matrix.platform == 'linux' && format('{0}/pages', runner.temp) || '' }}
@@ -548,13 +624,13 @@ jobs:
           "-DRELEASE_TAG=$env:RELEASE_TAG" "-DPLATFORM=$env:RELEASE_PLATFORM"
           "-DTOOLCHAIN=$env:TOOLCHAIN"
           "-DCONFIGURATION=$env:BUILD_CONFIGURATION"
-          "-DPAYLOAD_DIR=$env:RUNNER_TEMP/bundle-work/portals-mvp-$env:RELEASE_PLATFORM-x64-release"
+          "-DPAYLOAD_DIR=$env:RUNNER_TEMP/verified-bundle/preflight/unpacked bundle é/portals-mvp-$env:RELEASE_PLATFORM-x64-release"
           "-DOUTPUT_DIR=$env:RUNNER_TEMP/release-assets" "-DWORK_DIR=$env:RUNNER_TEMP/release-package"
           "-DPAGES_DIR=$env:PAGES_DIR" "-DGENERATOR=$env:CMAKE_GENERATOR"
           "-DPARALLEL=$env:CMAKE_BUILD_PARALLEL_LEVEL" "-DC_COMPILER=$env:C_COMPILER_PATH" "-DCXX_COMPILER=$env:CXX_COMPILER_PATH"
           "-DDEBUG_GATE_RECEIPT=$env:RUNNER_TEMP/validation/$env:TOOLCHAIN-Debug.json"
           "-DRELEASE_GATE_RECEIPT=$env:RUNNER_TEMP/validation/$env:TOOLCHAIN-Release.json"
-          -P tools/release/package.cmake
+          -P .release-tooling/tools/release/package.cmake
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-assets-${{ matrix.platform }}

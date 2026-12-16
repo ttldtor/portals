@@ -17,6 +17,16 @@ class BackgroundWorkerStorage;
  */
 class BackgroundJob {
 public:
+  /** @param workClass Immutable admission class; does not schedule work.
+   * @throws std::bad_alloc If the standard cancellation state cannot be allocated.
+   */
+  explicit BackgroundJob(BackgroundWorkClass workClass = BackgroundWorkClass::INTERACTIVE) : workClass_(workClass) {
+  }
+
+  /** @return Immutable class captured before executor admission, without calling application code. */
+  BackgroundWorkClass workClass() const noexcept {
+    return workClass_;
+  }
   virtual ~BackgroundJob() = default; ///< Release worker-safe owning input and prepared result.
   /** @param stop This job's cooperative cancellation signal.
    * Run once outside the UI. Overrides must contain their exceptions and prepare a typed result.
@@ -32,6 +42,7 @@ public:
   std::stop_token stopToken() const noexcept;
 
 private:
+  const BackgroundWorkClass workClass_;
   std::stop_source stop_;
 };
 
@@ -76,6 +87,15 @@ public:
    * @return Cancellation owner on acceptance, or explicit admission failure.
    */
   virtual std::expected<BackgroundTicket, BackgroundError> submit(std::unique_ptr<BackgroundJob> &job) = 0;
+
+  /** @param workClass Requested immutable admission class.
+   * @return Whether this executor can preserve the class's interactive-capacity contract.
+   * The default supports only legacy interactive jobs; callers retain preview when a
+   * long source scan is unavailable. Unsupported classes must not be submitted.
+   */
+  virtual bool supportsWorkClass(BackgroundWorkClass workClass) const noexcept {
+    return workClass == BackgroundWorkClass::INTERACTIVE;
+  }
   /** @brief Permit one publication retry per blocked worker; does not wait or invoke UI callbacks. */
   virtual void service() noexcept = 0;
   /** @return Advisory capacity generation, sampled before submit to avoid a missed release race. */
@@ -105,6 +125,13 @@ public:
   BackgroundPool(const BackgroundPool &) = delete;
   BackgroundPool &operator=(const BackgroundPool &) = delete;
   std::expected<BackgroundTicket, BackgroundError> submit(std::unique_ptr<BackgroundJob> &job) override;
+  /** @param workClass Requested immutable admission class.
+   * @return True for INTERACTIVE; LONG_RUNNING requires at least two fixed workers.
+   * At most workers-1 long jobs run or retain unpublished results simultaneously.
+   * Earlier blocked long jobs do not delay interactive jobs behind them; FIFO is
+   * preserved within each admission class. Rejection preserves job ownership.
+   */
+  bool supportsWorkClass(BackgroundWorkClass workClass) const noexcept override;
   void service() noexcept override;
   std::uint64_t capacityEpoch() const noexcept override;
   /** @return Optional opaque worker-cache capability, borrowed for this executor's lifetime.

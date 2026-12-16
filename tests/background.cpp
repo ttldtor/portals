@@ -7,8 +7,10 @@
 
 #include "support/examples/replay/terminal.hpp"
 
+#include <condition_variable>
 #include <future>
 #include <latch>
+#include <mutex>
 
 namespace {
 using namespace portals;
@@ -26,19 +28,18 @@ struct Probe {
   std::promise<void> entered;
   std::latch release{1};
   std::atomic<unsigned> runs{}, publications{};
-  std::atomic<bool> available{true}, finished{};
+  std::atomic<bool> available{true}, finished{}, retiredOnWorker{};
   std::atomic<const void *> prepared{};
   std::thread::id worker;
 };
 
 struct Release {
   std::shared_ptr<Probe> probe;
-  bool released{};
+  std::atomic<bool> released{};
 
   void now() {
-    if (!released) {
+    if (!released.exchange(true)) {
       probe->release.count_down();
-      released = true;
     }
   }
 
@@ -49,7 +50,8 @@ struct Release {
 
 class ProbeJob final : public BackgroundJob {
 public:
-  explicit ProbeJob(std::shared_ptr<Probe> probe) : probe_(std::move(probe)) {
+  explicit ProbeJob(std::shared_ptr<Probe> probe, BackgroundWorkClass workClass = BackgroundWorkClass::INTERACTIVE)
+      : BackgroundJob(workClass), probe_(std::move(probe)) {
   }
 
   void run(std::stop_token) noexcept override {
@@ -75,8 +77,9 @@ private:
   std::shared_ptr<Probe> probe_;
 };
 
-std::unique_ptr<BackgroundJob> job(std::shared_ptr<Probe> probe) {
-  return std::make_unique<ProbeJob>(std::move(probe));
+std::unique_ptr<BackgroundJob> job(std::shared_ptr<Probe> probe,
+                                   BackgroundWorkClass workClass = BackgroundWorkClass::INTERACTIVE) {
+  return std::make_unique<ProbeJob>(std::move(probe), workClass);
 }
 
 template <class Predicate> bool eventually(Predicate predicate) {
@@ -87,6 +90,185 @@ template <class Predicate> bool eventually(Predicate predicate) {
   }
 
   return predicate();
+}
+
+class RetiringLongJob final : public BackgroundJob {
+public:
+  explicit RetiringLongJob(std::shared_ptr<Probe> retirement)
+      : BackgroundJob(BackgroundWorkClass::LONG_RUNNING), retirement_(std::move(retirement)) {
+  }
+
+  ~RetiringLongJob() override {
+    if (!ran_)
+      return;
+    retirement_->retiredOnWorker = retirement_->worker == std::this_thread::get_id();
+    retirement_->entered.set_value();
+    retirement_->release.wait();
+  }
+
+  void run(std::stop_token) noexcept override {
+    retirement_->worker = std::this_thread::get_id();
+    ran_ = true;
+  }
+
+  std::expected<void, AsyncError> publish() override {
+    return {};
+  }
+
+private:
+  std::shared_ptr<Probe> retirement_;
+  bool ran_{};
+};
+
+static_assert(!std::is_assignable_v<BackgroundJob &, const BackgroundJob &>);
+
+TEST_CASE("long class reservation survives worker payload destruction") {
+  auto pool = take(BackgroundPool::create({2, 4}));
+  auto retirement = std::make_shared<Probe>();
+  auto second = std::make_shared<Probe>();
+  auto interactive = std::make_shared<Probe>();
+  Release releaseRetirement{retirement}, releaseSecond{second}, releaseInteractive{interactive};
+  std::mutex watchdogMutex;
+  std::condition_variable_any watchdogChanged;
+  std::jthread watchdog([&](std::stop_token stop) {
+    std::unique_lock lock(watchdogMutex);
+    watchdogChanged.wait_for(lock, stop, 5s, [] {
+      return false;
+    });
+    if (!stop.stop_requested()) {
+      releaseRetirement.now();
+    }
+  });
+  auto destructorEntered = retirement->entered.get_future();
+  auto interactiveEntered = interactive->entered.get_future();
+  std::unique_ptr<BackgroundJob> first = std::make_unique<RetiringLongJob>(retirement);
+  auto firstTicket = take(pool->submit(first));
+  REQUIRE(destructorEntered.wait_for(5s) == std::future_status::ready);
+  CHECK(retirement->retiredOnWorker);
+  CHECK(retirement->worker != std::this_thread::get_id());
+  auto queued = job(second, BackgroundWorkClass::LONG_RUNNING);
+  auto secondTicket = take(pool->submit(queued));
+  auto shortJob = job(interactive);
+  auto shortTicket = take(pool->submit(shortJob));
+  REQUIRE(interactiveEntered.wait_for(5s) == std::future_status::ready);
+  CHECK(second->runs == 0);
+  releaseRetirement.now();
+  releaseInteractive.now();
+  REQUIRE(eventually([&] {
+    return second->runs.load() == 1;
+  }));
+}
+
+TEST_CASE("long source work requires an executor with reserved interactive capacity") {
+  auto pool = take(BackgroundPool::create({1, 4}));
+  CHECK(pool->supportsWorkClass(BackgroundWorkClass::INTERACTIVE));
+  CHECK_FALSE(pool->supportsWorkClass(BackgroundWorkClass::LONG_RUNNING));
+  auto pending = job(std::make_shared<Probe>(), BackgroundWorkClass::LONG_RUNNING);
+  const auto original = pending.get();
+  const auto rejected = pool->submit(pending);
+  REQUIRE_FALSE(rejected);
+  CHECK(rejected.error() == BackgroundError::UNAVAILABLE);
+  CHECK(pending.get() == original);
+  pending = job(std::make_shared<Probe>(), static_cast<BackgroundWorkClass>(-1));
+  CHECK(pool->submit(pending).error() == BackgroundError::INVALID_ARGUMENT);
+  CHECK(pending);
+}
+
+TEST_CASE("blocked long queue preserves class FIFO while interactive work bypasses it") {
+  auto pool = take(BackgroundPool::create({2, 4}));
+  auto first = std::make_shared<Probe>();
+  auto second = std::make_shared<Probe>();
+  auto third = std::make_shared<Probe>();
+  auto interactive = std::make_shared<Probe>();
+  Release releaseFirst{first}, releaseSecond{second}, releaseThird{third}, releaseInteractive{interactive};
+  auto firstEntered = first->entered.get_future();
+  auto secondEntered = second->entered.get_future();
+  auto interactiveEntered = interactive->entered.get_future();
+  auto firstJob = job(first, BackgroundWorkClass::LONG_RUNNING);
+  auto firstTicket = take(pool->submit(firstJob));
+  REQUIRE(firstEntered.wait_for(5s) == std::future_status::ready);
+  auto secondJob = job(second, BackgroundWorkClass::LONG_RUNNING);
+  auto thirdJob = job(third, BackgroundWorkClass::LONG_RUNNING);
+  auto secondTicket = take(pool->submit(secondJob));
+  auto thirdTicket = take(pool->submit(thirdJob));
+  auto shortJob = job(interactive);
+  auto shortTicket = take(pool->submit(shortJob));
+  REQUIRE(interactiveEntered.wait_for(5s) == std::future_status::ready);
+  CHECK(second->runs == 0);
+  CHECK(third->runs == 0);
+  releaseInteractive.now();
+  REQUIRE(eventually([&] {
+    return interactive->finished.load();
+  }));
+  CHECK(second->runs == 0);
+  releaseFirst.now();
+  REQUIRE(secondEntered.wait_for(5s) == std::future_status::ready);
+  CHECK(third->runs == 0);
+  releaseSecond.now();
+  REQUIRE(eventually([&] {
+    return third->runs.load() == 1;
+  }));
+}
+
+TEST_CASE("unpublished long results retain the reserved class without delaying interactive jobs") {
+  auto pool = take(BackgroundPool::create({2, 4}));
+  auto first = std::make_shared<Probe>();
+  auto second = std::make_shared<Probe>();
+  auto interactive = std::make_shared<Probe>();
+  first->available = false;
+  Release releaseFirst{first}, releaseSecond{second}, releaseInteractive{interactive};
+  auto interactiveEntered = interactive->entered.get_future();
+  auto firstJob = job(first, BackgroundWorkClass::LONG_RUNNING);
+  auto firstTicket = take(pool->submit(firstJob));
+  releaseFirst.now();
+  REQUIRE(eventually([&] {
+    return first->publications.load() != 0;
+  }));
+  auto secondJob = job(second, BackgroundWorkClass::LONG_RUNNING);
+  auto secondTicket = take(pool->submit(secondJob));
+  auto shortJob = job(interactive);
+  auto shortTicket = take(pool->submit(shortJob));
+  REQUIRE(interactiveEntered.wait_for(5s) == std::future_status::ready);
+  CHECK(second->runs == 0);
+  first->available = true;
+  pool->service();
+  REQUIRE(eventually([&] {
+    return first->finished.load();
+  }));
+  REQUIRE(eventually([&] {
+    return second->runs.load() == 1;
+  }));
+}
+
+TEST_CASE("three workers admit two long jobs and leave the third for interactive work") {
+  auto pool = take(BackgroundPool::create({3, 5}));
+  auto first = std::make_shared<Probe>();
+  auto second = std::make_shared<Probe>();
+  auto third = std::make_shared<Probe>();
+  auto interactive = std::make_shared<Probe>();
+  Release releaseFirst{first}, releaseSecond{second}, releaseThird{third}, releaseInteractive{interactive};
+  auto firstEntered = first->entered.get_future();
+  auto secondEntered = second->entered.get_future();
+  auto interactiveEntered = interactive->entered.get_future();
+  auto firstJob = job(first, BackgroundWorkClass::LONG_RUNNING);
+  auto secondJob = job(second, BackgroundWorkClass::LONG_RUNNING);
+  auto firstTicket = take(pool->submit(firstJob));
+  auto secondTicket = take(pool->submit(secondJob));
+  REQUIRE(firstEntered.wait_for(5s) == std::future_status::ready);
+  REQUIRE(secondEntered.wait_for(5s) == std::future_status::ready);
+  auto thirdJob = job(third, BackgroundWorkClass::LONG_RUNNING);
+  auto thirdTicket = take(pool->submit(thirdJob));
+  auto shortJob = job(interactive);
+  auto shortTicket = take(pool->submit(shortJob));
+  REQUIRE(interactiveEntered.wait_for(5s) == std::future_status::ready);
+  CHECK(third->runs == 0);
+  // Cancellation never frees a running reservation before its body retires.
+  firstTicket.cancel();
+  CHECK(third->runs == 0);
+  releaseFirst.now();
+  REQUIRE(eventually([&] {
+    return third->runs.load() == 1;
+  }));
 }
 
 TEST_CASE("background cancellation and stop do not wait for running user work") {

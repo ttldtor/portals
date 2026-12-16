@@ -102,20 +102,34 @@ jobs and both WASM configurations. It rejects PR/fork runs, another source
 commit, cancellation, partial or malformed evidence. A failed packaging job in
 the earlier run does not by itself invalidate its completed qualification.
 The latest run attempt is checked against its attempt-specific jobs;
-four unique, nonexpired native receipt artifacts must match the source, tag,
-platform, configuration and toolchain. Downloads use the verified immutable
+four unique, nonexpired native receipt artifacts and two prepared SDK artifacts
+must match the source/run identity. Receipts retain the exact tag, platform,
+configuration and toolchain; receipts without SDK bytes cannot be reused. Downloads use the verified immutable
 artifact IDs, not names that a later attempt could replace. See the
 [qualification verifier reference](developer-tools-release.md#tool-release-qualification).
 
-The repair still compiles and packages the SDK afresh from a `git archive` of
-the unchanged tagged source. Fixed packaging tools come from a separate checkout
-pinned to `github.workflow_sha`; `SOURCE_DIR` HEAD and the release tag remain at
-the source commit. The bundle manifest records the separate tool revision as
-`bundleToolingCommit`. See [GitHub's workflow commit variable](https://docs.github.com/en/actions/reference/workflows-and-actions/variables).
-Old native qualification artifacts supply evidence, not a prebuilt replacement
-SDK. Fresh package, relocation/consumer checks, assembly and publication checks
-must pass, together with the verified reused WASM proof or fresh WASM validation.
-No timing improvement follows merely from selecting this path.
+Each native Release job compiles Portals once, runs full CTest, builds HTML in
+that same configured tree, and seals source/cache/compiler/runtime/receipt and
+library/example hashes. It installs and prepares the SDK archive from those
+outputs without another native library/example build. Debug validation, both
+WASM configurations and naming remain mandatory.
+
+`Package` jobs verify fresh unpack, payload hashes, public help and a relocated
+installed consumer before final packaging. Linux additionally builds the
+independent offline source-archive consumer. That source-consumer compilation
+is intentional and is not another build of the distributable binary SDK.
+
+Recovery uses the immutable `prepared-sdk-msvc-Release` and
+`prepared-sdk-gcc14-Release` artifacts from the verified original official run.
+A fresh package workspace reruns artifact checks against those exact bytes;
+it does not configure/build Portals or repeat native CTest. A package-check
+failure remains recoverable when native jobs and complete prepared artifacts
+succeeded. A native failure, incomplete preparation, expired/missing artifacts
+or an old receipt-only run fails closed. Run-proof schema 2 requires all six
+artifacts; native receipt schema 1 remains unchanged. Mutable build directories
+are never promoted across jobs/runs. The standalone fresh-bundle CLI remains
+available for a new build, with its normal checks and no-overwrite behavior.
+No fixed wall-clock saving is promised; other validation jobs can dominate.
 
 ## Release assets and compatibility
 
