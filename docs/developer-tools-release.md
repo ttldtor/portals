@@ -402,6 +402,10 @@ CTest child environment. Its exact project-name guard changes only
 Compiler flags, Debug CRT/assertions and full PDBs stay intact; producer and
 unrelated projects keep their settings. Existing environment toolchains are
 rejected rather than overwritten. Its byte hash must match the reviewed input.
+The workflow materializes the committed Git blob with the measured Windows
+CRLF line endings into a new temporary file, so checkout EOL settings cannot
+change the execution hash. Both source/tooling identity and measured execution
+bytes are preserved; the producer never loads that temporary policy.
 
 For paired packaging, `verify_prepared.cmake` additionally requires
 `EXPECTED_TOOLING_REVISION` to match the original archive's `bundleToolingCommit`

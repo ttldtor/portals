@@ -81,6 +81,30 @@ def sha256(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
+def debug_policy_bytes(blob):
+    """Keep the measured Windows execution bytes independent of checkout EOL."""
+    return blob.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
+
+
+def debug_policy_blob(directory, revision):
+    require_hash(revision, 40)
+    return subprocess.check_output(["git", "-C", str(directory), "show",
+                                    revision + ":tools/release/msvc_debug_consumer.cmake"])
+
+
+def materialize_debug_policy(directory, revision, expected_hash, output):
+    """Internal workflow caller: create one new exact measured policy, no build."""
+    require_hash(expected_hash)
+    blob = debug_policy_blob(directory, revision)
+    contents = debug_policy_bytes(blob)
+    if hashlib.sha256(contents).hexdigest() != expected_hash:
+        raise ValueError("committed repair profile differs from reviewed execution bytes")
+    with Path(output).open("xb") as stream:
+        stream.write(contents)
+    return {"workflow_sha": revision, "profile_sha256": expected_hash,
+            "profile_blob_sha256": hashlib.sha256(blob).hexdigest()}
+
+
 def require_hash(value, length=64):
     if not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{" + str(length) + "}", value):
         raise ValueError("invalid lowercase identity hash")
@@ -250,7 +274,7 @@ def verify_debug_repair(api, repository, run_id, repair_run_id, commit, tag, rep
             raise ValueError("tooling is not a trusted main revision")
     policy = api.get(f"{prefix}/contents/tools/release/msvc_debug_consumer.cmake?ref={repair_tooling}")
     if (policy.get("encoding") != "base64" or not isinstance(policy.get("content"), str)
-            or hashlib.sha256(base64.b64decode(policy["content"])).hexdigest() != profile_hash):
+            or hashlib.sha256(debug_policy_bytes(base64.b64decode(policy["content"]))).hexdigest() != profile_hash):
         raise ValueError("reviewed repair tooling policy hash differs")
     workflow = api.get(f"{prefix}/actions/workflows/release.yml")
     if workflow.get("path") != WORKFLOW_PATH or type(workflow.get("id")) is not int:

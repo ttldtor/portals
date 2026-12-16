@@ -449,7 +449,8 @@ class RepairAdmissionTests(unittest.TestCase):
     def test_profile_is_the_measured_consumer_only_policy(self):
         source = Path(__file__).resolve().parents[2]
         policy = source / "tools/release/msvc_debug_consumer.cmake"
-        self.assertEqual(qualification.sha256(policy), "b2a7ad9cc237964362ca7d9eaa3f10cdfa5dc75534dbd7ca79874007f3dbb13e")
+        measured = "b2a7ad9cc237964362ca7d9eaa3f10cdfa5dc75534dbd7ca79874007f3dbb13e"
+        self.assertEqual(hashlib.sha256(qualification.debug_policy_bytes(policy.read_bytes())).hexdigest(), measured)
         with tempfile.TemporaryDirectory() as temporary:
             for project in ("Portals", "UnrelatedProfileControl", "PortalsPackageConsumer"):
                 script = Path(temporary) / (project + ".cmake")
@@ -466,6 +467,33 @@ class RepairAdmissionTests(unittest.TestCase):
                     'message(FATAL_ERROR "Consumer-only profile contract differs")\nendif()\n', encoding="utf-8")
                 result = subprocess.run(["cmake", "-P", str(script)], capture_output=True)
                 self.assertEqual(result.returncode, 0, result.stderr.decode(errors="replace"))
+
+    def test_exact_profile_execution_bytes_ignore_checkout_eol_and_never_overwrite(self):
+        policy = Path(__file__).resolve().parents[2] / "tools/release/msvc_debug_consumer.cmake"
+        measured = "b2a7ad9cc237964362ca7d9eaa3f10cdfa5dc75534dbd7ca79874007f3dbb13e"
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / "tooling"
+            destination = source / "tools/release/msvc_debug_consumer.cmake"
+            destination.parent.mkdir(parents=True)
+            destination.write_bytes(policy.read_bytes().replace(b"\r\n", b"\n"))
+            def git(*args):
+                return subprocess.check_output(["git", "-c", "core.autocrlf=false", "-c", "user.name=Fixture",
+                                                "-c", "user.email=fixture@example.invalid", "-C", str(source), *args])
+            git("init", "-q"); git("add", "."); git("commit", "-qm", "profile fixture")
+            revision = git("rev-parse", "HEAD").decode().strip()
+            blob = qualification.debug_policy_blob(source, revision)
+            expected = qualification.debug_policy_bytes(blob)
+            self.assertEqual(hashlib.sha256(expected).hexdigest(), measured)
+            self.assertEqual(qualification.debug_policy_bytes(blob.replace(b"\r\n", b"\n")), expected)
+            self.assertEqual(qualification.debug_policy_bytes(expected), expected)
+            output = Path(temporary) / "consumer.cmake"
+            result = qualification.materialize_debug_policy(source, revision, measured, output)
+            self.assertEqual(output.read_bytes(), expected)
+            self.assertEqual(result["profile_sha256"], measured)
+            self.assertEqual(result["profile_blob_sha256"], hashlib.sha256(blob).hexdigest())
+            with self.assertRaises(FileExistsError): qualification.materialize_debug_policy(source, revision, measured, output)
+            with self.assertRaises(ValueError): qualification.materialize_debug_policy(source, revision, "f" * 64, output.with_suffix('.bad'))
+            self.assertFalse(output.with_suffix('.bad').exists())
 
     def test_recording_checks_actual_caches_checkout_and_full_results_without_rewriting_receipt(self):
         with tempfile.TemporaryDirectory() as temporary:

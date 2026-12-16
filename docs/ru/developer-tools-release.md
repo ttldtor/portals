@@ -407,6 +407,10 @@ executable link проекта `PortalsPackageConsumer` на `/DEBUG:FULL /INCRE
 Compiler flags, Debug CRT/assertions и полный PDB сохраняются; producer и другие
 проекты сохраняют свои настройки. Существующий environment toolchain вызывает
 отказ; перезаписи нет. Хеш байтов helper должен совпасть с reviewed input.
+Workflow записывает committed Git blob с измеренными Windows CRLF-переносами
+в новый временный файл: настройки EOL checkout не меняют execution hash.
+Идентичность исходного tooling и измеренные байты сохраняются; producer этот
+временный профиль не загружает.
 
 При paired packaging `verify_prepared.cmake` также требует
 `EXPECTED_TOOLING_REVISION`, совпадающий с исходным `bundleToolingCommit`, до
