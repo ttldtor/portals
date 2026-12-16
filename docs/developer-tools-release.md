@@ -6,7 +6,8 @@ This reference describes the maintained entry points in `tools/package` and
 `tools/release`. Run repository commands from the checkout root. Commands which
 create branches, upload assets or publish a release require release authorization.
 
-`bundle.cmake` and `tools/release/package.cmake` accept `-DHELP=ON`
+`bundle.cmake`, `validated_build.cmake`, `verify_prepared.cmake` and
+`tools/release/package.cmake` accept `-DHELP=ON`
 (default `OFF`): print embedded help and return `0` before path validation or
 file writes. For PowerShell use `Get-Help <script-path> -Full`; Python supports
 `--help` and `-h`.
@@ -31,6 +32,8 @@ and the [hosted selector](developer-tools-build.md#tool-ci).
 | Task | Entry point | Result / effects |
 | --- | --- | --- |
 | Build a runnable archive from a commit | `tools/package/bundle.ps1`, or `cmake -P tools/package/bundle.cmake` | Local Release build, SDK, five examples, HTML, checks and archive |
+| Seal/verify the tested Release build | `cmake -P tools/package/validated_build.cmake` | New same-job proof or read-only verification; no compile |
+| Verify a prepared SDK candidate | `cmake -P tools/package/verify_prepared.cmake` | Fresh unpack and relocated consumer; new workspace, unchanged SDK archive |
 | Run an example from an extracted archive | Archive's `run.ps1` or `run.sh` | Starts the selected terminal application |
 | Prepare a release PR | `tools/release/start.ps1` or `start.py` | Updates version/notes in a temporary worktree; commits, pushes, opens PR |
 | Prepare release metadata | `tools/release/metadata.py prepare` | Local JSON and release notes; no network |
@@ -123,7 +126,7 @@ bytes or retarget the tag. `bundleToolingCommit` records the tool revision
 separately in `manifest.json`. The shipped SDK consumer, getting-started guide and
 verification scripts are archived from the pinned tooling commit. For release repairs, the workflow pins tools to
 its workflow commit and still requires `SOURCE_DIR` HEAD and tag to match the
-release source. Keep both identities when auditing a rebuilt archive.
+release source. Keep both identities when auditing a fresh archive. Recovery keeps the original prepared SDK bytes and records later verification through the workflow run.
 
 The work directory retains `source.tar`, `source/`, `tooling.tar`, `tooling/`, `build/`, the
 `portals-mvp-<platform>-x64-release/` payload, a candidate archive, fresh-unpack
@@ -294,7 +297,8 @@ Prepare, naming, four native and two WASM jobs must succeed in the selected
 latest `run_attempt`. An overall failed run is accepted only for permitted
 packaging-job failures; cancellation and unrelated failures are rejected.
 The verifier requires four uniquely named, nonexpired native receipt artifacts
-with distinct positive IDs and the same run/source identity. It rechecks run
+and two `prepared-sdk-<toolchain>-Release` artifacts, with distinct positive IDs
+and the same run/source identity. Schema 2 rejects old receipt-only runs. It rechecks run
 metadata after reading attempt-specific jobs and artifacts, rejecting a changed
 attempt or identity. JSON output records run/attempt identity and the selected
 artifact IDs. The workflow downloads those immutable IDs, not matching names.
@@ -315,6 +319,56 @@ a diagnostic to stderr. All help forms work without operational inputs, `gh`,
 network or writes. These commands produce evidence, not release authorization
 or signed artifacts. The regression driver uses offline fixtures; the PR changes
 job discovers it with the other `tools/ci/test_*.py` checks.
+
+## Package the tested Release build
+
+The release workflow configures native Release once with tests, examples, tools,
+HTML documentation and SIXEL enabled; fuzzers and GZIP are disabled. The same
+library/example outputs feed full CTest and the binary SDK. Debug, naming and
+WASM Debug/Release gates remain separate required checks.
+
+[`validated_build.cmake`](../tools/package/validated_build.cmake) accepts
+`-DHELP=ON` without inputs or writes. Operational inputs are absolute
+`SOURCE_DIR`, `BUILD_DIR`, `HEADLESS_RECEIPT`, `PROOF_FILE`, and the exact
+40-hex `SOURCE_REVISION`. `SEAL=ON` writes a new proof after successful full
+CTest and docs; omitted/default `SEAL=OFF` verifies it without writes. The
+receipt must prove Release/headless success for the same source/platform and
+compiler flags. Source HEAD/tracked cleanliness, native x64 Ninja profile,
+compiler/system and installer/export records, cache, nonempty static archives and all five example
+binaries are checked and hashed. Missing, changed, foreign or mismatched inputs
+fail. Untracked install headers are rejected. A proof is not a signature and does not execute CTest on behalf of callers.
+
+Pass all three optional `VALIDATED_BUILD_DIR`, `BUILD_PROOF` and
+`HEADLESS_RECEIPT` inputs to `bundle.cmake` to reuse that same-job build. This
+mode installs/copies the tested outputs without configuring or compiling them;
+installed archive bytes are compared with the sealed build. With
+`PREPARE_ONLY=ON` it produces a candidate whose receipt explicitly says
+`headless_bundle_smoke=not_run`. This mode requires validated inputs and is not
+final qualification. Omitting these options keeps the standalone fresh build.
+
+[`verify_prepared.cmake`](../tools/package/verify_prepared.cmake) finishes the
+candidate in a new package workspace. Required inputs: absolute `ARCHIVE`,
+`CANDIDATE_RECEIPT`, new `WORK_DIR`, exact `SOURCE_REVISION`, `PLATFORM`,
+compatible `CXX_COMPILER` and `GENERATOR`. Optional `PYTHON_EXECUTABLE` checks
+HTML links. `-DHELP=ON` performs no work. Identity/archive/payload hashes are
+checked before executing examples or the relocated installed consumer; the
+source archive hash must match the candidate receipt. The consumer must record
+`Portals_DIR` inside the relocated prefix before its build can run. On
+success, a new verified receipt is written beside the extracted payload under
+`WORK_DIR/preflight/unpacked bundle é/`. No SDK library/example compilation or
+archive mutation occurs. Failure preserves work; retry uses a new workspace
+and the same prepared artifact. Both helpers return 0 for success/help and
+nonzero for invalid inputs or failed checks; neither publishes anything.
+
+The separate `portals.validated-build` CTest fixture retains the caller's compiler.
+An external configure/library/example observer covers every build directory:
+recovery leaves each producer event at one; a separate standalone fresh-CLI
+control performs a second miniature build and proves the observer detects it.
+This fixture does not replace full product validation. Existing PR
+GNU 13 profiles verify an explicit canonical-profile rejection, without creating
+Release proof. The full positive path runs for MSVC and GNU 14, including the
+official Linux release matrix; this does not change the PR compiler or relax
+the published GCC 14 contract.
 
 ## Assemble release assets in CI
 

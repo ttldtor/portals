@@ -19,6 +19,8 @@ REQUIRED_JOBS = {"prepare", "naming", "wasm / WASM debug", "wasm / WASM release"
 PACKAGE_JOBS = {f"Package {toolchain} / Release" for toolchain in ("msvc", "gcc14")}
 ARTIFACTS = {f"validation-{toolchain}-{configuration}"
              for toolchain in ("msvc", "gcc14") for configuration in ("Debug", "Release")}
+SDK_ARTIFACTS = {f"prepared-sdk-{toolchain}-Release" for toolchain in ("msvc", "gcc14")}
+ARTIFACTS |= SDK_ARTIFACTS
 RECEIPTS = {f"{toolchain}-{configuration}.json": (toolchain, configuration)
             for toolchain in ("msvc", "gcc14") for configuration in ("Debug", "Release")}
 
@@ -147,7 +149,7 @@ def verify_run(api, repository, run_id, commit, tag):
     final_run = api.get(f"{prefix}/runs/{run_id}")
     if any(final_run.get(key) != run.get(key) for key in ("id", "workflow_id", "path", "head_sha", "event", "run_attempt", "status", "conclusion", "repository", "head_repository")):
         raise ValueError("run metadata changed during verification")
-    return {"schema": 1, "kind": "verified-release-run", "repository": repository, "run_id": run_id,
+    return {"schema": 2, "kind": "verified-release-run", "repository": repository, "run_id": run_id,
             "commit": commit, "tag": tag, "workflow_id": workflow["id"], "run_attempt": attempt,
             "run_conclusion": run["conclusion"], "artifacts": dict(sorted(found.items()))}
 
@@ -182,7 +184,7 @@ def verify_receipts(directory, commit, tag):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, epilog="Read-only verification; --output creates a new JSON file and never overwrites. Exit 0: verified; 1: verification or I/O failure; 2: invalid command line. --help performs no work. Requires authenticated gh for verify-run.")
     commands = parser.add_subparsers(dest="command", required=True)
-    run = commands.add_parser("verify-run", help="Verify an original same-commit release run and its four artifacts")
+    run = commands.add_parser("verify-run", help="Verify an original same-commit release run and its four receipts plus two SDK artifacts")
     run.add_argument("--repository", required=True, help="GitHub OWNER/REPO")
     run.add_argument("--run-id", type=positive_int, required=True, help="positive Actions run ID")
     receipts = commands.add_parser("verify-receipts", help="Verify exactly four downloaded release validation receipts")

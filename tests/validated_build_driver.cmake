@@ -1,0 +1,46 @@
+# Copyright (c) 2026 ttldtor.
+# SPDX-License-Identifier: BSL-1.0
+# CTest entry: cmake -DTEST_ROOT_DIR=<scratch> -DC_COMPILER=<cc>
+# -DCXX_COMPILER=<cxx> -DGENERATOR=Ninja -P tests/validated_build_driver.cmake.
+# Compiles only a miniature SDK; this is not full product/release acceptance.
+# Success preserves evidence beside the owned scratch directory and removes that
+# directory; failure preserves scratch. No network/publication or global changes.
+cmake_minimum_required(VERSION 3.24)
+if(HELP)
+  message("Validated-build CTest fixture: require absolute TEST_ROOT_DIR, C_COMPILER, CXX_COMPILER, GENERATOR=Ninja. Compiles/installs/relocates miniature C++23 SDK, checks failed-package recovery and default fresh CLI. Existing GNU13 verifies canonical-profile rejection. No product build or publication. Exit0 success/help, nonzero failed contract. Scratch is new and owned; failure preserves it.")
+  return()
+endif()
+foreach(required IN ITEMS TEST_ROOT_DIR C_COMPILER CXX_COMPILER GENERATOR)
+  if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
+    message(FATAL_ERROR "Validated-build fixture requires ${required}")
+  endif()
+endforeach()
+if(NOT IS_ABSOLUTE "${TEST_ROOT_DIR}")
+  message(FATAL_ERROR "TEST_ROOT_DIR must be absolute")
+endif()
+include("${CMAKE_CURRENT_LIST_DIR}/../tools/package/common.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/validated_build.cmake")
+find_program(GIT_EXECUTABLE NAMES git REQUIRED)
+file(MAKE_DIRECTORY "${TEST_ROOT_DIR}")
+string(RANDOM LENGTH 24 ALPHABET 0123456789abcdef owner)
+set(work "${TEST_ROOT_DIR}/validated-${owner}")
+bundleRequireNewPath(work)
+file(MAKE_DIRECTORY "${work}")
+file(WRITE "${work}/.fixture-owner" "${owner}")
+testValidatedBuild("${work}" "${CMAKE_CURRENT_LIST_DIR}/..")
+foreach(evidence IN ITEMS producer-events.txt reuse-events.txt proof.json)
+  if(EXISTS "${work}/${evidence}")
+    file(COPY_FILE "${work}/${evidence}" "${TEST_ROOT_DIR}/${owner}-${evidence}")
+  endif()
+endforeach()
+file(WRITE "${TEST_ROOT_DIR}/${owner}.log"
+  "validated-build-fixture=passed\nhost=${CMAKE_HOST_SYSTEM_NAME}\nC_COMPILER=${C_COMPILER}\nCXX_COMPILER=${CXX_COMPILER}\nGENERATOR=${GENERATOR}\nNot full Portals acceptance.\n")
+file(READ "${work}/.fixture-owner" actualOwner)
+file(REAL_PATH "${work}" actualWork)
+cmake_path(NORMAL_PATH work OUTPUT_VARIABLE expectedWork)
+if(NOT actualOwner STREQUAL owner OR NOT actualWork STREQUAL expectedWork OR IS_SYMLINK "${work}")
+  message(FATAL_ERROR "Refusing to clean unrecognized validated fixture")
+endif()
+bundleRejectSymlinks("${work}")
+file(REMOVE_RECURSE "${work}")
+message(STATUS "Validated-build fixture passed; evidence ${TEST_ROOT_DIR}/${owner}.log")
