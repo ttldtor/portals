@@ -61,17 +61,19 @@ def tooling_paths():
             not isinstance(path, str) or not (re.fullmatch(r"tools/ci/[A-Za-z0-9_]+\.(?:py|json)", path)
             or path in {".github/workflows/wasm.yml", ".github/workflows/release.yml",
                         "tools/package/bundle.cmake", "tools/package/common.cmake",
-                        "tests/bundle_script_test.cmake", "tools/release/qualification.py"}) for path in paths
+                        "tests/bundle_script_test.cmake", "tools/release/qualification.py",
+                        "tools/package/verify_prepared.cmake", "tools/release/msvc_debug_consumer.cmake"}) for path in paths
     ) or len(paths) != len(set(paths)):
         raise ValueError("Invalid hosted tooling paths")
     return set(paths)
 
 
 def tooling_additions():
-    """Only the two explicitly qualified verifier bootstrap files may be added."""
+    """Only explicitly qualified verifier/profile bootstrap files may be added."""
     matrix = json.loads(Path(__file__).with_name("check_contracts.json").read_text(encoding="utf-8"))
     paths = matrix.get("hosted_tooling_additions")
-    expected = {"tools/release/qualification.py", "tools/ci/test_release_qualification.py"}
+    expected = {"tools/release/qualification.py", "tools/ci/test_release_qualification.py",
+                "tools/release/msvc_debug_consumer.cmake"}
     if not isinstance(paths, list) or len(paths) != len(expected) or set(paths) != expected:
         raise ValueError("Invalid hosted tooling additions")
     return expected
@@ -135,6 +137,19 @@ def select_hosted_mode(changes, root, base, head, head_ref):
             and present_regular(root, change["path"]) for change in changes):
         return "tooling"
     return select_mode([change["path"] for change in changes])
+
+
+def wasm_required(changes, root, base, head, head_ref):
+    """Only exact release-only tooling can skip PR WASM; unknowns stay required."""
+    mode = select_hosted_mode(changes, root, base, head, head_ref)
+    if mode == "release-metadata":
+        return False
+    release_only = {".github/workflows/release.yml", "tools/release/qualification.py",
+                    "tools/release/msvc_debug_consumer.cmake", "tools/package/verify_prepared.cmake",
+                    "tools/ci/test_release_qualification.py", "tools/ci/checks.py",
+                    "tools/ci/check_contracts.json", "tools/ci/test_checks.py", "tests/bundle_script_test.cmake"}
+    return mode != "tooling" or any(change["path"] not in release_only
+                                     and select_mode([change["path"]]) != "docs" for change in changes)
 
 
 def parse_changes(diff):
@@ -244,14 +259,17 @@ def main():
         reason = "Only modified, present file-dialog and recognized documentation files changed"
     else:
         reason = "Unqualified paths, statuses, missing files, or an empty diff require all native checks"
-    selection = {"mode": mode, "reason": reason, "paths": paths, **native}
+    selection = {"mode": mode, "reason": reason, "paths": paths, **native,
+                 "wasm_required": wasm_required(changes, Path.cwd(), args.base, args.head, args.head_ref)}
     print(json.dumps(selection))
     if os.environ.get("GITHUB_OUTPUT"):
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
-            for key in ("mode", "native_profile", "targets", "tests", "ctest_regex"):
+            for key in ("mode", "native_profile", "targets", "tests", "ctest_regex", "wasm_required"):
                 value = selection[key]
                 if isinstance(value, list):
                     value = json.dumps(value, separators=(",", ":"))
+                elif type(value) is bool:
+                    value = str(value).lower()
                 output.write(f"{key}={value}\n")
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:

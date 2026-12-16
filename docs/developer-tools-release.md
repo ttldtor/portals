@@ -372,6 +372,41 @@ the published GCC 14 contract.
 
 ## Assemble release assets in CI
 
+### MSVC Debug repair proof
+
+The additional `qualification.py` commands keep successful Release SDKs when
+only the original MSVC Debug job failed. Each command supports `--help` without
+inputs, network access or side effects. Required common inputs are the exact
+`--commit` and `--tag`; `--output` optionally creates a new JSON file, never
+overwriting one. Exit0 means success/help, exit1 failed evidence/I/O, exit2
+invalid CLI. No command builds, dispatches, deletes binaries or publishes.
+
+| Command | Required inputs | Result and effects |
+| --- | --- | --- |
+| `verify-debug-repair` | `--repository`, `--run-id`, `--repair-run-id`, `--repair-tooling-commit`, `--packaging-tooling-commit`, `--profile-sha256` | Online read-only official-run/artifact/main/tag checks; schema3 per-origin proof |
+| `record-debug-repair` | `--source`, `--build`, `--directory`, `--repository`, `--run-id`, `--tooling-commit`, `--profile-sha256`, `--policy` | After full CTest, reads actual source/cache/results and creates a new `msvc-Debug-origin.json`; native receipt stays unchanged |
+| `compose-debug-receipts` | `--proof-file`, `--original-directory`, `--repair-directory`, `--output-directory` | Checks original3 receipts plus repaired Debug/envelope/inventory/JUnit, copies four byte-identical receipts to a new directory and records hashes/origins; failed work is retained |
+
+Online checks require authenticated `gh`. Paired proof accepts only the original
+MSVC Debug failure, successful remaining mandatory gates, two complete Release
+SDKs and a successful full repaired Debug under the exact reviewed main revision
+and policy hash. Source commits are checked independently of workflow commits.
+Only first attempts are admitted; unknown, mixed, partial or ambiguous evidence
+fails. The `repair_only` workflow mode rejects publish/reuse inputs and cannot
+reach Package, assemble or publish. Existing full and schema2 modes are unchanged.
+
+[`msvc_debug_consumer.cmake`](../tools/release/msvc_debug_consumer.cmake) is an
+internal toolchain, applied through `CMAKE_TOOLCHAIN_FILE` only to the repair
+CTest child environment. Its exact project-name guard changes only
+`PortalsPackageConsumer` Debug executable linking to `/DEBUG:FULL /INCREMENTAL:NO`.
+Compiler flags, Debug CRT/assertions and full PDBs stay intact; producer and
+unrelated projects keep their settings. Existing environment toolchains are
+rejected rather than overwritten. Its byte hash must match the reviewed input.
+
+For paired packaging, `verify_prepared.cmake` additionally requires
+`EXPECTED_TOOLING_REVISION` to match the original archive's `bundleToolingCommit`
+before executing examples or consumers. It does not relabel or rebuild the SDK.
+
 Source: [package.cmake](../tools/release/package.cmake). Internal CMake 3.24+/Git
 helper called by [release.yml](../.github/workflows/release.yml). It consumes
 already checked builds; it does not run the full Debug/Release suites itself.

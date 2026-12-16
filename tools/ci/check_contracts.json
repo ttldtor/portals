@@ -21,10 +21,13 @@
     "tools/package/common.cmake",
     "tests/bundle_script_test.cmake",
     "tools/release/qualification.py",
+    "tools/package/verify_prepared.cmake",
+    "tools/release/msvc_debug_consumer.cmake",
     "tools/ci/test_release_qualification.py"
   ],
   "hosted_tooling_additions": [
     "tools/release/qualification.py",
+    "tools/release/msvc_debug_consumer.cmake",
     "tools/ci/test_release_qualification.py"
   ],
   "hosted_profiles": {

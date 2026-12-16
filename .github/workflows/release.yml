@@ -14,6 +14,31 @@ on:
         required: false
         default: ''
         type: string
+      repair_only:
+        description: Qualify only full MSVC Debug; packaging and publication are forbidden
+        required: false
+        default: false
+        type: boolean
+      debug_repair_run_id:
+        description: Optional completed repair-only run to combine with qualification_run_id
+        required: false
+        default: ''
+        type: string
+      repair_tooling_sha:
+        description: Exact reviewed main workflow revision used by repair-only qualification
+        required: false
+        default: ''
+        type: string
+      packaging_tooling_sha:
+        description: Exact reviewed current main workflow revision for paired packaging
+        required: false
+        default: ''
+        type: string
+      repair_profile_sha256:
+        description: Exact reviewed consumer-only Debug toolchain policy SHA256
+        required: false
+        default: ''
+        type: string
       publish:
         description: Publish the verified assets as a GitHub release
         required: true
@@ -33,7 +58,7 @@ env:
   PYTHON_VERSION: '3.12'
 
 concurrency:
-  group: release-${{ inputs.tag || github.ref_name }}
+  group: ${{ inputs.repair_only && 'release-msvc-debug-repair' || 'release' }}-${{ inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
@@ -46,9 +71,13 @@ jobs:
       tag: ${{ steps.select.outputs.tag }}
       commit: ${{ steps.resolve.outputs.commit }}
       publish: ${{ steps.select.outputs.publish }}
+      mode: ${{ steps.mode.outputs.mode }}
+      validation_matrix: ${{ steps.mode.outputs.validation_matrix }}
       qualification_run_id: ${{ steps.verify.outputs.run_id }}
       qualification_artifact_ids: ${{ steps.verify.outputs.artifact_ids }}
       qualification_sdk_artifact_ids: ${{ steps.verify.outputs.sdk_artifact_ids }}
+      repair_run_id: ${{ steps.verify.outputs.repair_run_id }}
+      repair_artifact_id: ${{ steps.verify.outputs.repair_artifact_id }}
     steps:
       - name: Validate tag input before checkout
         id: select
@@ -84,27 +113,72 @@ jobs:
           with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
               output.write(f'commit={commit}\n')
           PY
+      - name: Admit exactly one release mode before expensive work
+        id: mode
+        env:
+          REPAIR_ONLY: ${{ inputs.repair_only || false }}
+          PUBLISH: ${{ steps.select.outputs.publish }}
+          ORIGINAL_RUN: ${{ inputs.qualification_run_id }}
+          REPAIR_RUN: ${{ inputs.debug_repair_run_id }}
+          REPAIR_TOOLING: ${{ inputs.repair_tooling_sha }}
+          PACKAGING_TOOLING: ${{ inputs.packaging_tooling_sha }}
+          PROFILE_SHA256: ${{ inputs.repair_profile_sha256 }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+          WORKFLOW_BRANCH: ${{ github.ref_name }}
+        run: |
+          python3 - <<'PY'
+          import os, sys, json
+          from pathlib import Path
+          sys.path.insert(0, 'tools/release')
+          import qualification as q
+          env = os.environ
+          mode = q.release_mode(repair_only=env['REPAIR_ONLY'] == 'true', publish=env['PUBLISH'] == 'true',
+              original_run=env['ORIGINAL_RUN'], repair_run=env['REPAIR_RUN'], repair_tooling=env['REPAIR_TOOLING'],
+              packaging_tooling=env['PACKAGING_TOOLING'], profile_hash=env['PROFILE_SHA256'],
+              workflow_sha=env['WORKFLOW_SHA'], branch=env['WORKFLOW_BRANCH'], event=env['GITHUB_EVENT_NAME'], attempt=env['GITHUB_RUN_ATTEMPT'])
+          # The early repair-only freeze cannot publish through the later paired protocol.
+          if mode == 'paired':
+              raise SystemExit('Paired packaging is held until the final schema3 verifier review')
+          if mode == 'repair-only' and q.sha256(Path('tools/release/msvc_debug_consumer.cmake')) != env['PROFILE_SHA256']:
+              raise SystemExit('Actual repair toolchain policy differs from reviewed hash')
+          with open(env['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
+              output.write(f'mode={mode}\nvalidation_matrix=' + json.dumps(q.validation_matrix(mode)) + '\n')
+          PY
       - name: Verify the original same-commit qualification run
         id: verify
-        if: inputs.qualification_run_id != ''
+        if: steps.mode.outputs.mode == 'full' || steps.mode.outputs.mode == 'paired'
         env:
           GH_TOKEN: ${{ github.token }}
           QUALIFICATION_RUN: ${{ inputs.qualification_run_id }}
           RELEASE_TAG: ${{ steps.select.outputs.tag }}
           RELEASE_COMMIT: ${{ steps.resolve.outputs.commit }}
+          REPAIR_RUN: ${{ inputs.debug_repair_run_id }}
+          REPAIR_TOOLING: ${{ inputs.repair_tooling_sha }}
+          PACKAGING_TOOLING: ${{ inputs.packaging_tooling_sha }}
+          PROFILE_SHA256: ${{ inputs.repair_profile_sha256 }}
+          RECOVERY_MODE: ${{ steps.mode.outputs.mode }}
         run: |
-          python3 tools/release/qualification.py verify-run --repository "$GITHUB_REPOSITORY" --run-id "$QUALIFICATION_RUN" --commit "$RELEASE_COMMIT" --tag "$RELEASE_TAG" --output "$RUNNER_TEMP/qualification-proof.json"
+          if [ "$RECOVERY_MODE" = paired ]; then
+            python3 tools/release/qualification.py verify-debug-repair --repository "$GITHUB_REPOSITORY" --run-id "$QUALIFICATION_RUN" --repair-run-id "$REPAIR_RUN" --commit "$RELEASE_COMMIT" --tag "$RELEASE_TAG" --repair-tooling-commit "$REPAIR_TOOLING" --packaging-tooling-commit "$PACKAGING_TOOLING" --profile-sha256 "$PROFILE_SHA256" --output "$RUNNER_TEMP/qualification-proof.json"
+          else
+            python3 tools/release/qualification.py verify-run --repository "$GITHUB_REPOSITORY" --run-id "$QUALIFICATION_RUN" --commit "$RELEASE_COMMIT" --tag "$RELEASE_TAG" --output "$RUNNER_TEMP/qualification-proof.json"
+          fi
           python3 - <<'PY'
           import json, os
           from pathlib import Path
           proof = json.loads((Path(os.environ['RUNNER_TEMP']) / 'qualification-proof.json').read_text())
+          artifacts = proof['artifacts']
+          paired = proof['schema'] == 3
+          identity = lambda value: value['artifact_id'] if paired else value
           with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
               output.write(f"run_id={proof['run_id']}\n")
-              output.write('sdk_artifact_ids=' + json.dumps({toolchain: proof['artifacts'][f'prepared-sdk-{toolchain}-Release'] for toolchain in ('msvc', 'gcc14')}) + '\n')
-              output.write('artifact_ids=' + ','.join(str(value) for name, value in proof['artifacts'].items() if name.startswith('validation-')) + '\n')
+              output.write('sdk_artifact_ids=' + json.dumps({toolchain: identity(artifacts[f'prepared-sdk-{toolchain}-Release']) for toolchain in ('msvc', 'gcc14')}) + '\n')
+              output.write('artifact_ids=' + ','.join(str(identity(value)) for name, value in artifacts.items() if name.startswith('validation-') and (not paired or value['run_id'] == proof['run_id'])) + '\n')
+              if paired:
+                  output.write(f"repair_run_id={proof['repair_run_id']}\nrepair_artifact_id={artifacts['validation-msvc-Debug']['artifact_id']}\n")
           PY
       - name: Download the immutable validation receipt artifacts
-        if: inputs.qualification_run_id != ''
+        if: steps.mode.outputs.mode == 'full'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           github-token: ${{ github.token }}
@@ -113,11 +187,49 @@ jobs:
           merge-multiple: true
           path: ${{ runner.temp }}/reused-validation
       - name: Verify all four original native receipts
-        if: inputs.qualification_run_id != ''
+        if: steps.mode.outputs.mode == 'full'
         env:
           RELEASE_TAG: ${{ steps.select.outputs.tag }}
           RELEASE_COMMIT: ${{ steps.resolve.outputs.commit }}
         run: python3 tools/release/qualification.py verify-receipts --directory "$RUNNER_TEMP/reused-validation" --commit "$RELEASE_COMMIT" --tag "$RELEASE_TAG"
+      - name: Download exact original paired receipt artifacts
+        if: steps.mode.outputs.mode == 'paired'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.verify.outputs.run_id }}
+          artifact-ids: ${{ steps.verify.outputs.artifact_ids }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/paired-original
+      - name: Download exact repaired Debug receipt and provenance
+        if: steps.mode.outputs.mode == 'paired'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.verify.outputs.repair_run_id }}
+          artifact-ids: ${{ steps.verify.outputs.repair_artifact_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/paired-repair
+      - name: Verify all four gates with their original per-run provenance
+        if: steps.mode.outputs.mode == 'paired'
+        env:
+          RELEASE_TAG: ${{ steps.select.outputs.tag }}
+          RELEASE_COMMIT: ${{ steps.resolve.outputs.commit }}
+        run: >-
+          python3 tools/release/qualification.py compose-debug-receipts --proof-file "$RUNNER_TEMP/qualification-proof.json"
+          --original-directory "$RUNNER_TEMP/paired-original" --repair-directory "$RUNNER_TEMP/paired-repair"
+          --output-directory "$RUNNER_TEMP/paired-validation" --commit "$RELEASE_COMMIT" --tag "$RELEASE_TAG"
+          --output "$RUNNER_TEMP/paired-origin-proof.json"
+      - name: Retain the paired artifact origin proof beside unchanged receipt copies
+        if: steps.mode.outputs.mode == 'paired'
+        run: cp "$RUNNER_TEMP/paired-origin-proof.json" "$RUNNER_TEMP/paired-validation/paired-origin-proof.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.mode.outputs.mode == 'paired'
+        with:
+          name: composed-validation
+          path: ${{ runner.temp }}/paired-validation
+          if-no-files-found: error
+          retention-days: 14
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ steps.resolve.outputs.commit }}
@@ -138,7 +250,7 @@ jobs:
           retention-days: 14
 
   wasm:
-    if: needs.prepare.outputs.qualification_run_id == ''
+    if: needs.prepare.outputs.mode == 'fresh'
     needs: prepare
     uses: ./.github/workflows/wasm.yml
     with:
@@ -146,7 +258,7 @@ jobs:
       full_matrix: true
 
   naming:
-    if: needs.prepare.outputs.qualification_run_id == ''
+    if: needs.prepare.outputs.mode == 'fresh'
     needs: prepare
     runs-on: ubuntu-24.04
     steps:
@@ -181,48 +293,11 @@ jobs:
 
   validation:
     name: Validate ${{ matrix.toolchain }} / ${{ matrix.configuration }}
-    if: needs.prepare.outputs.qualification_run_id == ''
+    if: needs.prepare.outputs.mode == 'fresh' || needs.prepare.outputs.mode == 'repair-only'
     needs: prepare
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - os: windows-2022
-            platform: windows
-            toolchain: msvc
-            c_compiler: cl
-            cxx_compiler: cl
-            configuration: Debug
-            msvc_runtime: MultiThreadedDebug
-            cxx_flags: /bigobj
-            toolchain_packages: ''
-          - os: windows-2022
-            platform: windows
-            toolchain: msvc
-            c_compiler: cl
-            cxx_compiler: cl
-            configuration: Release
-            msvc_runtime: MultiThreaded
-            cxx_flags: /bigobj
-            toolchain_packages: ''
-          - os: ubuntu-24.04
-            platform: linux
-            toolchain: gcc14
-            c_compiler: gcc-14
-            cxx_compiler: g++-14
-            configuration: Debug
-            msvc_runtime: ''
-            cxx_flags: ''
-            toolchain_packages: gcc-14 g++-14 ninja-build
-          - os: ubuntu-24.04
-            platform: linux
-            toolchain: gcc14
-            c_compiler: gcc-14
-            cxx_compiler: g++-14
-            configuration: Release
-            msvc_runtime: ''
-            cxx_flags: ''
-            toolchain_packages: gcc-14 g++-14 ninja-build
+      matrix: ${{ fromJSON(needs.prepare.outputs.validation_matrix) }}
     runs-on: ${{ matrix.os }}
     env:
       RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
@@ -252,12 +327,18 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Check out the pinned packaging toolchain
-        if: matrix.configuration == 'Release'
+        if: matrix.configuration == 'Release' || needs.prepare.outputs.mode == 'repair-only'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.workflow_sha }}
           path: .release-tooling
           persist-credentials: false
+      - name: Check the reviewed repair consumer toolchain without applying it to producer
+        if: needs.prepare.outputs.mode == 'repair-only'
+        run: |
+          if ($env:CMAKE_TOOLCHAIN_FILE) { throw 'Refusing to overwrite an existing toolchain' }
+          $policy = (Resolve-Path '.release-tooling/tools/release/msvc_debug_consumer.cmake').Path
+          if ((Get-FileHash -LiteralPath $policy -Algorithm SHA256).Hash.ToLowerInvariant() -ne '${{ inputs.repair_profile_sha256 }}') { throw 'Repair policy hash mismatch' }
       - name: Install the matrix toolchain
         if: runner.os == 'Linux'
         run: |
@@ -409,15 +490,65 @@ jobs:
             throw 'The effective file-dialog qualification timeout is incorrect'
           }
           "Windows Debug portals.ui-file-dialog TIMEOUT=$($timeout[0].value) seconds; all test cases remain enabled"
+      - name: Record repair disk capacity before producer build
+        if: needs.prepare.outputs.mode == 'repair-only'
+        run: |
+          @'
+          param([ValidateSet('before-build','after-build','after-ctest')][string]$Phase)
+          $root = (Resolve-Path "$env:RUNNER_TEMP/validation-build").Path
+          $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($root))
+          $files = @(Get-ChildItem -LiteralPath $root -Recurse -File)
+          $groups = @{}
+          foreach ($extension in @('.obj','.lib','.pdb','.ilk','.exe')) {
+            $selected = @($files | Where-Object Extension -EQ $extension)
+            $groups[$extension] = @{ files=$selected.Count; logical_bytes=($selected | Measure-Object Length -Sum).Sum }
+          }
+          $largest = @($files | Sort-Object Length -Descending | Select-Object -First 20 | ForEach-Object {
+            @{ relative=[IO.Path]::GetRelativePath($root,$_.FullName); bytes=$_.Length }
+          })
+          $directory = "$env:RUNNER_TEMP/repair-disk"
+          New-Item -ItemType Directory -Path $directory -Force | Out-Null
+          @{ phase=$Phase; utc=[DateTime]::UtcNow.ToString('o'); source=$env:RELEASE_COMMIT;
+             run=$env:GITHUB_RUN_ID; free_bytes=$drive.AvailableFreeSpace; volume_bytes=$drive.TotalSize;
+             extensions=$groups; largest_outputs=$largest; deletion_performed=$false
+          } | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath "$directory/$Phase.json" -Encoding utf8
+          "Repair disk $Phase : free=$($drive.AvailableFreeSpace) bytes"
+          '@ | Set-Content -LiteralPath "$env:RUNNER_TEMP/record-repair-disk.ps1" -Encoding utf8
+          & "$env:RUNNER_TEMP/record-repair-disk.ps1" -Phase before-build
       - name: Build
         run: cmake --build "$env:RUNNER_TEMP/validation-build" --config $env:BUILD_CONFIGURATION --parallel $env:CMAKE_BUILD_PARALLEL_LEVEL
+      - name: Record repair disk capacity after producer build
+        if: always() && needs.prepare.outputs.mode == 'repair-only'
+        run: '& "$env:RUNNER_TEMP/record-repair-disk.ps1" -Phase after-build'
       - name: Build documentation in the tested Release build
         if: matrix.configuration == 'Release'
         run: cmake --build "$env:RUNNER_TEMP/validation-build" --config Release --parallel $env:CMAKE_BUILD_PARALLEL_LEVEL --target portals_docs
       - name: Run the full headless suite and installed consumers
+        if: needs.prepare.outputs.mode != 'repair-only'
         run: >-
           ctest --test-dir "$env:RUNNER_TEMP/validation-build" -C $env:BUILD_CONFIGURATION
           --output-on-failure --no-tests=error -E $env:HEADLESS_EXCLUSION
+      - name: Run the entire repaired MSVC Debug suite and installed consumers
+        if: needs.prepare.outputs.mode == 'repair-only'
+        run: |
+          if ($env:CMAKE_TOOLCHAIN_FILE) { throw 'Refusing to overwrite an existing toolchain' }
+          $env:CMAKE_TOOLCHAIN_FILE = (Resolve-Path '.release-tooling/tools/release/msvc_debug_consumer.cmake').Path
+          New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/repair-results" -ErrorAction Stop | Out-Null
+          $inventory = ctest --test-dir "$env:RUNNER_TEMP/validation-build" -C Debug --show-only=json-v1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $inventory | Set-Content -LiteralPath "$env:RUNNER_TEMP/repair-results/ctest-inventory.json" -Encoding utf8
+          ctest --test-dir "$env:RUNNER_TEMP/validation-build" -C Debug --output-on-failure --no-tests=error -E "$env:HEADLESS_EXCLUSION" --output-junit "$env:RUNNER_TEMP/repair-results/ctest-results.xml"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Record repair disk capacity after CTest
+        if: always() && needs.prepare.outputs.mode == 'repair-only'
+        run: '& "$env:RUNNER_TEMP/record-repair-disk.ps1" -Phase after-ctest'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && needs.prepare.outputs.mode == 'repair-only'
+        with:
+          name: msvc-debug-disk-evidence
+          path: ${{ runner.temp }}/repair-disk
+          if-no-files-found: error
+          retention-days: 14
       - name: Record the successful validation gate
         run: |
           $cacheFlags = @(Get-Content -LiteralPath "$env:RUNNER_TEMP/validation-build/CMakeCache.txt" | Where-Object { $_ -match '^CMAKE_CXX_FLAGS:STRING=' })
@@ -437,6 +568,12 @@ jobs:
             configuration = $env:BUILD_CONFIGURATION
             headless = 'passed'
           } | ConvertTo-Json | Set-Content -Encoding utf8 "$env:RUNNER_TEMP/validation/$env:TOOLCHAIN-$env:BUILD_CONFIGURATION.json"
+      - name: Bind repaired Debug results to actual source, policy and workflow
+        if: needs.prepare.outputs.mode == 'repair-only'
+        run: |
+          Copy-Item -LiteralPath "$env:RUNNER_TEMP/repair-results/ctest-inventory.json", "$env:RUNNER_TEMP/repair-results/ctest-results.xml" -Destination "$env:RUNNER_TEMP/validation"
+          python .release-tooling/tools/release/qualification.py record-debug-repair --source "$env:GITHUB_WORKSPACE" --build "$env:RUNNER_TEMP/validation-build" --directory "$env:RUNNER_TEMP/validation" --commit "$env:RELEASE_COMMIT" --tag "$env:RELEASE_TAG" --repository "$env:GITHUB_REPOSITORY" --run-id "$env:GITHUB_RUN_ID" --tooling-commit '${{ github.workflow_sha }}' --profile-sha256 '${{ inputs.repair_profile_sha256 }}' --policy "$env:GITHUB_WORKSPACE/.release-tooling/tools/release/msvc_debug_consumer.cmake"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: validation-${{ matrix.toolchain }}-${{ matrix.configuration }}
@@ -483,8 +620,9 @@ jobs:
     needs: [prepare, validation, naming]
     if: >-
       ${{ !cancelled() && needs.prepare.result == 'success' &&
-          ((needs.prepare.outputs.qualification_run_id == '' && needs.validation.result == 'success' && needs.naming.result == 'success') ||
-           (needs.prepare.outputs.qualification_run_id != '' && needs.validation.result == 'skipped' && needs.naming.result == 'skipped')) }}
+          needs.prepare.outputs.mode != 'repair-only' &&
+          ((needs.prepare.outputs.mode == 'fresh' && needs.validation.result == 'success' && needs.naming.result == 'success') ||
+           ((needs.prepare.outputs.mode == 'full' || needs.prepare.outputs.mode == 'paired') && needs.validation.result == 'skipped' && needs.naming.result == 'skipped')) }}
     permissions:
       contents: read
       actions: read
@@ -581,7 +719,7 @@ jobs:
           path: ${{ runner.temp }}/validation
           merge-multiple: true
       - name: Download the verified original native receipts
-        if: needs.prepare.outputs.qualification_run_id != ''
+        if: needs.prepare.outputs.mode == 'full'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           github-token: ${{ github.token }}
@@ -589,6 +727,12 @@ jobs:
           artifact-ids: ${{ needs.prepare.outputs.qualification_artifact_ids }}
           path: ${{ runner.temp }}/validation
           merge-multiple: true
+      - name: Download the verified composed receipts and per-origin proof
+        if: needs.prepare.outputs.mode == 'paired'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: composed-validation
+          path: ${{ runner.temp }}/validation
       - name: Download this run's validated SDK
         if: needs.prepare.outputs.qualification_run_id == ''
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -610,6 +754,7 @@ jobs:
           "-DSOURCE_REVISION=$env:RELEASE_COMMIT" "-DPLATFORM=$env:RELEASE_PLATFORM"
           "-DWORK_DIR=$env:RUNNER_TEMP/verified-bundle" "-DGENERATOR=$env:CMAKE_GENERATOR"
           "-DCXX_COMPILER=$env:CXX_COMPILER_PATH" "-DPYTHON_EXECUTABLE=$env:PYTHON_EXECUTABLE"
+          "-DEXPECTED_TOOLING_REVISION=${{ needs.prepare.outputs.mode == 'paired' && needs.prepare.outputs.commit || '' }}"
           -P .release-tooling/tools/package/verify_prepared.cmake
       - name: Stage the verified archive for final package checks
         run: |
@@ -640,7 +785,7 @@ jobs:
 
   assemble:
     needs: [prepare, package]
-    if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.package.result == 'success' }}
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.mode != 'repair-only' && needs.package.result == 'success' }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -697,8 +842,9 @@ jobs:
     if: >-
       ${{ !cancelled() && needs.prepare.result == 'success' && needs.assemble.result == 'success' &&
           needs.prepare.outputs.publish == 'true' &&
-          ((needs.prepare.outputs.qualification_run_id == '' && needs.wasm.result == 'success') ||
-           (needs.prepare.outputs.qualification_run_id != '' && needs.wasm.result == 'skipped')) }}
+          needs.prepare.outputs.mode != 'repair-only' &&
+          ((needs.prepare.outputs.mode == 'fresh' && needs.wasm.result == 'success') ||
+           ((needs.prepare.outputs.mode == 'full' || needs.prepare.outputs.mode == 'paired') && needs.wasm.result == 'skipped')) }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -719,6 +865,15 @@ jobs:
       - uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c # v6.0.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
+      - name: Reconfirm immutable paired-release tag immediately before publication
+        if: needs.prepare.outputs.mode == 'paired'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+          RELEASE_COMMIT: ${{ needs.prepare.outputs.commit }}
+        run: |
+          actual=$(gh api "repos/$GITHUB_REPOSITORY/commits/$RELEASE_TAG" --jq .sha)
+          test "$actual" = "$RELEASE_COMMIT" || { echo 'Immutable release tag source changed'; exit 1; }
       - name: Publish complete draft and preserve stable latest policy
         id: publish
         env:
