@@ -86,9 +86,13 @@ private:
   std::shared_ptr<CodeAllocationBudget> previous_;
 };
 
-/** @brief Standard allocator retaining its original lexical workspace across rebind/copies.
+/** @brief Standard allocator retaining its original lexical workspace across rebind/copies/moves.
  * An empty scope fails closed on allocation. There is no unbudgeted heap fallback.
  * Source data and vendor objects must not cross lexical jobs through container APIs.
+ * Moving copies the budget owner: moved-from containers can still own Debug
+ * iterator proxies and must retain their original deallocation route.
+ * Assignment changes this allocator's owner only. Outstanding raw allocations
+ * from a replaced workspace require another matching owner until deallocation.
  */
 template <class T> class CodeAllocator {
 public:
@@ -99,6 +103,29 @@ public:
   using is_always_equal = std::false_type;
 
   CodeAllocator() noexcept : budget_(currentCodeAllocationBudget()) {
+  }
+
+  /** @param other Allocator whose original lexical workspace is retained. */
+  CodeAllocator(const CodeAllocator &other) noexcept = default;
+
+  /** @param other Allocator whose original lexical workspace replaces this owner.
+   * @return This allocator with a copy of the replacement workspace owner.
+   */
+  CodeAllocator &operator=(const CodeAllocator &other) noexcept = default;
+
+  /** @param other Same-type allocator; both objects retain its lexical workspace.
+   * The source remains usable for residual container proxies and future allocations.
+   */
+  CodeAllocator(CodeAllocator &&other) noexcept : budget_(other.budget_) {
+  }
+
+  /** @param other Same-type allocator; its owner is copied, including on self-move.
+   * @return This allocator; the source keeps its original deallocation route.
+   */
+  CodeAllocator &operator=(CodeAllocator &&other) noexcept {
+    budget_ = other.budget_;
+
+    return *this;
   }
 
   template <class U> CodeAllocator(const CodeAllocator<U> &other) noexcept : budget_(other.budget_) {

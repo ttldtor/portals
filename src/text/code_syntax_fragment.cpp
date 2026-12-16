@@ -312,8 +312,10 @@ previewCodeSyntaxFragment(std::span<const DecodedScalar> input, std::shared_ptr<
   {
     CodeAllocationScope scope(allocation);
     try {
-      std::vector<char, CodeAllocator<char>> utf8;
-      std::vector<std::uint64_t, CodeAllocator<std::uint64_t>> canonicalStarts;
+      // MSVC Debug default constructors allocate proxies inside noexcept functions.
+      // Size constructors propagate capacity failure to the typed catch below.
+      std::vector<char, CodeAllocator<char>> utf8(0);
+      std::vector<std::uint64_t, CodeAllocator<std::uint64_t>> canonicalStarts(0);
       utf8.reserve(static_cast<std::size_t>(canonicalBytes));
       canonicalStarts.reserve(input.size());
       std::uint64_t canonicalOffset{};
