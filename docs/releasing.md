@@ -167,7 +167,7 @@ The ordinary full-matrix path and schema2 recovery retain their existing rules.
 Repair-only qualification may overlap implementation of the final verifier,
 after its own profile, source binding and publication guards have been reviewed.
 It does not itself authorize artifact reuse or release publication. See the
-[qualification tool reference](developer-tools-release.md#msvc-debug-repair-proof).
+[qualification tool reference](developer-tools-release.md).
 
 The first release set contains:
 
