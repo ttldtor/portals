@@ -447,6 +447,13 @@ if(PORTALS_BUILD_TESTS)
       "-DGENERATOR=${CMAKE_GENERATOR}"
       -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/release_package.cmake")
   set_tests_properties(portals.release-package PROPERTIES TIMEOUT 90)
+  add_test(NAME portals.validated-build
+    COMMAND "${CMAKE_COMMAND}"
+      "-DTEST_ROOT_DIR=${CMAKE_CURRENT_BINARY_DIR}/validated-build-fixtures"
+      "-DC_COMPILER=${CMAKE_C_COMPILER}" "-DCXX_COMPILER=${CMAKE_CXX_COMPILER}"
+      "-DGENERATOR=${CMAKE_GENERATOR}"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/validated_build_driver.cmake")
+  set_tests_properties(portals.validated-build PROPERTIES TIMEOUT 300)
 
   find_package(Python3 3.10 QUIET COMPONENTS Interpreter)
   if(Python3_Interpreter_FOUND)

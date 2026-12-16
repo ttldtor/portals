@@ -61,9 +61,10 @@ class QualificationRunTests(unittest.TestCase):
     def verify(self):
         return qualification.verify_run(self.api, REPO, RUN, COMMIT, TAG)
 
-    def test_allowed_packaging_failure_and_four_artifacts(self):
+    def test_allowed_packaging_failure_and_six_artifacts(self):
         result = self.verify()
         self.assertEqual(result["run_conclusion"], "failure")
+        self.assertEqual(result["schema"], 2)
         self.assertEqual(set(result["artifacts"]), qualification.ARTIFACTS)
         self.api.jobs = [job for job in self.api.jobs if job["name"] not in {"assemble", "Package gcc14 / Release"}]
         self.api.run["conclusion"] = "success"
@@ -131,6 +132,18 @@ class QualificationRunTests(unittest.TestCase):
         self.api.run["conclusion"] = "failure"
         self.api.jobs = [job for job in self.api.jobs if not job["name"].startswith("Package ")]
         with self.assertRaises(ValueError): self.verify()
+
+    def test_receipts_without_sdk_binaries_cannot_recover(self):
+        self.api.artifacts = [a for a in self.api.artifacts if a["name"].startswith("validation-")]
+        self.assertEqual(len(self.api.artifacts), 4)
+        with self.assertRaisesRegex(ValueError, "artifact matrix"):
+            self.verify()
+
+    def test_release_bundle_failure_cannot_be_reused_as_validation(self):
+        selected = next(job for job in self.api.jobs if job["name"] == "Validate msvc / Release")
+        selected["conclusion"] = "failure"
+        with self.assertRaises(ValueError):
+            self.verify()
 
     def test_pins_attempt_and_detects_concurrent_rerun(self):
         class ChangingAPI(FakeAPI):
@@ -215,6 +228,24 @@ class CLITests(unittest.TestCase):
             with self.subTest(commit=commit, tag=tag), self.assertRaises(ValueError):
                 qualification.verify_run(api, REPO, RUN, commit, tag)
 
+
+
+
+class SingleBuildWorkflowTests(unittest.TestCase):
+    def test_release_payload_is_produced_by_validation_and_never_rebuilt_by_package(self):
+        workflow = (Path(__file__).resolve().parents[2] / ".github/workflows/release.yml").read_text()
+        validation = workflow.split("  validation:\n", 1)[1].split("  package:\n", 1)[0]
+        package = workflow.split("  package:\n", 1)[1].split("  assemble:\n", 1)[0]
+        self.assertLess(validation.index("Run the full headless suite"), validation.index("Seal the tested Release outputs"))
+        self.assertLess(validation.index("Seal the tested Release outputs"), validation.index("Prepare the tested Release archive"))
+        self.assertIn("-DVALIDATED_BUILD_DIR=$env:RUNNER_TEMP/validation-build", validation)
+        self.assertIn("--target portals_docs", validation)
+        self.assertIn("name: prepared-sdk-${{ matrix.toolchain }}-Release", validation)
+        self.assertNotIn("bundle.cmake", package)
+        self.assertNotIn("cmake --build", package)
+        self.assertIn("qualification_sdk_artifact_ids)[matrix.toolchain]", package)
+        self.assertIn("Package source, documentation and the checked platform manifest", package)
+        self.assertIn("full_matrix: true", workflow)
 
 if __name__ == "__main__":
     unittest.main()
