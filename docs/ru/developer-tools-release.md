@@ -402,11 +402,16 @@ inputs и не может перейти к Package/assemble/publish. Полны
 
 [`msvc_debug_consumer.cmake`](../../tools/release/msvc_debug_consumer.cmake) —
 внутренний toolchain, передаваемый через `CMAKE_TOOLCHAIN_FILE` только окружению
-дочернего CTest repair-запуска. Точный project-name guard меняет лишь Debug
+дочернего CTest каждого официального MSVC Debug, включая fresh qualification.
+Точный project-name guard меняет лишь Debug
 executable link проекта `PortalsPackageConsumer` на `/DEBUG:FULL /INCREMENTAL:NO`.
 Compiler flags, Debug CRT/assertions и полный PDB сохраняются; producer и другие
 проекты сохраняют свои настройки. Существующий environment toolchain вызывает
-отказ; перезаписи нет. Хеш байтов helper должен совпасть с reviewed input.
+отказ; перезаписи нет. Хеш байтов helper должен совпасть с фиксированным
+reviewed-хешем workflow;
+repair input обязан совпасть с ним до producer work. Fresh qualification не
+требует repair inputs и не получает repair provenance; дополнительные inventory/
+JUnit остаются вне неизменённого native receipt artifact.
 Workflow записывает committed Git blob с измеренными Windows CRLF-переносами
 в новый временный файл: настройки EOL checkout не меняют execution hash.
 Идентичность исходного tooling и измеренные байты сохраняются; producer этот
