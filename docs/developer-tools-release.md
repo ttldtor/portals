@@ -396,12 +396,16 @@ fails. The `repair_only` workflow mode rejects publish/reuse inputs and cannot
 reach Package, assemble or publish. Existing full and schema2 modes are unchanged.
 
 [`msvc_debug_consumer.cmake`](../tools/release/msvc_debug_consumer.cmake) is an
-internal toolchain, applied through `CMAKE_TOOLCHAIN_FILE` only to the repair
-CTest child environment. Its exact project-name guard changes only
+internal toolchain, applied through `CMAKE_TOOLCHAIN_FILE` to each official
+MSVC Debug CTest child environment, including fresh qualification. Its exact
+project-name guard changes only
 `PortalsPackageConsumer` Debug executable linking to `/DEBUG:FULL /INCREMENTAL:NO`.
 Compiler flags, Debug CRT/assertions and full PDBs stay intact; producer and
 unrelated projects keep their settings. Existing environment toolchains are
-rejected rather than overwritten. Its byte hash must match the reviewed input.
+rejected rather than overwritten. Its byte hash must match the fixed reviewed
+workflow hash; repair inputs must match that hash before producer work. Fresh qualification needs no repair inputs
+or repair provenance. Its extra CTest inventory/JUnit stays outside the unchanged
+native receipt artifact.
 The workflow materializes the committed Git blob with the measured Windows
 CRLF line endings into a new temporary file, so checkout EOL settings cannot
 change the execution hash. Both source/tooling identity and measured execution

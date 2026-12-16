@@ -6,6 +6,7 @@ import copy
 import base64
 import hashlib
 import json
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -564,6 +565,60 @@ class RepairAdmissionTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "immutable source"):
                     qualification.record_debug_repair(*args)
 
+    def test_persistent_debug_consumer_routing_and_fresh_receipt_boundaries(self):
+        workflow = (Path(__file__).resolve().parents[2] / ".github/workflows/release.yml").read_text()
+
+        def step(name):
+            return workflow.split("      - name: " + name + "\n", 1)[1].split("      - ", 1)[0]
+
+        def applies(section, mode, toolchain, configuration):
+            condition = re.search(r"^        if: (.+)$", section, re.MULTILINE).group(1)
+            for key, value in (("needs.prepare.outputs.mode", mode), ("matrix.toolchain", toolchain),
+                               ("matrix.configuration", configuration)):
+                condition = condition.replace(key, repr(value))
+            return eval(condition.replace("&&", " and ").replace("||", " or "), {"__builtins__": {}}, {})
+
+        checkout = step("Check out the pinned packaging toolchain")
+        policy = step("Check the reviewed Debug consumer toolchain without applying it to producer")
+        guard = step("Reject a mismatched recovery policy before producer work")
+        ordinary = step("Run the full headless suite and installed consumers")
+        debug = step("Run the full MSVC Debug suite and installed consumers")
+        for mode in ("fresh", "repair-only"):
+            profiles = qualification.validation_matrix(mode)["include"]
+            for profile in profiles:
+                toolchain, configuration = profile["toolchain"], profile["configuration"]
+                is_debug = (toolchain, configuration) == ("msvc", "Debug")
+                with self.subTest(mode=mode, toolchain=toolchain, configuration=configuration):
+                    self.assertEqual(applies(checkout, mode, toolchain, configuration), configuration == "Release" or is_debug)
+                    self.assertEqual(applies(policy, mode, toolchain, configuration), is_debug)
+                    self.assertEqual(applies(debug, mode, toolchain, configuration), is_debug)
+                    self.assertEqual(applies(ordinary, mode, toolchain, configuration), not is_debug)
+                    self.assertEqual(applies(guard, mode, toolchain, configuration), mode == "repair-only")
+        self.assertIn("ref: ${{ github.workflow_sha }}", checkout)
+        self.assertIn("CONSUMER_WORKFLOW_SHA: ${{ github.workflow_sha }}", policy)
+        self.assertIn("os.environ['MSVC_DEBUG_CONSUMER_SHA256']", policy)
+        self.assertNotIn("inputs.", policy)
+        profile = Path(__file__).resolve().parents[2] / "tools/release/msvc_debug_consumer.cmake"
+        measured = hashlib.sha256(qualification.debug_policy_bytes(profile.read_bytes())).hexdigest()
+        self.assertIn("MSVC_DEBUG_CONSUMER_SHA256: '" + measured + "'", workflow)
+        self.assertIn("$env:REQUESTED_REPAIR_PROFILE_SHA256 -ne $env:MSVC_DEBUG_CONSUMER_SHA256", guard)
+        self.assertIn("throw 'Repair input differs", guard)
+        self.assertLess(workflow.index("Reject a mismatched recovery policy"), workflow.index("      - name: Build\n"))
+        before_ctest = workflow.split("      - name: Run the full MSVC Debug suite", 1)[0]
+        self.assertNotRegex(before_ctest, r"\$env:CMAKE_TOOLCHAIN_FILE\s*=")
+        self.assertNotRegex(workflow, r"CMAKE_TOOLCHAIN_FILE[^\n]*GITHUB_ENV")
+        self.assertIn('/msvc-debug-results/ctest-results.xml', debug)
+        provenance = step("Bind repaired Debug results to actual source, policy and workflow")
+        self.assertEqual(re.search(r"^        if: (.+)$", provenance, re.MULTILINE).group(1),
+                         "needs.prepare.outputs.mode == 'repair-only'")
+        self.assertIn("/msvc-debug-results/ctest-inventory.json", provenance)
+        # Fresh native receipts remain schema1-only; additional results stay outside validation/.
+        receipt = step("Record the successful validation gate")
+        self.assertNotIn("Copy-Item", receipt)
+        self.assertNotIn("origin", receipt)
+        validation = workflow.split("  validation:\n", 1)[1].split("    needs: prepare", 1)[0]
+        self.assertIn("if: needs.prepare.outputs.mode == 'fresh' || needs.prepare.outputs.mode == 'repair-only'", validation)
+
     def test_workflow_repair_cannot_reach_package_or_publish_and_hook_is_step_local(self):
         workflow = (Path(__file__).resolve().parents[2] / ".github/workflows/release.yml").read_text()
         for name, next_name in (("package", "assemble"), ("assemble", "publish")):
@@ -573,7 +628,7 @@ class RepairAdmissionTests(unittest.TestCase):
         self.assertIn("release-msvc-debug-repair", workflow)
         self.assertIn("cancel-in-progress: false", workflow)
         self.assertNotIn('"CMAKE_TOOLCHAIN_FILE=$policy" >> $env:GITHUB_ENV', workflow)
-        repair = workflow.split("Run the entire repaired MSVC Debug suite", 1)[1].split("Record repair disk capacity after CTest", 1)[0]
+        repair = workflow.split("Run the full MSVC Debug suite", 1)[1].split("Record repair disk capacity after CTest", 1)[0]
         self.assertIn('$env:CMAKE_TOOLCHAIN_FILE =', repair)
         self.assertIn('--output-junit', repair)
         self.assertNotIn(' -R ', repair)

@@ -310,6 +310,7 @@ jobs:
       VALIDATION_MIN_FREE_GIB: '30'
       FILE_DIALOG_QUALIFICATION_TIMEOUT: '120'
       RELEASE_TEST_POLICY: ''
+      MSVC_DEBUG_CONSUMER_SHA256: 'b2a7ad9cc237964362ca7d9eaa3f10cdfa5dc75534dbd7ca79874007f3dbb13e'
       ARCHIVE_EXTENSION: ${{ matrix.platform == 'windows' && 'zip' || 'tar.gz' }}
       DOXYGEN_ARCHIVE_SUFFIX: ${{ matrix.platform == 'windows' && 'windows.x64.bin.zip' || 'linux.bin.tar.gz' }}
       DOXYGEN_EXECUTABLE: ${{ matrix.platform == 'windows' && 'doxygen.exe' || 'doxygen' }}
@@ -324,17 +325,21 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Check out the pinned packaging toolchain
-        if: matrix.configuration == 'Release' || needs.prepare.outputs.mode == 'repair-only'
+        if: matrix.configuration == 'Release' || (matrix.toolchain == 'msvc' && matrix.configuration == 'Debug')
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.workflow_sha }}
           path: .release-tooling
           persist-credentials: false
-      - name: Check the reviewed repair consumer toolchain without applying it to producer
+      - name: Reject a mismatched recovery policy before producer work
         if: needs.prepare.outputs.mode == 'repair-only'
         env:
-          REPAIR_WORKFLOW_SHA: ${{ github.workflow_sha }}
-          REPAIR_PROFILE_SHA256: ${{ inputs.repair_profile_sha256 }}
+          REQUESTED_REPAIR_PROFILE_SHA256: ${{ inputs.repair_profile_sha256 }}
+        run: if ($env:REQUESTED_REPAIR_PROFILE_SHA256 -ne $env:MSVC_DEBUG_CONSUMER_SHA256) { throw 'Repair input differs from the fixed reviewed consumer policy' }
+      - name: Check the reviewed Debug consumer toolchain without applying it to producer
+        if: matrix.toolchain == 'msvc' && matrix.configuration == 'Debug'
+        env:
+          CONSUMER_WORKFLOW_SHA: ${{ github.workflow_sha }}
         run: |
           if ($env:CMAKE_TOOLCHAIN_FILE) { throw 'Refusing to overwrite an existing toolchain' }
           @'
@@ -342,8 +347,8 @@ jobs:
           from pathlib import Path
           sys.path.insert(0, '.release-tooling/tools/release')
           import qualification as q
-          q.materialize_debug_policy('.release-tooling', os.environ['REPAIR_WORKFLOW_SHA'],
-              os.environ['REPAIR_PROFILE_SHA256'], Path(os.environ['RUNNER_TEMP']) / 'msvc-debug-consumer.cmake')
+          q.materialize_debug_policy('.release-tooling', os.environ['CONSUMER_WORKFLOW_SHA'],
+              os.environ['MSVC_DEBUG_CONSUMER_SHA256'], Path(os.environ['RUNNER_TEMP']) / 'msvc-debug-consumer.cmake')
           '@ | python -
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Install the matrix toolchain
@@ -531,20 +536,20 @@ jobs:
         if: matrix.configuration == 'Release'
         run: cmake --build "$env:RUNNER_TEMP/validation-build" --config Release --parallel $env:CMAKE_BUILD_PARALLEL_LEVEL --target portals_docs
       - name: Run the full headless suite and installed consumers
-        if: needs.prepare.outputs.mode != 'repair-only'
+        if: matrix.toolchain != 'msvc' || matrix.configuration != 'Debug'
         run: >-
           ctest --test-dir "$env:RUNNER_TEMP/validation-build" -C $env:BUILD_CONFIGURATION
           --output-on-failure --no-tests=error -E $env:HEADLESS_EXCLUSION
-      - name: Run the entire repaired MSVC Debug suite and installed consumers
-        if: needs.prepare.outputs.mode == 'repair-only'
+      - name: Run the full MSVC Debug suite and installed consumers
+        if: matrix.toolchain == 'msvc' && matrix.configuration == 'Debug'
         run: |
           if ($env:CMAKE_TOOLCHAIN_FILE) { throw 'Refusing to overwrite an existing toolchain' }
           $env:CMAKE_TOOLCHAIN_FILE = (Resolve-Path "$env:RUNNER_TEMP/msvc-debug-consumer.cmake").Path
-          New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/repair-results" -ErrorAction Stop | Out-Null
+          New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/msvc-debug-results" -ErrorAction Stop | Out-Null
           $inventory = ctest --test-dir "$env:RUNNER_TEMP/validation-build" -C Debug --show-only=json-v1
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $inventory | Set-Content -LiteralPath "$env:RUNNER_TEMP/repair-results/ctest-inventory.json" -Encoding utf8
-          ctest --test-dir "$env:RUNNER_TEMP/validation-build" -C Debug --output-on-failure --no-tests=error -E "$env:HEADLESS_EXCLUSION" --output-junit "$env:RUNNER_TEMP/repair-results/ctest-results.xml"
+          $inventory | Set-Content -LiteralPath "$env:RUNNER_TEMP/msvc-debug-results/ctest-inventory.json" -Encoding utf8
+          ctest --test-dir "$env:RUNNER_TEMP/validation-build" -C Debug --output-on-failure --no-tests=error -E "$env:HEADLESS_EXCLUSION" --output-junit "$env:RUNNER_TEMP/msvc-debug-results/ctest-results.xml"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Record repair disk capacity after CTest
         if: always() && needs.prepare.outputs.mode == 'repair-only'
@@ -578,7 +583,7 @@ jobs:
       - name: Bind repaired Debug results to actual source, policy and workflow
         if: needs.prepare.outputs.mode == 'repair-only'
         run: |
-          Copy-Item -LiteralPath "$env:RUNNER_TEMP/repair-results/ctest-inventory.json", "$env:RUNNER_TEMP/repair-results/ctest-results.xml" -Destination "$env:RUNNER_TEMP/validation"
+          Copy-Item -LiteralPath "$env:RUNNER_TEMP/msvc-debug-results/ctest-inventory.json", "$env:RUNNER_TEMP/msvc-debug-results/ctest-results.xml" -Destination "$env:RUNNER_TEMP/validation"
           python .release-tooling/tools/release/qualification.py record-debug-repair --source "$env:GITHUB_WORKSPACE" --build "$env:RUNNER_TEMP/validation-build" --directory "$env:RUNNER_TEMP/validation" --commit "$env:RELEASE_COMMIT" --tag "$env:RELEASE_TAG" --repository "$env:GITHUB_REPOSITORY" --run-id "$env:GITHUB_RUN_ID" --tooling-commit '${{ github.workflow_sha }}' --profile-sha256 '${{ inputs.repair_profile_sha256 }}' --policy "$env:RUNNER_TEMP/msvc-debug-consumer.cmake"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
