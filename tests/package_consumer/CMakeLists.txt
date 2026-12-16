@@ -2,6 +2,20 @@ cmake_minimum_required(VERSION 3.24)
 project(PortalsPackageConsumer LANGUAGES CXX)
 
 find_package(Portals 0.2 CONFIG REQUIRED)
+
+option(PORTALS_PACKAGE_CONSUMER_MINIMAL_DEBUG_INFO
+  "Use GCC backtrace-only Debug information; preserve assertions and the SDK producer" OFF)
+if(PORTALS_PACKAGE_CONSUMER_MINIMAL_DEBUG_INFO)
+  if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    message(FATAL_ERROR "Minimal package-consumer Debug information currently requires GCC")
+  endif()
+  add_compile_options("$<$<CONFIG:Debug>:-g1>")
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    # Compress linked SDK DWARF without dropping symbols, assertions or source-level data.
+    add_link_options("$<$<CONFIG:Debug>:LINKER:--compress-debug-sections=zlib>")
+  endif()
+endif()
+
 add_executable(portals_large_model_field_guide_consumer docs/examples/guide_large_model_field.cpp)
 target_link_libraries(portals_large_model_field_guide_consumer PRIVATE portals::core)
 add_executable(portals_large_model_field_consumer large_model_field.cpp docs/examples/guide_large_model_field.cpp)
@@ -139,15 +153,6 @@ if(WIN32)
 endif()
 add_test(NAME consumer.value-models COMMAND portals_value_models_consumer)
 set_tests_properties(consumer.value-models PROPERTIES TIMEOUT 15)
-
-option(PORTALS_PACKAGE_CONSUMER_MINIMAL_DEBUG_INFO
-  "Use GCC backtrace-only Debug information; preserve assertions and the SDK producer" OFF)
-if(PORTALS_PACKAGE_CONSUMER_MINIMAL_DEBUG_INFO)
-  if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
-    message(FATAL_ERROR "Minimal package-consumer Debug information currently requires GCC")
-  endif()
-  add_compile_options("$<$<CONFIG:Debug>:-g1>")
-endif()
 
 add_executable(portals_model_position_consumer model_position.cpp model_position_header.cpp)
 target_link_libraries(portals_model_position_consumer PRIVATE portals::core)
