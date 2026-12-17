@@ -30,7 +30,7 @@ def hosted_profiles():
     """Read the explicit hosted policy, independently of local planner contracts."""
     matrix = json.loads(Path(__file__).with_name("check_contracts.json").read_text(encoding="utf-8"))
     profiles = matrix.get("hosted_profiles")
-    if matrix.get("schema") != 1 or not isinstance(profiles, dict) or set(profiles) != {"file-dialog"}:
+    if matrix.get("schema") != 1 or not isinstance(profiles, dict) or set(profiles) != {"file-dialog", "sixel-tests"}:
         raise ValueError("Invalid hosted profile registry")
     for profile in profiles.values():
         if not isinstance(profile, dict):
@@ -169,14 +169,15 @@ def select_native_profile(changes, root):
     paths = [change["path"] for change in changes]
     if select_mode(paths) == "docs" or not changes:
         return "full"
-    qualified = set(profiles["file-dialog"]["paths"])
     for change in changes:
-        path = change["path"]
-        file = Path(root) / path
-        if (change["status"] != "M" or not file.is_file() or file.is_symlink()
-                or (path not in qualified and select_mode([path]) != "docs")):
+        file = Path(root) / change["path"]
+        if change["status"] != "M" or not file.is_file() or file.is_symlink():
             return "full"
-    return "file-dialog"
+    for name, profile in profiles.items():
+        qualified = set(profile["paths"])
+        if all(path in qualified or select_mode([path]) == "docs" for path in paths):
+            return name
+    return "full"
 
 
 def profile_outputs(name):

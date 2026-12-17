@@ -109,7 +109,7 @@ class NativeProfileTests(unittest.TestCase):
         self.addCleanup(self.directory.cleanup)
         self.root = Path(self.directory.name)
         self.profile = hosted_profiles()["file-dialog"]
-        for path in [*self.profile["paths"], "docs/index.md", "docs/ru/file-dialog.md"]:
+        for path in [*self.profile["paths"], "tests/sixel.cpp", "docs/index.md", "docs/ru/file-dialog.md"]:
             file = self.root / path
             file.parent.mkdir(parents=True, exist_ok=True)
             file.write_text("fixture\n", encoding="utf-8")
@@ -125,6 +125,31 @@ class NativeProfileTests(unittest.TestCase):
                                      "docs/ru/file-dialog.md"), "file-dialog")
         self.assertEqual(self.select("docs/index.md"), "full")
         self.assertEqual(self.select(), "full")
+
+    def test_existing_sixel_test_has_one_exact_native_suite(self):
+        self.assertEqual(self.select("tests/sixel.cpp"), "sixel-tests")
+        self.assertEqual(self.select("tests/sixel.cpp", "docs/index.md"), "sixel-tests")
+        output = profile_outputs("sixel-tests")
+        self.assertEqual(output["tests"], ["portals.sixel"])
+        self.assertEqual(set(output["targets"]),
+                         {"portals_core", "portals_sixel", "portals_consumer", "portals_sixel_test"})
+        pattern = re.compile(output["ctest_regex"])
+        self.assertTrue(pattern.fullmatch("portals.sixel"))
+        for name in ("prefix-portals.sixel", "portals.sixel-extra", "portalsxsixel"):
+            self.assertIsNone(pattern.fullmatch(name))
+
+    def test_sixel_shared_added_missing_and_mixed_changes_stay_full(self):
+        for status in ("A", "D", "R100", "C100", "T", "U", "", "typo"):
+            with self.subTest(status=status):
+                self.assertEqual(self.select("tests/sixel.cpp", status=status), "full")
+        for path in ("src/render/sixel.cpp", "include/portals/sixel.hpp", "CMakeLists.txt", "tests/unknown.cpp"):
+            file = self.root / path
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text("fixture\n")
+            self.assertEqual(self.select("tests/sixel.cpp", path), "full")
+        self.assertEqual(self.select("tests/sixel.cpp", "tests/file_dialog.cpp"), "full")
+        (self.root / "tests/sixel.cpp").unlink()
+        self.assertEqual(self.select("tests/sixel.cpp"), "full")
 
     def test_shared_and_unknown_paths_require_full_even_when_present(self):
         for path in ("include/portals/file_dialog.hpp", "include/portals/ui_file_dialog.hpp",
@@ -183,14 +208,16 @@ class NativeProfileTests(unittest.TestCase):
             for value in match[2].split():
                 expanded += match[3].replace("${" + match[1] + "}", value)
         expanded += (root / "examples/consumer/CMakeLists.txt").read_text(encoding="utf-8")
+        expanded += (root / "cmake/PortalsSixel.cmake").read_text(encoding="utf-8")
         targets = set(re.findall(r"add_(?:executable|library)\(\s*([A-Za-z0-9_]+)", expanded))
         registrations = dict(re.findall(r"add_test\(NAME\s+([^\s)]+)\s+COMMAND\s+([^\s)]+)", expanded))
-        output = profile_outputs("file-dialog")
-        self.assertTrue(set(output["targets"]) <= targets,
-                        f"Missing target registrations: {set(output['targets']) - targets}")
-        for test, target in self.profile["test_targets"].items():
-            with self.subTest(test=test):
-                self.assertEqual(registrations.get(test), target)
+        for name, profile in hosted_profiles().items():
+            output = profile_outputs(name)
+            self.assertTrue(set(output["targets"]) <= targets,
+                            f"Missing target registrations: {set(output['targets']) - targets}")
+            for test, target in profile["test_targets"].items():
+                with self.subTest(profile=name, test=test):
+                    self.assertEqual(registrations.get(test), target)
 
     def test_invalid_profile_registry_fails_closed(self):
         matrix = json.loads(Path(__file__).with_name("check_contracts.json").read_text())
@@ -199,9 +226,10 @@ class NativeProfileTests(unittest.TestCase):
                              ("paths", []), ("required_targets", []),
                              ("required_targets", ["bad\nmode=docs"]),
                              ("test_targets", {}), ("test_targets", {"test": "--target"})):
-            item = copy.deepcopy(matrix)
-            item["hosted_profiles"]["file-dialog"][field] = value
-            invalid.append(item)
+            for name in matrix["hosted_profiles"]:
+                item = copy.deepcopy(matrix)
+                item["hosted_profiles"][name][field] = value
+                invalid.append(item)
         for item in invalid:
             with self.subTest(registry=item), patch.object(Path, "read_text", return_value=json.dumps(item)):
                 with self.assertRaises(ValueError):
