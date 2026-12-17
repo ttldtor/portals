@@ -2122,16 +2122,33 @@ TEST_CASE("Explorer checkpoints retain independent Name draft focus and native d
 }
 
 TEST_CASE("Explorer reaches the last of 19501 native names and filters beyond the legacy visit limit") {
+  const auto caseStarted = std::chrono::steady_clock::now();
+  auto phaseStarted = caseStarted;
+  const auto reportPhase = [&](const char *name, unsigned page = 0) {
+    const auto now = std::chrono::steady_clock::now();
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(now - phaseStarted).count();
+    const auto total = std::chrono::duration_cast<std::chrono::milliseconds>(now - caseStarted).count();
+
+    std::fprintf(stderr, "FILE_DIALOG LARGE_PHASE %s page=%u elapsed_ms=%lld total_ms=%lld\n", name, page,
+                 static_cast<long long>(elapsed), static_cast<long long>(total));
+    std::fflush(stderr);
+    phaseStarted = now;
+  };
+
   Fixture fixture(FileDialogMode::OPEN_FILE, false, 2048);
+
+  reportPhase("fixture created");
+
   const auto directory = fixture.root / "large";
 
   REQUIRE(std::filesystem::create_directory(directory));
 
+  // Empty regular files retain every native path exercised by this scenario
+  // and avoid an unnecessary write/flush for each directory entry.
   for (unsigned index = 0; index < 19500; ++index) {
     std::ofstream file(directory / ("record-" + std::to_string(100000 + index) + ".txt"));
 
     REQUIRE(file.is_open());
-    file << "large-directory fixture";
   }
 
   const auto last = directory / std::filesystem::path(u8"zz-книга.txt");
@@ -2140,14 +2157,17 @@ TEST_CASE("Explorer reaches the last of 19501 native names and filters beyond th
     std::ofstream file(last);
 
     REQUIRE(file.is_open());
-    file << "Unicode match after 19500 preceding names";
   }
 
+  reportPhase("native files created");
   fixture.resize({48, 18});
   take(fixture.chooser.open(directory));
   fixture.finishLatest();
 
+  reportPhase("initial page loaded");
+
   for (unsigned page = 1; page <= 10; ++page) {
+    reportPhase("page ready", page);
     CHECK(fixture.hasLabel("Page " + std::to_string(page)));
     fixture.key(InputKey::HOME);
     const auto first = fixture.paintedRows();
@@ -2165,17 +2185,29 @@ TEST_CASE("Explorer reaches the last of 19501 native names and filters beyond th
 
   fixture.key(InputKey::END);
   CHECK(fixture.paintedRows().find(reinterpret_cast<const char *>(u8"zz-книга.txt")) != std::string::npos);
+
+  reportPhase("pagination complete");
+
   fixture.focusEditor("Find");
   fixture.type(reinterpret_cast<const char *>(u8"КНИГА"));
   fixture.finishLatest();
+
+  reportPhase("Find complete");
+
   CHECK(fixture.hasLabel("1 item"));
   CHECK_FALSE(fixture.visible(fixture.button("Next", false)));
   CHECK(fixture.paintedRows().find(reinterpret_cast<const char *>(u8"zz-книга.txt")) != std::string::npos);
   fixture.key(InputKey::ENTER);
   fixture.finishLatest();
+
+  reportPhase("selection complete");
+
   REQUIRE(fixture.results.size() == 1);
   REQUIRE(fixture.results.back().path);
   CHECK(*fixture.results.back().path == last);
+
+  // The existing CASE_END marker includes Fixture destruction after this phase.
+  reportPhase("cleanup begins");
 }
 
 TEST_CASE("file dialog actions keep visible contours and focus in narrow and wide themes") {
