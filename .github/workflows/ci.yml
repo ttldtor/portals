@@ -193,6 +193,8 @@ jobs:
         run: |
           import json, os, subprocess
           from pathlib import Path
+          import sys
+          sys.path.insert(0, str(Path.cwd()))
           from tools.ci.native_selection import verify_selection, verify_registry
           preset = os.environ['BUILD_PRESET']
           inventory = json.loads(subprocess.check_output(
@@ -234,6 +236,8 @@ jobs:
         run: |
           import json, os, re, subprocess
           from pathlib import Path
+          import sys
+          sys.path.insert(0, str(Path.cwd()))
           from tools.ci.native_selection import verify_selection, verify_registry
           preset = os.environ['BUILD_PRESET']
           command = ['ctest', '--preset', preset, '--no-tests=error']

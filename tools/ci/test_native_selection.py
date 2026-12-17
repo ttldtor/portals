@@ -3,6 +3,9 @@ import copy
 import json
 from pathlib import Path
 import tempfile
+import subprocess
+import sys
+import textwrap
 import unittest
 from tools.ci.native_selection import verify_selection
 
@@ -92,3 +95,17 @@ class ConfiguredSelectionTests(unittest.TestCase):
         path.write_text('#include SHARED_IMPLEMENTATION\n', encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "Macro include"):
             self.verify()
+
+    def test_workflow_imports_from_runner_temporary_script(self):
+        repository = Path(__file__).resolve().parents[2]
+        workflow = (repository / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        for name in ("Verify the configured native plan", "Test selected contracts or complete suite"):
+            step = workflow.split(f"- name: {name}\n", 1)[1].split("- name:", 1)[0]
+            script = textwrap.dedent(step.split("        run: |\n", 1)[1])
+            prefix = script.split("preset = ", 1)[0]
+            temporary_script = self.source / "runner-temporary.py"
+            temporary_script.write_text(prefix, encoding="utf-8")
+            result = subprocess.run([sys.executable, "-I", str(temporary_script)], cwd=repository,
+                                    capture_output=True, text=True)
+            with self.subTest(step=name):
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
