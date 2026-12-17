@@ -5,10 +5,12 @@
 #include <portals/ui.hpp>
 #include <portals/ui_file_dialog.hpp>
 
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <exception>
 #include <fstream>
 #include <iostream>
 #include <source_location>
@@ -2143,12 +2145,42 @@ TEST_CASE("Explorer reaches the last of 19501 native names and filters beyond th
 
   REQUIRE(std::filesystem::create_directory(directory));
 
-  // Empty regular files retain every native path exercised by this scenario
-  // and avoid an unnecessary write/flush for each directory entry.
-  for (unsigned index = 0; index < 19500; ++index) {
-    std::ofstream file(directory / ("record-" + std::to_string(100000 + index) + ".txt"));
+  constexpr unsigned RECORD_COUNT = 19500;
+  constexpr unsigned WRITER_COUNT = 2;
+  std::array<bool, RECORD_COUNT> opened{};
+  std::array<std::exception_ptr, WRITER_COUNT> failures{};
 
-    REQUIRE(file.is_open());
+  // Empty regular files retain every native path. Keep setup on two writers,
+  // with all assertions on this thread after both writers have joined.
+  {
+    std::array<std::jthread, WRITER_COUNT> writers;
+
+    for (unsigned writer = 0; writer < WRITER_COUNT; ++writer) {
+      writers[writer] = std::jthread([&, writer] {
+        try {
+          const auto begin = RECORD_COUNT * writer / WRITER_COUNT;
+          const auto end = RECORD_COUNT * (writer + 1) / WRITER_COUNT;
+
+          for (unsigned index = begin; index < end; ++index) {
+            std::ofstream file(directory / ("record-" + std::to_string(100000 + index) + ".txt"));
+
+            opened[index] = file.is_open();
+          }
+        } catch (...) {
+          failures[writer] = std::current_exception();
+        }
+      });
+    }
+  }
+
+  for (const auto &failure : failures) {
+    if (failure) {
+      std::rethrow_exception(failure);
+    }
+  }
+
+  for (const bool wasOpened : opened) {
+    REQUIRE(wasOpened);
   }
 
   const auto last = directory / std::filesystem::path(u8"zz-книга.txt");
