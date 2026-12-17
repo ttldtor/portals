@@ -8,10 +8,9 @@ stops CI. These internal helpers do not compile or execute tests.
 """
 
 import json
-import re
 from pathlib import Path
 
-from tools.ci.checks import hosted_profiles, leaf_profiles
+from tools.ci.checks import hosted_profiles, leaf_profiles, standalone_qualification
 
 
 def _read(path):
@@ -63,23 +62,7 @@ def _closure(requested, targets, identities):
     return closure
 
 
-def _referenced_cpp(source):
-    referenced = set()
-    for folder in ("src", "include", "tests", "examples", "docs/examples", "tools"):
-        for path in (source / folder).rglob("*"):
-            if path.suffix not in {".cpp", ".hpp", ".h", ".hh", ".hxx", ".ipp", ".tpp", ".inc"} or not path.is_file():
-                continue
-            for include in re.finditer(r'^\s*#\s*include\s+([^\n]+)', path.read_text(encoding="utf-8-sig"), re.MULTILINE):
-                literal = re.match(r'[<"]([^>"]+)[>"]', include[1].strip())
-                if literal is None:
-                    raise ValueError(f"Macro include prevents standalone-source qualification: {path}")
-                name = literal[1].replace("\\", "/").rsplit("/", 1)[-1]
-                if name.endswith(".cpp"):
-                    referenced.add(name.casefold())
-    return referenced
-
-
-def verify_selection(build_dir, selection, inventory, source_dir, registry=None, require_executables=True, _configured=None, _referenced=None):
+def verify_selection(build_dir, selection, inventory, source_dir, registry=None, require_executables=True, _configured=None, _qualification=None):
     """Require exact whole-suite plans with matching executable/source ownership."""
     build, source = Path(build_dir).resolve(), Path(source_dir).resolve()
     registry = {**hosted_profiles(), **leaf_profiles()} if registry is None else registry
@@ -87,7 +70,9 @@ def verify_selection(build_dir, selection, inventory, source_dir, registry=None,
     if not names or len(set(names)) != len(names) or any(name not in registry for name in names):
         raise ValueError("Invalid related profiles")
     profiles = [registry[name] for name in names]
-    referenced = _referenced_cpp(source) if _referenced is None else _referenced
+    referenced, uncertainties = standalone_qualification(source) if _qualification is None else _qualification
+    if uncertainties:
+        raise ValueError("; ".join(uncertainties))
     declared = {}
     for profile in profiles:
         for name, target in profile["test_targets"].items():
@@ -133,7 +118,11 @@ def verify_registry(build_dir, inventory, source_dir, require_executables=True):
     """Audit all profiles, collecting every mismatch from one model read."""
     registry = {**hosted_profiles(), **leaf_profiles()}
     configured = _configured_targets(Path(build_dir).resolve(), Path(source_dir).resolve())
-    referenced = _referenced_cpp(Path(source_dir).resolve())
+    referenced, notes = standalone_qualification(Path(source_dir).resolve())
+    for name, profile in registry.items():
+        for path in profile["paths"]:
+            if Path(path).name.casefold() in referenced:
+                notes.append(f"{name}: source included by another translation unit: {path}")
     errors = {}
     for name, profile in registry.items():
         selection = {"related_profiles": [name],
@@ -141,9 +130,10 @@ def verify_registry(build_dir, inventory, source_dir, require_executables=True):
                      "tests": list(profile["test_targets"])}
         try:
             verify_selection(build_dir, selection, inventory, source_dir, registry,
-                             require_executables, _configured=configured, _referenced=referenced)
+                             require_executables, _configured=configured, _qualification=(set(), []))
         except (ValueError, KeyError) as error:
             errors[name] = str(error)
     if errors:
         raise ValueError("Invalid configured profiles: " + json.dumps(errors, sort_keys=True))
-    return {"profiles_verified": len(registry), "executable_commands_verified": require_executables}
+    return {"profiles_verified": len(registry), "executable_commands_verified": require_executables,
+            "standalone_qualification_notes": notes}

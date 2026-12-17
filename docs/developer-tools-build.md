@@ -547,7 +547,8 @@ registrations from the actual CMake File API on each platform before building.
 After building it additionally verifies each CTest executable against the target
 artifact. A profile cannot silently acquire an unrelated fixture or test
 dependency. Included `.cpp` sources are shared; unresolved macro includes prevent
-standalone-source qualification. Full native CI audits every registry entry in the same build.
+standalone-source qualification. The selector then chooses the full plan; the full
+audit records uncertainty as a diagnostic and still runs the complete suite. Full native CI audits every registry entry in the same build.
 
 Pure focused native changes set `docs_required=false`; recognized documentation
 changes retain strict EN/RU docs and links. Naming remains dependency-based for

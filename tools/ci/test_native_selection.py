@@ -7,7 +7,8 @@ import subprocess
 import sys
 import textwrap
 import unittest
-from tools.ci.native_selection import verify_selection
+from unittest.mock import patch
+from tools.ci.native_selection import verify_selection, verify_registry
 
 
 class ConfiguredSelectionTests(unittest.TestCase):
@@ -109,3 +110,14 @@ class ConfiguredSelectionTests(unittest.TestCase):
                                     capture_output=True, text=True)
             with self.subTest(step=name):
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_full_registry_continues_when_standalone_qualification_is_unproven(self):
+        path = self.source / "tests/wrapper.cpp"
+        path.parent.mkdir()
+        for contents in ('#include SHARED_IMPLEMENTATION\n', '#include "leaf.cpp"\n'):
+            path.write_text(contents, encoding="utf-8")
+            with patch('tools.ci.native_selection.hosted_profiles', return_value=self.registry), \
+                    patch('tools.ci.native_selection.leaf_profiles', return_value={}):
+                result = verify_registry(self.build, self.inventory, self.source)
+            self.assertEqual(result['profiles_verified'], 1)
+            self.assertTrue(result['standalone_qualification_notes'])

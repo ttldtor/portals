@@ -197,6 +197,23 @@ def parse_changes(diff):
             for index in range(0, len(fields), 2)]
 
 
+def standalone_qualification(source):
+    referenced, uncertainties = set(), []
+    for folder in ("src", "include", "tests", "examples", "docs/examples", "tools"):
+        for path in (source / folder).rglob("*"):
+            if path.suffix not in {".cpp", ".hpp", ".h", ".hh", ".hxx", ".ipp", ".tpp", ".inc"} or not path.is_file():
+                continue
+            for include in re.finditer(r'^\s*#\s*include\s+([^\n]+)', path.read_text(encoding="utf-8-sig"), re.MULTILINE):
+                literal = re.match(r'[<"]([^>"]+)[>"]', include[1].strip())
+                if literal is None:
+                    uncertainties.append(f"Macro include prevents standalone-source qualification: {path}")
+                    continue
+                name = literal[1].replace("\\", "/").rsplit("/", 1)[-1]
+                if name.endswith(".cpp"):
+                    referenced.add(name.casefold())
+    return referenced, uncertainties
+
+
 def selected_profiles(changes, root):
     """Return exact qualified scopes, or an empty list for the full fallback."""
     profiles = {**hosted_profiles(), **leaf_profiles()}
@@ -218,6 +235,10 @@ def selected_profiles(changes, root):
                 selected.append(matches[0])
         elif select_mode([path]) != "docs":
             return []
+    referenced, uncertainties = standalone_qualification(Path(root))
+    if uncertainties or any(PurePosixPath(path).name.casefold() in referenced
+                            for name in selected for path in profiles[name]["paths"]):
+        return []
     return sorted(selected)
 
 

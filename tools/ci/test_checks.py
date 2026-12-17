@@ -434,6 +434,17 @@ class RelatedProfileTests(unittest.TestCase):
             changes[0]["status"] = status
             self.assertEqual(checks.selected_profiles(changes, self.root), [])
 
+    def test_unknown_include_qualification_falls_back_to_full(self):
+        leaf = self.leaves[self.names[0]]["paths"][0]
+        header = self.root / "include/shared.hpp"
+        header.parent.mkdir(parents=True, exist_ok=True)
+        for contents in ('#include SHARED_IMPLEMENTATION\n', '#include "' + Path(leaf).name + '"\n'):
+            header.write_text(contents)
+            self.assertEqual(select_native_profile([{"status": "M", "path": leaf}], self.root), "full")
+            self.assertEqual(select_native_profile([{"status": "M", "path": "include/shared.hpp"}], self.root), "full")
+        header.unlink()
+        self.assertEqual(select_native_profile([{"status": "M", "path": leaf}], self.root), "related")
+
     def test_documentation_requirement(self):
         self.assertFalse(checks.docs_required("full", "related", ["tests/input.cpp"]))
         self.assertFalse(checks.docs_required("full", "file-dialog", ["src/models/file_dialog.cpp"]))
