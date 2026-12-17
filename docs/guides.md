@@ -39,6 +39,7 @@ The [first application](first-application.md) develops a quick-note form in four
 | Edit a single line | [LineEdit](line-edit.md) |
 | Edit a finite multiline document | [TextArea](text-area.md) |
 | Enter a required text shape | [MaskedInput](masked-input.md) |
+| Scan and publish source-qualified syntax roles | [Text annotations](text-annotations-guide.md) |
 | Adjust a bounded numeric value | [Numeric sliders](sliders.md) |
 | Enter a bounded numeric value | [Numeric editors](spin-boxes.md) |
 | Choose a source row | [ComboBox and DropDown](choices.md) |
