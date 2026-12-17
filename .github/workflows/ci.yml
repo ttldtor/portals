@@ -138,7 +138,7 @@ jobs:
               command += ['--target', target]
           subprocess.run(command, check=True)
       - name: Run focused in-tree consumer
-        if: needs.changes.outputs.native_profile == 'file-dialog'
+        if: contains(fromJSON('["file-dialog","sixel-tests"]'), needs.changes.outputs.native_profile)
         run: ./build/${{ matrix.preset }}/examples/consumer/portals_consumer
       - name: Test selected contracts or complete suite
         shell: python

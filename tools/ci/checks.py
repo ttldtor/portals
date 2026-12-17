@@ -256,8 +256,8 @@ def main():
         reason = "Only modified, present, explicitly allowlisted CI tooling files changed"
     elif mode == "release-metadata":
         reason = "Exact official single-commit release preparation validated"
-    elif native["native_profile"] == "file-dialog":
-        reason = "Only modified, present file-dialog and recognized documentation files changed"
+    elif native["native_profile"] in hosted_profiles():
+        reason = f"Only modified, present {native['native_profile']} and recognized documentation files changed"
     else:
         reason = "Unqualified paths, statuses, missing files, or an empty diff require all native checks"
     selection = {"mode": mode, "reason": reason, "paths": paths, **native,

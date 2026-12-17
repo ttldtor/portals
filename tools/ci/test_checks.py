@@ -138,6 +138,14 @@ class NativeProfileTests(unittest.TestCase):
         for name in ("prefix-portals.sixel", "portals.sixel-extra", "portalsxsixel"):
             self.assertIsNone(pattern.fullmatch(name))
 
+    def test_focused_profiles_run_the_in_tree_consumer(self):
+        workflow = (Path(__file__).resolve().parents[2] / ".github/workflows/ci.yml").read_text()
+        step = workflow.split("- name: Run focused in-tree consumer\n", 1)[1].split("- name:", 1)[0]
+        guard = re.search(r"if: contains\(fromJSON\('([^']+)'\), needs.changes.outputs.native_profile\)", step)
+        self.assertIsNotNone(guard)
+        self.assertEqual(set(json.loads(guard.group(1))), set(hosted_profiles()))
+        self.assertIn("run: ./build/${{ matrix.preset }}/examples/consumer/portals_consumer", step)
+
     def test_sixel_shared_added_missing_and_mixed_changes_stay_full(self):
         for status in ("A", "D", "R100", "C100", "T", "U", "", "typo"):
             with self.subTest(status=status):
@@ -326,7 +334,7 @@ class GateTests(unittest.TestCase):
         validate_results(results("release-metadata"))
 
     def test_profile_required_and_qualified_for_full_mode_only(self):
-        for profile in ("full", "file-dialog"):
+        for profile in ("full", *hosted_profiles()):
             data = results("full", naming="success", smoke="success")
             data["changes"]["outputs"]["native_profile"] = profile
             validate_results(data)
