@@ -463,6 +463,58 @@ void semanticFrames(std::size_t staging = 0) {
         "RGB black is opaque color zero rather than transparent background");
 }
 
+void decimalAndRepeatBoundaries() {
+  constexpr int MAX_TEST_WIDTH = 65535;
+  constexpr int BAND_HEIGHT = 6;
+  constexpr int RLE_MIN_REPEAT = 4;
+  constexpr int MAX_ORACLE_WIDTH = 1000;
+  constexpr std::size_t STAGING_BYTES = 4096;
+  Fixture fixture;
+  SixelRendererOptions options;
+
+  options.max_encoded_extent = {MAX_TEST_WIDTH, BAND_HEIGHT};
+  fixture.renderer = require(createSixelRenderer(PROFILE, options));
+  options.staging_chunk_bytes = STAGING_BYTES;
+
+  const auto staged_renderer = require(createSixelRenderer(PROFILE, options));
+  const auto image = fixture.image({1, BAND_HEIGHT}, true);
+
+  for (const int width : {3, 4, 9, 10, 99, 100, 999, 1000, 9999, 10000, MAX_TEST_WIDTH}) {
+    auto command = fixture.command(image, {0, 0, width, BAND_HEIGHT}, {0, 0, width, BAND_HEIGHT}, {1, 1});
+
+    command.cell_clip = require(CellRect::from({}, {width, BAND_HEIGHT}));
+
+    const auto baseline = fixture.encode(command);
+    RasterPreparation preparation;
+    const auto staged = require(staged_renderer->prepare(command, preparation, {}));
+
+    check(std::ranges::equal(baseline.bytes(), staged.bytes()),
+          "decimal and repeat boundaries retain identical bytes in both storage modes");
+
+    for (const auto bytes : {baseline.bytes(), staged.bytes()}) {
+      const std::string_view text(reinterpret_cast<const char *>(bytes.data()), bytes.size());
+
+      check(text.starts_with("\x1bP0;1;0q\"1;1;" + std::to_string(width) + ";" + std::to_string(BAND_HEIGHT)),
+            "raster attributes retain their complete decimal width");
+      check(text.ends_with("\x1b\\"), "decimal boundary payload retains its complete terminator");
+
+      if (width >= RLE_MIN_REPEAT) {
+        check(text.find("!" + std::to_string(width) + "~") != std::string_view::npos,
+              "repeat length retains every decimal digit at a boundary");
+      } else {
+        check(text.find("~~~") != std::string_view::npos && text.find("!3~") == std::string_view::npos,
+              "three repeated sixels remain literal below the RLE threshold");
+      }
+
+      // Keep the independent pixel oracle bounded; larger widths still exercise
+      // exact decimal syntax, protocol termination and cross-mode byte identity.
+      if (width <= MAX_ORACLE_WIDTH) {
+        comparePixels(command, SixelOracle(bytes));
+      }
+    }
+  }
+}
+
 void unscaledSourceSelection(std::size_t staging = 0) {
   Fixture fixture(staging);
   constexpr RasterExtent EXTENT{11, 13};
@@ -1135,6 +1187,7 @@ int main() {
     concurrentPreparation(4096);
     workReservationAccounting();
     workReservationAccounting(4096);
+    decimalAndRepeatBoundaries();
     stagedByteIdentity();
     stagedQuotaRollback();
     workLeaseBoundaries();

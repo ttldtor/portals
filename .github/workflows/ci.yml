@@ -96,6 +96,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     env:
       CMAKE_BUILD_PARALLEL_LEVEL: '2'
+      FILE_DIALOG_QUALIFICATION_TIMEOUT: '120'
+      CI_TEST_POLICY: ''
     steps:
       - uses: actions/checkout@v7
       - name: Configure MSVC environment
@@ -110,6 +112,32 @@ jobs:
           foreach ($name in @('PATH', 'INCLUDE', 'LIB', 'LIBPATH')) {
             "$name=$([Environment]::GetEnvironmentVariable($name))" >> $env:GITHUB_ENV
           }
+      - name: Set the Windows Debug file-dialog qualification budget
+        if: runner.os == 'Windows' && matrix.preset == 'windows-msvc-debug'
+        shell: pwsh
+        run: |
+          $policyFile = Join-Path $env:RUNNER_TEMP 'ci-file-dialog-test-policy.cmake'
+          @'
+          if(NOT WIN32 OR NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
+            message(FATAL_ERROR "The file-dialog qualification policy requires Windows Debug")
+          endif()
+          if(NOT "$ENV{FILE_DIALOG_QUALIFICATION_TIMEOUT}" MATCHES "^[1-9][0-9]*$")
+            message(FATAL_ERROR "The file-dialog qualification timeout must be positive seconds")
+          endif()
+          function(portalsApplyCiFileDialogBudget)
+            if(NOT TEST portals.ui-file-dialog)
+              message(FATAL_ERROR "Expected the complete file-dialog UI test")
+            endif()
+            get_test_property(portals.ui-file-dialog TIMEOUT source_timeout)
+            if(NOT source_timeout STREQUAL "30")
+              message(FATAL_ERROR "Unexpected source file-dialog timeout")
+            endif()
+            set_tests_properties(portals.ui-file-dialog PROPERTIES
+              TIMEOUT "$ENV{FILE_DIALOG_QUALIFICATION_TIMEOUT}")
+          endfunction()
+          cmake_language(DEFER CALL portalsApplyCiFileDialogBudget)
+          '@ | Set-Content -LiteralPath $policyFile -Encoding utf8
+          "CI_TEST_POLICY=$policyFile" >> $env:GITHUB_ENV
       - name: Request build target inventory
         shell: python
         env:
@@ -122,7 +150,36 @@ jobs:
           query.touch()
       - name: Configure
         # Package setup and runtime verification use separate fixture phases; per-consumer limits remain.
-        run: cmake --preset ${{ matrix.preset }} -DPORTALS_ENABLE_GZIP=ON -DPORTALS_ENABLE_SIXEL=ON -DPORTALS_PACKAGE_TEST_TIMEOUT=1200 -DPORTALS_PACKAGE_CONSUMER_MINIMAL_DEBUG_INFO=${{ matrix.minimal_consumer_debug_info }} -DPORTALS_PACKAGE_CONSUMER_EMBEDDED_DEBUG_INFO=${{ matrix.embedded_consumer_debug_info }}
+        shell: python
+        env:
+          BUILD_PRESET: ${{ matrix.preset }}
+          MINIMAL_CONSUMER_DEBUG_INFO: ${{ matrix.minimal_consumer_debug_info }}
+          EMBEDDED_CONSUMER_DEBUG_INFO: ${{ matrix.embedded_consumer_debug_info }}
+        run: |
+          import os, subprocess
+          subprocess.run(['cmake', '--preset', os.environ['BUILD_PRESET'],
+              '-DPORTALS_ENABLE_GZIP=ON', '-DPORTALS_ENABLE_SIXEL=ON',
+              '-DPORTALS_PACKAGE_TEST_TIMEOUT=1200',
+              '-DPORTALS_PACKAGE_CONSUMER_MINIMAL_DEBUG_INFO=' + os.environ['MINIMAL_CONSUMER_DEBUG_INFO'],
+              '-DPORTALS_PACKAGE_CONSUMER_EMBEDDED_DEBUG_INFO=' + os.environ['EMBEDDED_CONSUMER_DEBUG_INFO'],
+              '-DCMAKE_PROJECT_Portals_INCLUDE=' + os.environ['CI_TEST_POLICY']], check=True)
+      - name: Verify the effective Windows Debug file-dialog timeout
+        if: runner.os == 'Windows' && matrix.preset == 'windows-msvc-debug'
+        shell: python
+        env:
+          BUILD_PRESET: ${{ matrix.preset }}
+        run: |
+          import json, os, subprocess
+          inventory = json.loads(subprocess.check_output(
+              ['ctest', '--preset', os.environ['BUILD_PRESET'], '--show-only=json-v1'], text=True))
+          selected = [test for test in inventory['tests'] if test['name'] == 'portals.ui-file-dialog']
+          if len(selected) != 1:
+              raise SystemExit('Expected exactly one complete file-dialog UI test')
+          timeout = [value['value'] for value in selected[0]['properties'] if value['name'] == 'TIMEOUT']
+          expected = int(os.environ['FILE_DIALOG_QUALIFICATION_TIMEOUT'])
+          if timeout != [expected]:
+              raise SystemExit(f'Unexpected file-dialog timeout: {timeout!r}')
+          print(f'Windows Debug portals.ui-file-dialog TIMEOUT={expected}; all cases remain enabled')
       - name: Build library, examples and tests with separate timings
         shell: python
         env:
@@ -138,7 +195,7 @@ jobs:
               command += ['--target', target]
           subprocess.run(command, check=True)
       - name: Run focused in-tree consumer
-        if: needs.changes.outputs.native_profile == 'file-dialog'
+        if: contains(fromJSON('["file-dialog","sixel-tests"]'), needs.changes.outputs.native_profile)
         run: ./build/${{ matrix.preset }}/examples/consumer/portals_consumer
       - name: Test selected contracts or complete suite
         shell: python

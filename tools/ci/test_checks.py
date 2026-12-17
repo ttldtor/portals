@@ -10,6 +10,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 from unittest.mock import patch
 
@@ -109,7 +110,7 @@ class NativeProfileTests(unittest.TestCase):
         self.addCleanup(self.directory.cleanup)
         self.root = Path(self.directory.name)
         self.profile = hosted_profiles()["file-dialog"]
-        for path in [*self.profile["paths"], "docs/index.md", "docs/ru/file-dialog.md"]:
+        for path in [*self.profile["paths"], "tests/sixel.cpp", "docs/index.md", "docs/ru/file-dialog.md"]:
             file = self.root / path
             file.parent.mkdir(parents=True, exist_ok=True)
             file.write_text("fixture\n", encoding="utf-8")
@@ -125,6 +126,39 @@ class NativeProfileTests(unittest.TestCase):
                                      "docs/ru/file-dialog.md"), "file-dialog")
         self.assertEqual(self.select("docs/index.md"), "full")
         self.assertEqual(self.select(), "full")
+
+    def test_existing_sixel_test_has_one_exact_native_suite(self):
+        self.assertEqual(self.select("tests/sixel.cpp"), "sixel-tests")
+        self.assertEqual(self.select("tests/sixel.cpp", "docs/index.md"), "sixel-tests")
+        output = profile_outputs("sixel-tests")
+        self.assertEqual(output["tests"], ["portals.sixel"])
+        self.assertEqual(set(output["targets"]),
+                         {"portals_core", "portals_sixel", "portals_consumer", "portals_sixel_test"})
+        pattern = re.compile(output["ctest_regex"])
+        self.assertTrue(pattern.fullmatch("portals.sixel"))
+        for name in ("prefix-portals.sixel", "portals.sixel-extra", "portalsxsixel"):
+            self.assertIsNone(pattern.fullmatch(name))
+
+    def test_focused_profiles_run_the_in_tree_consumer(self):
+        workflow = (Path(__file__).resolve().parents[2] / ".github/workflows/ci.yml").read_text()
+        step = workflow.split("- name: Run focused in-tree consumer\n", 1)[1].split("- name:", 1)[0]
+        guard = re.search(r"if: contains\(fromJSON\('([^']+)'\), needs.changes.outputs.native_profile\)", step)
+        self.assertIsNotNone(guard)
+        self.assertEqual(set(json.loads(guard.group(1))), set(hosted_profiles()))
+        self.assertIn("run: ./build/${{ matrix.preset }}/examples/consumer/portals_consumer", step)
+
+    def test_sixel_shared_added_missing_and_mixed_changes_stay_full(self):
+        for status in ("A", "D", "R100", "C100", "T", "U", "", "typo"):
+            with self.subTest(status=status):
+                self.assertEqual(self.select("tests/sixel.cpp", status=status), "full")
+        for path in ("src/render/sixel.cpp", "include/portals/sixel.hpp", "CMakeLists.txt", "tests/unknown.cpp"):
+            file = self.root / path
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text("fixture\n")
+            self.assertEqual(self.select("tests/sixel.cpp", path), "full")
+        self.assertEqual(self.select("tests/sixel.cpp", "tests/file_dialog.cpp"), "full")
+        (self.root / "tests/sixel.cpp").unlink()
+        self.assertEqual(self.select("tests/sixel.cpp"), "full")
 
     def test_shared_and_unknown_paths_require_full_even_when_present(self):
         for path in ("include/portals/file_dialog.hpp", "include/portals/ui_file_dialog.hpp",
@@ -183,14 +217,16 @@ class NativeProfileTests(unittest.TestCase):
             for value in match[2].split():
                 expanded += match[3].replace("${" + match[1] + "}", value)
         expanded += (root / "examples/consumer/CMakeLists.txt").read_text(encoding="utf-8")
+        expanded += (root / "cmake/PortalsSixel.cmake").read_text(encoding="utf-8")
         targets = set(re.findall(r"add_(?:executable|library)\(\s*([A-Za-z0-9_]+)", expanded))
         registrations = dict(re.findall(r"add_test\(NAME\s+([^\s)]+)\s+COMMAND\s+([^\s)]+)", expanded))
-        output = profile_outputs("file-dialog")
-        self.assertTrue(set(output["targets"]) <= targets,
-                        f"Missing target registrations: {set(output['targets']) - targets}")
-        for test, target in self.profile["test_targets"].items():
-            with self.subTest(test=test):
-                self.assertEqual(registrations.get(test), target)
+        for name, profile in hosted_profiles().items():
+            output = profile_outputs(name)
+            self.assertTrue(set(output["targets"]) <= targets,
+                            f"Missing target registrations: {set(output['targets']) - targets}")
+            for test, target in profile["test_targets"].items():
+                with self.subTest(profile=name, test=test):
+                    self.assertEqual(registrations.get(test), target)
 
     def test_invalid_profile_registry_fails_closed(self):
         matrix = json.loads(Path(__file__).with_name("check_contracts.json").read_text())
@@ -199,9 +235,10 @@ class NativeProfileTests(unittest.TestCase):
                              ("paths", []), ("required_targets", []),
                              ("required_targets", ["bad\nmode=docs"]),
                              ("test_targets", {}), ("test_targets", {"test": "--target"})):
-            item = copy.deepcopy(matrix)
-            item["hosted_profiles"]["file-dialog"][field] = value
-            invalid.append(item)
+            for name in matrix["hosted_profiles"]:
+                item = copy.deepcopy(matrix)
+                item["hosted_profiles"][name][field] = value
+                invalid.append(item)
         for item in invalid:
             with self.subTest(registry=item), patch.object(Path, "read_text", return_value=json.dumps(item)):
                 with self.assertRaises(ValueError):
@@ -283,6 +320,85 @@ class NativeProfileTests(unittest.TestCase):
                          {"src/widgets/ui_file_dialog.cpp", "docs/output=spoof.md"})
 
 
+
+class FileDialogQualificationPolicyTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.root = Path(self.directory.name)
+        self.sequence = 0
+        root = Path(__file__).resolve().parents[2]
+        self.workflow = (root / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        step = self.workflow.split("- name: Set the Windows Debug file-dialog qualification budget\n", 1)[1].split("- name:", 1)[0]
+        script = re.search(r"@'\n(.*?)\n[ ]*'@ \| Set-Content", step, re.DOTALL)
+        self.assertIsNotNone(script)
+        self.policy = self.root / "policy.cmake"
+        self.policy.write_text(textwrap.dedent(script.group(1)), encoding="utf-8")
+
+    def configure(self, system="Windows", configuration="Debug", budget="120", source_timeout="30", with_ui=True):
+        self.sequence += 1
+        source = self.root / f"source-{self.sequence}"
+        build = self.root / f"build-{self.sequence}"
+        source.mkdir()
+        registration = (f'add_test(NAME portals.ui-file-dialog COMMAND "${{CMAKE_COMMAND}}" -E true)\n'
+                        f'set_tests_properties(portals.ui-file-dialog PROPERTIES TIMEOUT {source_timeout})\n') if with_ui else ""
+        (source / "CMakeLists.txt").write_text(
+            'cmake_minimum_required(VERSION 3.24)\nproject(Portals LANGUAGES NONE)\nenable_testing()\n'
+            + registration + 'add_test(NAME unrelated COMMAND "${CMAKE_COMMAND}" -E true)\n'
+            + 'set_tests_properties(unrelated PROPERTIES TIMEOUT 17)\n', encoding="utf-8")
+        args = ["cmake", "-S", str(source), "-B", str(build), "-G", "Ninja",
+                f"-DCMAKE_SYSTEM_NAME={system}", f"-DCMAKE_BUILD_TYPE={configuration}"]
+        environment = dict(os.environ, FILE_DIALOG_QUALIFICATION_TIMEOUT=budget)
+        baseline = subprocess.run(args + ["-DCMAKE_PROJECT_Portals_INCLUDE="], env=environment,
+                                  text=True, capture_output=True)
+        self.assertEqual(baseline.returncode, 0, baseline.stdout + baseline.stderr)
+        before = self.inventory(build)
+        result = subprocess.run(args + [f"-DCMAKE_PROJECT_Portals_INCLUDE={self.policy}"], env=environment,
+                                text=True, capture_output=True)
+        return result, build, before
+
+    def inventory(self, build):
+        inventory = json.loads(subprocess.check_output(
+            ["ctest", "--test-dir", str(build), "--show-only=json-v1"], text=True))
+        return {test["name"]: {value["name"]: value["value"] for value in test["properties"]}
+                for test in inventory["tests"]}
+
+    def test_only_complete_ui_test_budget_changes(self):
+        result, build, before = self.configure()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        before["portals.ui-file-dialog"]["TIMEOUT"] = 120
+        self.assertEqual(self.inventory(build), before)
+
+    def test_wrong_platform_and_configuration_fail_closed(self):
+        for system, configuration in (("Linux", "Debug"), ("Windows", "Release")):
+            with self.subTest(system=system, configuration=configuration):
+                result, _, _ = self.configure(system=system, configuration=configuration)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("requires Windows Debug", result.stdout + result.stderr)
+
+    def test_invalid_budget_and_unexpected_registration_fail_closed(self):
+        for budget in ("", "0", "-1", "inf", "120;other"):
+            with self.subTest(budget=budget):
+                result, _, _ = self.configure(budget=budget)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("must be positive seconds", result.stdout + result.stderr)
+        for options in ({"source_timeout": "31"}, {"with_ui": False}):
+            with self.subTest(options=options):
+                result, _, _ = self.configure(**options)
+                self.assertNotEqual(result.returncode, 0)
+
+    def test_workflow_scope_and_release_budget_agree(self):
+        root = Path(__file__).resolve().parents[2]
+        release = (root / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        pattern = r"FILE_DIALOG_QUALIFICATION_TIMEOUT: '([1-9][0-9]*)'"
+        self.assertEqual(re.search(pattern, self.workflow).group(1), re.search(pattern, release).group(1))
+        for name in ("Set the Windows Debug file-dialog qualification budget", "Verify the effective Windows Debug file-dialog timeout"):
+            step = self.workflow.split(f"- name: {name}\n", 1)[1].split("- name:", 1)[0]
+            self.assertIn("if: runner.os == 'Windows' && matrix.preset == 'windows-msvc-debug'", step)
+        self.assertIn("'-DPORTALS_PACKAGE_TEST_TIMEOUT=1200'", self.workflow)
+        self.assertIn("'-DCMAKE_PROJECT_Portals_INCLUDE=' + os.environ['CI_TEST_POLICY']", self.workflow)
+
+
 def results(mode="docs", changes="success", docs="success",
             naming="skipped", smoke="skipped"):
     return {"changes": {"result": changes, "outputs": {"mode": mode, "native_profile": "none" if mode in {"tooling", "release-metadata"} else "full"}},
@@ -298,7 +414,7 @@ class GateTests(unittest.TestCase):
         validate_results(results("release-metadata"))
 
     def test_profile_required_and_qualified_for_full_mode_only(self):
-        for profile in ("full", "file-dialog"):
+        for profile in ("full", *hosted_profiles()):
             data = results("full", naming="success", smoke="success")
             data["changes"]["outputs"]["native_profile"] = profile
             validate_results(data)

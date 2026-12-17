@@ -55,6 +55,13 @@
         "portals.raster_paint": "portals_raster_paint",
         "portals.docs-file-dialog-help": "portals_docs_file_dialog"
       }
+    },
+    "sixel-tests": {
+      "paths": ["tests/sixel.cpp"],
+      "required_targets": ["portals_core", "portals_sixel", "portals_consumer"],
+      "test_targets": {
+        "portals.sixel": "portals_sixel_test"
+      }
     }
   },
   "contracts": {

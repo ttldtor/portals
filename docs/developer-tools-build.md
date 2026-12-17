@@ -475,11 +475,15 @@ establish a measured timing improvement.
 
 ### Audited hosted native profiles
 
-The native branch of hosted selection remains unchanged. Within `full`, `native_profile` is either
-`full` or `file-dialog`. The exact path allowlist and test/target mapping live in
-[`hosted_profiles.file-dialog`](../tools/ci/check_contracts.json), separately
-from the conservative local planner's contract registry. Only present regular
-files with Git status exactly `M` qualify. All native paths must be one of:
+Within `full`, `native_profile` is `full`, `file-dialog` or `sixel-tests`.
+Exact path allowlists and test/target mappings live in
+[`hosted_profiles`](../tools/ci/check_contracts.json), separately from the local
+planner's contract registry. Only present regular files with Git status exactly
+`M` qualify.
+
+#### File dialog
+
+All native paths for `file-dialog` must be one of:
 
 - `src/models/file_dialog.cpp`;
 - `src/widgets/ui_file_dialog.cpp`;
@@ -492,7 +496,7 @@ validation above, headers, shared styles, CMake files, workflows, vendor files,
 unknown paths, additions, deletions, renames, missing files and an empty diff
 retain `native_profile=full`.
 
-Both native profiles retain naming, strict EN/RU docs and Windows MSVC/Linux GCC
+These native profiles retain naming, strict EN/RU docs and Windows MSVC/Linux GCC
 Debug jobs. The focused profile builds `portals_core`, the in-tree
 `portals_consumer` and the mapped test targets. It runs ten exact CTest names:
 `portals.file-dialog`, `portals.ui-file-dialog`, `portals.ui-ref`,
@@ -508,6 +512,32 @@ Native builds use the [sequential category measurement](#tool-build-phases)
 with two jobs; phase receipts are evidence of that run and do not establish
 coverage of omitted tests. This profile is an implementation candidate;
 no timing improvement is claimed before measured hosted runs.
+
+#### Windows Debug file-dialog qualification budget
+
+Hosted Windows Debug PR checks reuse the existing release qualification budget
+of 120 seconds for the complete `portals.ui-file-dialog` CTest. Its native
+19,501-name fixture includes filesystem setup and cleanup as well as all
+45 UI cases; the source checkout's aggregate 30-second budget has timed out
+on hosted Windows during this file work. This changes neither the assertions
+nor the library's memory limits or SDK compiler flags.
+
+The workflow verifies the effective property before building. The source
+CTest default remains 30 seconds; Linux, other configurations and other tests
+retain their properties. Failed earlier runs remain failed and are not
+silently retried. See the [release qualification policy](releasing.md).
+
+#### SIXEL test-only changes
+
+`sixel-tests` admits only modifications to existing `tests/sixel.cpp`, optionally
+with recognized documentation changes. It builds `portals_core`, `portals_sixel`,
+`portals_consumer` and `portals_sixel_test` on Windows MSVC and Linux GCC Debug,
+then runs the entire `portals.sixel` CTest and the separate consumer executable.
+The configured CTest name set is checked exactly, with the existing timeout.
+Renderer implementation, public header, CMake, unknown or mixed native paths,
+added/deleted files and missing/symlinked files retain full native checks.
+Release qualification keeps its full matrix. No performance gain is inferred
+from selecting fewer unrelated test targets.
 
 ### Validate results
 
