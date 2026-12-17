@@ -54,6 +54,33 @@ def hosted_profiles():
     return profiles
 
 
+
+def leaf_profiles():
+    """Validate the finite, explicit test-only source registry."""
+    matrix = json.loads(Path(__file__).with_name("check_contracts.json").read_text(encoding="utf-8"))
+    leaves = matrix.get("hosted_leaf_profiles")
+    if matrix.get("schema") != 1 or not isinstance(leaves, dict) or not leaves:
+        raise ValueError("Invalid leaf profile registry")
+    paths, test_names = set(), set()
+    for name, profile in leaves.items():
+        if not isinstance(name, str) or not re.fullmatch(r"leaf-[A-Za-z0-9_][A-Za-z0-9_.+-]*", name) or not isinstance(profile, dict):
+            raise ValueError("Invalid leaf profile name")
+        source = profile.get("paths")
+        targets = profile.get("required_targets")
+        tests = profile.get("test_targets")
+        if (not isinstance(source, list) or len(source) != 1 or not isinstance(source[0], str)
+                or not re.fullmatch(r"(?:tests/[A-Za-z0-9_]+|docs/examples/guide_[A-Za-z0-9_]+)\.cpp", source[0])
+                or source[0] in paths or targets != [] or not isinstance(tests, dict) or not tests):
+            raise ValueError("Invalid leaf profile")
+        if any(not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.+-]*", value)
+               for value in [*tests, *tests.values()]):
+            raise ValueError("Invalid leaf test or target")
+        if len(set(tests.values())) != 1 or name != "leaf-" + next(iter(tests.values())) or test_names.intersection(tests):
+            raise ValueError("Duplicate or ambiguous leaf registration")
+        paths.add(source[0])
+        test_names.update(tests)
+    return leaves
+
 def tooling_paths():
     matrix = json.loads(Path(__file__).with_name("check_contracts.json").read_text(encoding="utf-8"))
     paths = matrix.get("hosted_tooling_paths")
@@ -152,6 +179,13 @@ def wasm_required(changes, root, base, head, head_ref):
                                      and select_mode([change["path"]]) != "docs" for change in changes)
 
 
+
+def docs_required(mode, profile, paths):
+    """Keep docs mandatory except for focused changes without documentation."""
+    return mode != "full" or profile == "full" or any(
+        path.startswith("docs/") or select_mode([path]) == "docs" for path in paths)
+
+
 def parse_changes(diff):
     """Decode --name-status --no-renames -z without losing native path bytes."""
     if not diff:
@@ -163,33 +197,55 @@ def parse_changes(diff):
             for index in range(0, len(fields), 2)]
 
 
-def select_native_profile(changes, root):
-    """Only modified, present, qualified files may narrow hosted native checks."""
-    profiles = hosted_profiles()
+def selected_profiles(changes, root):
+    """Return exact qualified scopes, or an empty list for the full fallback."""
+    profiles = {**hosted_profiles(), **leaf_profiles()}
     paths = [change["path"] for change in changes]
-    if select_mode(paths) == "docs" or not changes:
-        return "full"
+    if not changes or select_mode(paths) == "docs":
+        return []
+    selected = []
     for change in changes:
-        file = Path(root) / change["path"]
-        if change["status"] != "M" or not file.is_file() or file.is_symlink():
-            return "full"
-    for name, profile in profiles.items():
-        qualified = set(profile["paths"])
-        if all(path in qualified or select_mode([path]) == "docs" for path in paths):
-            return name
-    return "full"
+        path = change["path"]
+        if change["status"] != "M" or not present_regular(root, path):
+            return []
+        matches = [name for name, profile in profiles.items() if path in profile["paths"]]
+        if len(matches) > 1:
+            matches = [name for name in matches if name.startswith("leaf-")]
+        if len(matches) > 1:
+            return []
+        if matches:
+            if matches[0] not in selected:
+                selected.append(matches[0])
+        elif select_mode([path]) != "docs":
+            return []
+    return sorted(selected)
 
 
-def profile_outputs(name):
-    """Return safe, owning workflow values from the one hosted registry."""
-    profiles = hosted_profiles()
+def select_native_profile(changes, root):
+    """Keep the existing single-profile API while reporting unions as related."""
+    selected = selected_profiles(changes, root)
+    if len(selected) == 1 and selected[0] in hosted_profiles():
+        return selected[0]
+    return "related" if selected else "full"
+
+
+def profile_outputs(name, related_profiles=None):
+    """Return workflow values from the explicit registry."""
+    profiles = {**hosted_profiles(), **leaf_profiles()}
     if name in {"full", "none"}:
         return {"native_profile": name, "targets": [], "tests": [], "ctest_regex": ""}
-    if name not in profiles:
+    if name == "related":
+        selected = related_profiles
+        if (not isinstance(selected, list) or not selected or any(not isinstance(item, str) or item not in profiles for item in selected)
+                or selected != sorted(set(selected))):
+            raise ValueError("Invalid related profile set")
+    elif name in hosted_profiles():
+        selected = [name]
+    else:
         raise ValueError("Unrecognized native profile")
-    profile = profiles[name]
-    tests = list(profile["test_targets"])
-    targets = list(dict.fromkeys([*profile["required_targets"], *profile["test_targets"].values()]))
+    tests = list(dict.fromkeys(test for item in selected for test in profiles[item]["test_targets"]))
+    targets = list(dict.fromkeys(target for item in selected for target in
+                   [*profiles[item]["required_targets"], *profiles[item]["test_targets"].values()]))
     return {"native_profile": name, "targets": targets, "tests": tests,
             "ctest_regex": "^(" + "|".join(re.escape(test) for test in tests) + ")$"}
 
@@ -200,26 +256,40 @@ def validate_results(needs):
     mode = changes.get("outputs", {}).get("mode")
     if changes.get("result") != "success" or mode not in {"docs", "full", "tooling", "release-metadata"}:
         raise ValueError("Check selection failed or returned an invalid mode")
+    outputs = changes.get("outputs", {})
+    profile = outputs.get("native_profile")
     if mode == "full":
-        profile = changes.get("outputs", {}).get("native_profile")
-        if not isinstance(profile, str) or profile not in {"full", *hosted_profiles()}:
+        if not isinstance(profile, str) or profile not in {"full", "related", *hosted_profiles()}:
             raise ValueError("Check selection returned a missing or invalid native profile")
-    elif mode in {"tooling", "release-metadata"} and changes.get("outputs", {}).get("native_profile") != "none":
+        if profile == "related":
+            try:
+                selected = json.loads(outputs["related_profiles"])
+                expected = profile_outputs("related", selected)
+                if (json.loads(outputs["targets"]) != expected["targets"]
+                        or json.loads(outputs["tests"]) != expected["tests"]
+                        or outputs["ctest_regex"] != expected["ctest_regex"]):
+                    raise ValueError("Related profile outputs do not match registry")
+            except (KeyError, TypeError, json.JSONDecodeError) as error:
+                raise ValueError("Missing or invalid related profile outputs") from error
+    elif mode in {"tooling", "release-metadata"} and profile != "none":
         raise ValueError("Lightweight selection requires native_profile none")
-    required = ("docs", "naming", "smoke") if mode == "full" else ("docs",)
-    for job in required:
+    docs_required = outputs.get("docs_required", "true")
+    if not isinstance(docs_required, str) or docs_required not in {"true", "false"}:
+        raise ValueError("Invalid docs_required output")
+    if docs_required == "false" and (mode != "full" or profile == "full"):
+        raise ValueError("Only focused full-mode checks can skip documentation")
+    for job in ("docs", "naming", "smoke"):
+        required = (job == "docs" and docs_required == "true") or (job != "docs" and mode == "full")
         result = needs.get(job, {}).get("result")
-        if result != "success":
-            raise ValueError(f"Required job {job}: {result!r}")
-    for job in ("naming", "smoke"):
-        if mode != "full" and needs.get(job, {}).get("result") not in {"success", "skipped"}:
-            raise ValueError(f"Unexpected result for {job}")
+        if result != "success" and (required or result != "skipped"):
+            raise ValueError(f"Invalid result for {job}: {result!r}")
+
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    select = commands.add_parser("select", help="Choose hosted checks from the complete base...head Git diff", description="Selects docs, full, tooling, or strictly validated release-metadata. Reads Git and file status. Prints mode/native_profile, targets/tests JSON arrays and anchored ctest_regex; appends outputs/summary to GITHUB_OUTPUT/GITHUB_STEP_SUMMARY when set. Exit 0 on success, nonzero on Git or output failure.")
+    select = commands.add_parser("select", help="Choose hosted checks from the complete base...head Git diff", description="Selects docs, full, tooling, or strictly validated release-metadata. Reads Git and file status. Prints mode/native_profile, related_profiles/targets/tests JSON arrays, docs_required and anchored ctest_regex; appends outputs/summary to GITHUB_OUTPUT/GITHUB_STEP_SUMMARY when set. Exit 0 on success, nonzero on Git or output failure.")
     select.add_argument("--base", required=True, help="Existing base Git revision; compare using its merge base with head")
     select.add_argument("--head", required=True, help="Existing candidate Git revision")
     select.add_argument("--head-ref", default=os.environ.get("GITHUB_HEAD_REF", ""), help="PR head branch (default: GITHUB_HEAD_REF, otherwise empty)")
@@ -249,23 +319,27 @@ def main():
     changes = parse_changes(diff)
     paths = [change["path"] for change in changes]
     mode = select_hosted_mode(changes, Path.cwd(), args.base, args.head, args.head_ref)
-    native = profile_outputs("none" if mode in {"tooling", "release-metadata"} else select_native_profile(changes, Path.cwd()))
+    selected = selected_profiles(changes, Path.cwd())
+    name = "none" if mode in {"tooling", "release-metadata"} else select_native_profile(changes, Path.cwd())
+    native = profile_outputs(name, selected if name == "related" else None)
     if mode == "docs":
         reason = "Every changed path is recognized documentation"
     elif mode == "tooling":
         reason = "Only modified, present, explicitly allowlisted CI tooling files changed"
     elif mode == "release-metadata":
         reason = "Exact official single-commit release preparation validated"
-    elif native["native_profile"] in hosted_profiles():
+    elif native["native_profile"] in {"related", *hosted_profiles()}:
         reason = f"Only modified, present {native['native_profile']} and recognized documentation files changed"
     else:
         reason = "Unqualified paths, statuses, missing files, or an empty diff require all native checks"
     selection = {"mode": mode, "reason": reason, "paths": paths, **native,
-                 "wasm_required": wasm_required(changes, Path.cwd(), args.base, args.head, args.head_ref)}
+                 "wasm_required": wasm_required(changes, Path.cwd(), args.base, args.head, args.head_ref),
+                 "related_profiles": selected if name not in {"full", "none"} else [],
+                 "docs_required": docs_required(mode, name, paths)}
     print(json.dumps(selection))
     if os.environ.get("GITHUB_OUTPUT"):
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
-            for key in ("mode", "native_profile", "targets", "tests", "ctest_regex", "wasm_required"):
+            for key in ("mode", "native_profile", "targets", "tests", "ctest_regex", "wasm_required", "related_profiles", "docs_required"):
                 value = selection[key]
                 if isinstance(value, list):
                     value = json.dumps(value, separators=(",", ":"))

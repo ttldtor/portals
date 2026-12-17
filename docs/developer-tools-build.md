@@ -527,17 +527,42 @@ CTest default remains 30 seconds; Linux, other configurations and other tests
 retain their properties. Failed earlier runs remain failed and are not
 silently retried. See the [release qualification policy](releasing.md).
 
-#### SIXEL test-only changes
+#### Related test and guide changes
 
-`sixel-tests` admits only modifications to existing `tests/sixel.cpp`, optionally
-with recognized documentation changes. It builds `portals_core`, `portals_sixel`,
-`portals_consumer` and `portals_sixel_test` on Windows MSVC and Linux GCC Debug,
-then runs the entire `portals.sixel` CTest and the separate consumer executable.
-The configured CTest name set is checked exactly, with the existing timeout.
-Renderer implementation, public header, CMake, unknown or mixed native paths,
-added/deleted files and missing/symlinked files retain full native checks.
-Release qualification keeps its full matrix. No performance gain is inferred
-from selecting fewer unrelated test targets.
+Small means a qualified dependency scope, not a line-count threshold. The
+`hosted_leaf_profiles` registry lists existing standalone C++ test sources and
+finite executable guide examples. Only modifications to present regular files
+qualify. Each entry selects its entire registered CTest suite and corresponding
+executable; CMake builds the executable's dependencies. Several qualified scopes
+are combined into one `related` plan. This does not build every example, the
+relocated SDK consumer suite, or the standalone source consumer.
+
+The existing `sixel-tests` profile builds the encoder test and its dependencies,
+then runs the whole `portals.sixel` CTest. Test-only file-dialog edits use leaf
+profiles; production file-dialog edits retain their broader qualified contract
+and in-tree consumer. A consumer runs only when explicitly selected as a target.
+
+The workflow verifies target existence, every source's target owners and CTest
+registrations from the actual CMake File API on each platform before building.
+After building it additionally verifies each CTest executable against the target
+artifact. A profile cannot silently acquire an unrelated fixture or test
+dependency. Included `.cpp` sources are shared; unresolved macro includes prevent
+standalone-source qualification. Full native CI audits every registry entry in the same build.
+
+Pure focused native changes set `docs_required=false`; recognized documentation
+changes retain strict EN/RU docs and links. Naming remains dependency-based for
+changed C++ sources, not a whole-project pass for a leaf edit. Its unsafe/unknown
+input fallback stays full. Shared headers, CMake, toolchains, unknown scopes,
+added/deleted files and invalid/missing/symlinked inputs retain full checks.
+Release qualification retains its complete matrix and installed SDK checks.
+
+The selector emits `related_profiles` as a JSON list alongside exact targets,
+tests and anchored regex. The gate rejects incomplete or inconsistent unions,
+failed/cancelled selected jobs and skipping required docs. The internal
+`tools/ci/native_selection.py` helpers are called by the workflow; they configure
+no projects, compile nothing and raise on missing or inconsistent evidence.
+Their regression fixtures are in `tools/ci/test_native_selection.py`.
+Selecting fewer targets does not establish a measured performance improvement.
 
 ### Validate results
 
@@ -561,7 +586,7 @@ sets the variable for its gate step from `toJSON(needs)`.
 | `changes.result` | `success` |
 | `changes.outputs.mode` | `docs`, `tooling`, `release-metadata` or `full` |
 | `changes.outputs.native_profile` in `full` mode | `full` or a qualified profile in the hosted registry |
-| `docs.result` | `success` in every mode |
+| `docs.result` | `success`, or `skipped` only for a qualified focused native plan with `docs_required=false` |
 | `naming.result`, `smoke.result` in `full` mode | Both `success` |
 | `naming.result`, `smoke.result` in `docs`, `tooling`, `release-metadata` | Each `success` or `skipped` |
 
