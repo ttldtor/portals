@@ -10,6 +10,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 from unittest.mock import patch
 
@@ -317,6 +318,85 @@ class NativeProfileTests(unittest.TestCase):
         self.assertEqual(output["mode"], "full")
         self.assertEqual(set(output["paths"]),
                          {"src/widgets/ui_file_dialog.cpp", "docs/output=spoof.md"})
+
+
+
+class FileDialogQualificationPolicyTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.root = Path(self.directory.name)
+        self.sequence = 0
+        root = Path(__file__).resolve().parents[2]
+        self.workflow = (root / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        step = self.workflow.split("- name: Set the Windows Debug file-dialog qualification budget\n", 1)[1].split("- name:", 1)[0]
+        script = re.search(r"@'\n(.*?)\n[ ]*'@ \| Set-Content", step, re.DOTALL)
+        self.assertIsNotNone(script)
+        self.policy = self.root / "policy.cmake"
+        self.policy.write_text(textwrap.dedent(script.group(1)), encoding="utf-8")
+
+    def configure(self, system="Windows", configuration="Debug", budget="120", source_timeout="30", with_ui=True):
+        self.sequence += 1
+        source = self.root / f"source-{self.sequence}"
+        build = self.root / f"build-{self.sequence}"
+        source.mkdir()
+        registration = (f'add_test(NAME portals.ui-file-dialog COMMAND "${{CMAKE_COMMAND}}" -E true)\n'
+                        f'set_tests_properties(portals.ui-file-dialog PROPERTIES TIMEOUT {source_timeout})\n') if with_ui else ""
+        (source / "CMakeLists.txt").write_text(
+            'cmake_minimum_required(VERSION 3.24)\nproject(Portals LANGUAGES NONE)\nenable_testing()\n'
+            + registration + 'add_test(NAME unrelated COMMAND "${CMAKE_COMMAND}" -E true)\n'
+            + 'set_tests_properties(unrelated PROPERTIES TIMEOUT 17)\n', encoding="utf-8")
+        args = ["cmake", "-S", str(source), "-B", str(build), "-G", "Ninja",
+                f"-DCMAKE_SYSTEM_NAME={system}", f"-DCMAKE_BUILD_TYPE={configuration}"]
+        environment = dict(os.environ, FILE_DIALOG_QUALIFICATION_TIMEOUT=budget)
+        baseline = subprocess.run(args + ["-DCMAKE_PROJECT_Portals_INCLUDE="], env=environment,
+                                  text=True, capture_output=True)
+        self.assertEqual(baseline.returncode, 0, baseline.stdout + baseline.stderr)
+        before = self.inventory(build)
+        result = subprocess.run(args + [f"-DCMAKE_PROJECT_Portals_INCLUDE={self.policy}"], env=environment,
+                                text=True, capture_output=True)
+        return result, build, before
+
+    def inventory(self, build):
+        inventory = json.loads(subprocess.check_output(
+            ["ctest", "--test-dir", str(build), "--show-only=json-v1"], text=True))
+        return {test["name"]: {value["name"]: value["value"] for value in test["properties"]}
+                for test in inventory["tests"]}
+
+    def test_only_complete_ui_test_budget_changes(self):
+        result, build, before = self.configure()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        before["portals.ui-file-dialog"]["TIMEOUT"] = 120
+        self.assertEqual(self.inventory(build), before)
+
+    def test_wrong_platform_and_configuration_fail_closed(self):
+        for system, configuration in (("Linux", "Debug"), ("Windows", "Release")):
+            with self.subTest(system=system, configuration=configuration):
+                result, _, _ = self.configure(system=system, configuration=configuration)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("requires Windows Debug", result.stdout + result.stderr)
+
+    def test_invalid_budget_and_unexpected_registration_fail_closed(self):
+        for budget in ("", "0", "-1", "inf", "120;other"):
+            with self.subTest(budget=budget):
+                result, _, _ = self.configure(budget=budget)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("must be positive seconds", result.stdout + result.stderr)
+        for options in ({"source_timeout": "31"}, {"with_ui": False}):
+            with self.subTest(options=options):
+                result, _, _ = self.configure(**options)
+                self.assertNotEqual(result.returncode, 0)
+
+    def test_workflow_scope_and_release_budget_agree(self):
+        root = Path(__file__).resolve().parents[2]
+        release = (root / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        pattern = r"FILE_DIALOG_QUALIFICATION_TIMEOUT: '([1-9][0-9]*)'"
+        self.assertEqual(re.search(pattern, self.workflow).group(1), re.search(pattern, release).group(1))
+        for name in ("Set the Windows Debug file-dialog qualification budget", "Verify the effective Windows Debug file-dialog timeout"):
+            step = self.workflow.split(f"- name: {name}\n", 1)[1].split("- name:", 1)[0]
+            self.assertIn("if: runner.os == 'Windows' && matrix.preset == 'windows-msvc-debug'", step)
+        self.assertIn("'-DPORTALS_PACKAGE_TEST_TIMEOUT=1200'", self.workflow)
+        self.assertIn("'-DCMAKE_PROJECT_Portals_INCLUDE=' + os.environ['CI_TEST_POLICY']", self.workflow)
 
 
 def results(mode="docs", changes="success", docs="success",

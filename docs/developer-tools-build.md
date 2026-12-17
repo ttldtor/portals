@@ -513,6 +513,20 @@ with two jobs; phase receipts are evidence of that run and do not establish
 coverage of omitted tests. This profile is an implementation candidate;
 no timing improvement is claimed before measured hosted runs.
 
+#### Windows Debug file-dialog qualification budget
+
+Hosted Windows Debug PR checks reuse the existing release qualification budget
+of 120 seconds for the complete `portals.ui-file-dialog` CTest. Its native
+19,501-name fixture includes filesystem setup and cleanup as well as all
+45 UI cases; the source checkout's aggregate 30-second budget has timed out
+on hosted Windows during this file work. This changes neither the assertions
+nor the library's memory limits or SDK compiler flags.
+
+The workflow verifies the effective property before building. The source
+CTest default remains 30 seconds; Linux, other configurations and other tests
+retain their properties. Failed earlier runs remain failed and are not
+silently retried. See the [release qualification policy](releasing.md).
+
 #### SIXEL test-only changes
 
 `sixel-tests` admits only modifications to existing `tests/sixel.cpp`, optionally
