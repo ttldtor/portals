@@ -6,6 +6,7 @@
 #include <portals/model_position.hpp>
 #include <portals/raster.hpp>
 
+#include <array>
 #include <condition_variable>
 #include <optional>
 #include <string_view>
@@ -64,6 +65,65 @@ enum class MixedSpanPolicy {
   CLUSTER_FIRST      ///< Apply the first scalar's style/link to the complete grapheme; anchors remain strict.
 };
 
+/** @brief Scalar visible-column identity from one committed table row; retains no source owner. */
+struct MixedTableWindow {
+  RowId block;                  ///< Canonical source table-row block.
+  std::uint64_t firstColumn{};  ///< Zero-based first visible column.
+  std::uint64_t totalColumns{}; ///< All available columns, including hidden windows.
+  std::uint8_t cellCount{};     ///< Visible consecutive columns.
+  bool operator==(const MixedTableWindow &) const noexcept = default; ///< @return Exact window equality.
+};
+
+/** @brief One provider-qualified semantic cell restart in an original table row.
+ * The cursor starts exactly at begin in the same canonical row namespace/revision.
+ * Unlike an arbitrary bookmark, the cell start proves a new grapheme, word and tab
+ * context. Reads retain the original block and offsets, and must not emit a table
+ * descriptor again or claim blockEnd at end unless end is the actual row end.
+ */
+struct MixedTableCell {
+  std::uint64_t begin{}; ///< Inclusive canonical row byte boundary.
+  std::uint64_t end{};   ///< Exclusive canonical row byte boundary; empty cells are permitted.
+  SourceCursor start;    ///< Provider-qualified raw stream cursor at begin; ignored for an empty cell.
+  MixedParagraphAlignment alignment{MixedParagraphAlignment::LEFT}; ///< Authored horizontal cell alignment.
+  std::uint32_t preferredCells{8}; ///< Positive preferred width; projection may narrow it to fit.
+  bool operator==(const MixedTableCell &) const noexcept = default; ///< @return Exact descriptor equality.
+};
+
+/** @brief Bounded visible column window of a semantic table row.
+ * A descriptor is published as empty text at byte zero with blockEnd=true and no
+ * spans. sourceBytes declares its original canonical extent; it is not an empty
+ * source paragraph. Raw cell cursors read canonical bytes through the same source.
+ * All retained metadata is inline and charged with the enclosing source page.
+ */
+struct MixedTableRow {
+  static constexpr std::size_t MAX_VISIBLE_CELLS = 16; ///< Maximum simultaneously decoded columns, never total columns.
+  std::uint64_t sourceBytes{};                         ///< Full canonical row extent, including nonrendered separators.
+  std::uint64_t totalColumns{};                        ///< Total columns available through provider-selected windows.
+  std::uint64_t firstColumn{};                         ///< Zero-based first represented column.
+  std::uint8_t cellCount{};                            ///< Positive used prefix of cells.
+  bool header{};                                       ///< Emit a display-only header divider after this row.
+  std::array<MixedTableCell, MAX_VISIBLE_CELLS> cells; ///< Ordered canonical cell ranges in this column window.
+  SourceCursor nextRowCursor;             ///< Continuation after this complete row, independent of raw cell reads.
+  SourceEdge edgeAfter{SourceEdge::MORE}; ///< Edge proven immediately after the descriptor row.
+  bool operator==(const MixedTableRow &) const noexcept = default; ///< @return Exact descriptor equality.
+};
+
+/** @brief Owning structural hints copied into each structured source page arena.
+ * Ordinary paragraphs omit this record. Geometry and decoration never change canonical bytes.
+ */
+struct MixedParagraphStructure {
+  static constexpr std::size_t MAX_QUOTE_DEPTH = 256;        ///< Maximum represented quote nesting.
+  std::array<std::uint32_t, MAX_QUOTE_DEPTH> quoteIndents{}; ///< List-only inset before each quote level.
+  std::uint32_t firstLineMarkerOffset{};                     ///< Marker start in the combined quote/list gutter.
+  std::uint32_t quoteDepth{};             ///< Display-only quote bars, clamped to leave readable content cells.
+  std::uint32_t contentIndent{};          ///< Fixed-cell content inset after quote bars; clamped at narrow widths.
+  std::array<char, 32> firstLineMarker{}; ///< Owning printable ASCII list marker, never part of source bytes.
+  std::uint8_t markerBytes{};             ///< Used prefix of firstLineMarker; must fit contentIndent and the array.
+  std::optional<MixedTableRow> table;     ///< Semantic table descriptor; absent for ordinary or raw-cell text.
+  bool markSoftWrap{};                    ///< Reserve a two-cell gutter and mark only PREFORMATTED soft continuations.
+  bool operator==(const MixedParagraphStructure &) const noexcept = default; ///< @return Exact structural equality.
+};
+
 /** @brief Owning paragraph geometry, copied without allocating or laying out source text.
  * Insets are finite fractions of viewport width, clamped to[-1,1] before nearest-integer rounding.
  * Negative left/right requests become zero; firstLineIndent may produce a hanging indent.
@@ -99,6 +159,7 @@ struct MixedTextFragment {
   CellStyle style;                      ///< Base complete style for otherwise unstyled bytes.
   bool blockEnd{};                      ///< Definitive logical end immediately after these bytes.
   MixedParagraphFormat format{};        ///< Fixed for every fragment of the logical block, including its empty end.
+  const MixedParagraphStructure *structure{}; ///< Slice-arena borrow; valid through the owning source slice.
 };
 
 /** @brief Immutable image owner published as one logical block. */
@@ -170,6 +231,18 @@ public:
   std::expected<void, SourceError> text(RowId block, std::uint64_t offset, std::string_view bytes, bool blockEnd,
                                         std::span<const MixedTextSpan> spans = {}, CellStyle style = {},
                                         MixedParagraphFormat format = {});
+  /** @brief Copy one text fragment together with optional owning structural hints.
+   * @param block Stable source text block. @param offset Canonical first byte.
+   * @param bytes Borrowed UTF-8 bytes copied into the slice. @param blockEnd Actual block end.
+   * @param spans Fragment-relative source styles and links. @param style Fallback source style.
+   * @param format Unchanging paragraph geometry and wrap policy.
+   * @param structure Optional borrowed metadata, validated and copied into the slice arena.
+   * @return Success or a sticky validation/capacity/allocation error; never publishes partial state.
+   */
+  std::expected<void, SourceError> structuredText(RowId block, std::uint64_t offset, std::string_view bytes,
+                                                  bool blockEnd, std::span<const MixedTextSpan> spans, CellStyle style,
+                                                  MixedParagraphFormat format,
+                                                  const MixedParagraphStructure *structure);
   /** @param block Stable image block ID. @param image Immutable fully accounted image handle.
    * @return Success or a sticky error; foreign/unbudgeted image roots are rejected.
    */

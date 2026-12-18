@@ -87,6 +87,47 @@ bool validOptions(const MixedDocumentOptions &options) noexcept {
          options.maxParagraphSpacingRows <= static_cast<std::uint32_t>(std::numeric_limits<std::int32_t>::max());
 }
 
+bool valid(const MixedTableRow &table, SourceStamp stamp) noexcept {
+  if (!table.cellCount || table.cellCount > table.cells.size() || table.firstColumn >= table.totalColumns ||
+      table.cellCount > table.totalColumns - table.firstColumn || table.nextRowCursor.source != stamp ||
+      (table.edgeAfter != SourceEdge::MORE && table.edgeAfter != SourceEdge::FINAL_END)) {
+    return false;
+  }
+
+  std::uint64_t previousEnd{};
+
+  for (std::size_t index = 0; index < table.cellCount; ++index) {
+    const auto &cell = table.cells[index];
+
+    if (cell.begin < previousEnd || cell.begin > cell.end || cell.end > table.sourceBytes ||
+        (!(cell.begin == cell.end) && cell.start.source != stamp) || !cell.preferredCells ||
+        cell.alignment < MixedParagraphAlignment::LEFT || cell.alignment > MixedParagraphAlignment::JUSTIFY) {
+      return false;
+    }
+
+    previousEnd = cell.end;
+  }
+
+  return true;
+}
+
+bool valid(const MixedParagraphStructure &format) noexcept {
+  if (format.quoteDepth > format.quoteIndents.size() ||
+      !std::is_sorted(format.quoteIndents.begin(), format.quoteIndents.begin() + format.quoteDepth) ||
+      (format.quoteDepth && format.quoteIndents[format.quoteDepth - 1] > format.contentIndent) ||
+      (format.markerBytes && static_cast<std::uint64_t>(format.firstLineMarkerOffset) + format.markerBytes >
+                               static_cast<std::uint64_t>(format.contentIndent) + format.quoteDepth * 2) ||
+      format.markerBytes > format.firstLineMarker.size() || format.markerBytes > format.contentIndent ||
+      !std::all_of(format.firstLineMarker.begin(), format.firstLineMarker.begin() + format.markerBytes,
+                   [](unsigned char ch) {
+                     return ch >= 0x20 && ch <= 0x7e;
+                   })) {
+    return false;
+  }
+
+  return true;
+}
+
 bool valid(const MixedParagraphFormat &format) noexcept {
   return format.wrap >= MixedParagraphWrap::GRAPHEME && format.wrap <= MixedParagraphWrap::PREFORMATTED &&
          format.alignment >= MixedParagraphAlignment::LEFT && format.alignment <= MixedParagraphAlignment::JUSTIFY &&
@@ -154,11 +195,22 @@ std::expected<void, SourceError> MixedSliceBuilder::fail(SourceError error) noex
 std::expected<void, SourceError> MixedSliceBuilder::text(RowId block, std::uint64_t offset, std::string_view bytes,
                                                          bool blockEnd, std::span<const MixedTextSpan> spans,
                                                          CellStyle style, MixedParagraphFormat format) {
+  return structuredText(block, offset, bytes, blockEnd, spans, style, format, nullptr);
+}
+
+std::expected<void, SourceError> MixedSliceBuilder::structuredText(RowId block, std::uint64_t offset,
+                                                                   std::string_view bytes, bool blockEnd,
+                                                                   std::span<const MixedTextSpan> spans,
+                                                                   CellStyle style, MixedParagraphFormat format,
+                                                                   const MixedParagraphStructure *structure) {
   if (error_) {
     return std::unexpected(*error_);
   }
 
-  if (!valid(block) || !valid(format) || bytes.size() > MAX_OFFSET - offset || (bytes.empty() && !blockEnd)) {
+  if (!valid(block) || !valid(format) || bytes.size() > MAX_OFFSET - offset || (bytes.empty() && !blockEnd) ||
+      (structure &&
+       (!valid(*structure) || (structure->table && (offset || !bytes.empty() || !blockEnd || !spans.empty() ||
+                                                    !valid(*structure->table, data_.request.resource.identity)))))) {
     return fail(SourceError::INVALID_ARGUMENT);
   }
 
@@ -174,7 +226,9 @@ std::expected<void, SourceError> MixedSliceBuilder::text(RowId block, std::uint6
   if (data_.count) {
     const auto previous = std::get_if<MixedTextFragment>(data_.fragments + data_.count - 1);
 
-    if (previous && previous->block == block && previous->format != format) {
+    if (previous && previous->block == block &&
+        (previous->format != format || bool(previous->structure) != bool(structure) ||
+         (structure && *previous->structure != *structure))) {
       return fail(SourceError::INVALID_REPLY);
     }
   }
@@ -209,7 +263,16 @@ std::expected<void, SourceError> MixedSliceBuilder::text(RowId block, std::uint6
     }
 
     const auto copied = bytes.empty() ? std::string_view{} : std::string_view(copiedBytes, bytes.size());
-    const MixedTextFragment text{block, offset, copied, {copiedSpans, spans.size()}, style, blockEnd, format};
+    MixedParagraphStructure *copiedStructure{};
+
+    if (structure) {
+      copiedStructure = static_cast<MixedParagraphStructure *>(
+        data_.arena->allocate(sizeof(MixedParagraphStructure), alignof(MixedParagraphStructure)));
+      std::construct_at(copiedStructure, *structure);
+    }
+
+    const MixedTextFragment text{block, offset,   copied, {copiedSpans, spans.size()},
+                                 style, blockEnd, format, copiedStructure};
 
     std::construct_at(data_.fragments + data_.count, text);
     ++data_.count;

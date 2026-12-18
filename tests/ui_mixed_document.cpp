@@ -2425,3 +2425,50 @@ TEST_CASE("old two-column EOF does not constrain a pending resized projection") 
   CHECK(status.effectiveColumnCount == 2);
   CHECK(f.frame()->intent.viewport == CellSize{7, 8});
 }
+
+TEST_CASE("visible table status uses only the accepted current-revision frame without source reads") {
+  Fixture f;
+
+  f.settle();
+
+  const auto accepted = f.frame();
+
+  REQUIRE(accepted);
+
+  auto reservation = take(f.budget->reserve({16 * 1024, 0, 0, 0}));
+  auto tableFrame = std::make_shared<detail::MixedProjectionFrame>();
+
+  tableFrame->credit = std::move(reservation);
+  tableFrame->intent = accepted->intent;
+  tableFrame->rows = accepted->rows;
+
+  bool inserted{};
+
+  for (auto &row : tableFrame->rows) {
+    if (auto *text = std::get_if<detail::MixedProjectionTextRow>(&row)) {
+      text->table = MixedTableWindow{text->block, 3, 20, 2};
+      inserted = true;
+      break;
+    }
+  }
+
+  REQUIRE(inserted);
+  take(f.app->tree().edit(f.node, [&](MixedDocumentView &view) {
+    detail::MixedViewAccess::state(view).frame = tableFrame;
+  }));
+
+  const auto reads = f.provider->reads.load();
+  const auto status = take(mixedDocumentViewStatus(f.app->tree(), f.node));
+
+  REQUIRE(status.table);
+  CHECK(status.table->firstColumn == 3);
+  CHECK(status.table->totalColumns == 20);
+  CHECK(status.table->cellCount == 2);
+  CHECK(f.provider->reads == reads);
+
+  take(f.app->tree().edit(f.node, [](MixedDocumentView &view) {
+    ++detail::MixedViewAccess::state(view).status.revision;
+  }));
+  CHECK_FALSE(take(mixedDocumentViewStatus(f.app->tree(), f.node)).table);
+  CHECK(f.provider->reads == reads);
+}

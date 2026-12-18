@@ -29,11 +29,13 @@ struct BookBlock {
   CellStyle style;
   std::optional<std::pair<std::size_t, std::size_t>> styled;
   MixedParagraphFormat format;
+  std::optional<MixedParagraphStructure> structure;
 };
 
 class Book final : public MixedDocumentProvider {
   // Declared before all backing storage so final credit release follows its destruction.
   SourceCredit credit_;
+  SourceCredit textCredit_;
   std::shared_ptr<SourceBudget> root_;
 
 public:
@@ -46,6 +48,16 @@ public:
 
     credit_ = std::move(*reserved);
     blocks.reserve(8);
+  }
+
+  void admitText(std::size_t bytes) {
+    auto reserved = root_->reserve({bytes, 0, 0, 0});
+
+    if (!reserved) {
+      throw std::bad_alloc();
+    }
+
+    textCredit_ = std::move(*reserved);
   }
 
   std::shared_ptr<SourceBudget> budget() const noexcept override {
@@ -71,6 +83,10 @@ public:
     auto index = command.start.kind == SourceAnchorKind::ENTRY ? std::uint64_t{} : command.start.cursor.token[0];
     auto offset = command.start.kind == SourceAnchorKind::ENTRY ? std::uint64_t{} : command.start.cursor.token[1];
 
+    const bool rawCell = (index & (std::uint64_t{1} << 63)) != 0;
+
+    index &= ~(std::uint64_t{1} << 63);
+
     if (cycle) {
       const auto selected = index == 1 ? std::uint64_t{1} : std::uint64_t{};
       const auto appended = out.text({selected + 1, 1}, 0, selected ? "b" : "a", true);
@@ -89,8 +105,31 @@ public:
     while (index < blocks.size() && out.remainingFragments()) {
       const auto &block = blocks[static_cast<std::size_t>(index)];
 
+      if (rawCell && rawImage.valid()) {
+        const auto appended = out.image(block.id, rawImage);
+
+        if (!appended) {
+          return std::unexpected(appended.error());
+        }
+
+        return MixedReadResult{{command.revision.source, {index + 1, 0}}, SourceEdge::FINAL_END};
+      }
+
       if (block.image.valid()) {
         auto appended = out.image(block.id, block.image);
+
+        if (!appended) {
+          return std::unexpected(appended.error());
+        }
+
+        ++index;
+        offset = 0;
+        continue;
+      }
+
+      if (block.structure && block.structure->table && !rawCell) {
+        const auto appended =
+          out.structuredText(block.id, 0, {}, true, {}, block.style, block.format, &*block.structure);
 
         if (!appended) {
           return std::unexpected(appended.error());
@@ -113,8 +152,14 @@ public:
       }
 
       const auto end = static_cast<std::size_t>(offset) + count;
-      const auto finished = end == block.text.size() && (!emptyEnd || !count);
+      const auto finished = (end == block.text.size() && (!emptyEnd || !count)) || (rawCell && rawPrematureEnd);
       auto format = block.format;
+
+      const auto *structure = !rawCell && block.structure ? &*block.structure : nullptr;
+
+      if (rawCell && rawPolicyChange && offset) {
+        format.spanPolicy = MixedSpanPolicy::CLUSTER_FIRST;
+      }
 
       if (mismatchedEnd && !count) {
         format.alignment = MixedParagraphAlignment::RIGHT;
@@ -132,8 +177,14 @@ public:
         selected = spans;
       }
 
-      auto appended = out.text(block.id, offset, std::string_view(block.text).substr(offset, count), finished, selected,
-                               block.style, format);
+      auto id = block.id;
+
+      if (rawCell && rawWrongBlock) {
+        ++id.value;
+      }
+
+      auto appended = out.structuredText(id, offset, std::string_view(block.text).substr(offset, count), finished,
+                                         selected, block.style, format, structure);
 
       if (!appended) {
         return std::unexpected(appended.error());
@@ -147,7 +198,7 @@ public:
       }
     }
 
-    return MixedReadResult{{command.revision.source, {index, offset}},
+    return MixedReadResult{{command.revision.source, {rawCell ? index | (std::uint64_t{1} << 63) : index, offset}},
                            index == blocks.size() ? temporary ? SourceEdge::TEMPORARY_TAIL : SourceEdge::FINAL_END
                                                   : SourceEdge::MORE};
   }
@@ -204,6 +255,10 @@ public:
   bool origin{true};
   bool temporary{};
   bool cycle{};
+  bool rawWrongBlock{};
+  bool rawPrematureEnd{};
+  bool rawPolicyChange{};
+  RasterImage rawImage;
   bool emptyEnd{};
   bool mismatchedEnd{};
   bool mismatchedBackgroundEnd{};
@@ -952,6 +1007,319 @@ void wordParagraphsAndOriginalPositions() {
 
   check(textRows(last) == std::vector<std::string>{"last"},
         "WORD EOF after LF did not resolve to the final content row");
+}
+
+void ordinarySourcePageCapacityRemainsCompact() {
+  Fixture fixture;
+  MixedDocumentOptions options;
+
+  options.pageBytes = 16 * 1024;
+  options.maxFragments = 8;
+  options.maxTextBytes = 14;
+  options.maxSpans = 4;
+
+  auto compact = MixedDocumentSource::create(fixture.book, fixture.root, options);
+  auto defaults = MixedDocumentSource::create(fixture.book, fixture.root);
+
+  check(compact.has_value(), "optional structures enlarged every ordinary fragment beyond compact source pages");
+  check(defaults.has_value(), "structural hints invalidated default source page capacities");
+}
+
+void tableRowsStreamCellsWithOriginalOffsets() {
+  Fixture fixture;
+  MixedParagraphFormat format;
+  MixedParagraphStructure structure;
+
+  format.wrap = MixedParagraphWrap::WORD;
+  structure.table.emplace();
+  structure.table->sourceBytes = 22;
+  structure.table->totalColumns = 3;
+  structure.table->cellCount = 3;
+  structure.table->cells[0].begin = 0;
+  structure.table->cells[0].end = 13;
+  structure.table->cells[1].begin = 16;
+  structure.table->cells[1].end = 18;
+  structure.table->cells[1].alignment = MixedParagraphAlignment::RIGHT;
+  structure.table->cells[2].begin = 21;
+  structure.table->cells[2].end = 22;
+  structure.table->cells[2].alignment = MixedParagraphAlignment::CENTER;
+  fixture.book->chunk = 1;
+  fixture.book->blocks.push_back({{1, 1}, "one two three | 42 | x", {}, {}, {}, format, structure});
+  fixture.mount();
+
+  auto &table = *fixture.book->blocks[0].structure->table;
+
+  table.sourceBytes = fixture.book->blocks[0].text.size();
+  table.cells[0].end = 13;
+  table.cells[1].begin = 16;
+  table.cells[1].end = 18;
+  table.cells[2].begin = 21;
+  table.cells[2].end = 22;
+
+  for (auto &cell : table.cells) {
+    cell.start = {fixture.source->resource().identity, {std::uint64_t{1} << 63, cell.begin}};
+  }
+
+  table.nextRowCursor = {fixture.source->resource().identity, {1, 0}};
+  table.edgeAfter = SourceEdge::FINAL_END;
+
+  auto result = project(fixture, fixture.intent({22, 8}));
+
+  check(result.frame && (*result.frame)->rows.size() == 3, "table cells did not wrap independently in one visual row");
+
+  if (result.frame && !(*result.frame)->rows.empty()) {
+    const auto &row = std::get<MixedProjectionTextRow>((*result.frame)->rows.front());
+
+    check(row.runs.size() >= 3 && row.runs[1].column == 12 && row.runs[2].column == 18,
+          "table authored cell alignment or column geometry was lost");
+    check(row.sourceRuns.size() >= 3 && row.sourceRuns.back().sourceBegin == 21,
+          "composed table maps changed canonical row byte coordinates");
+  }
+}
+
+void tableCellSemanticBoundariesAndFailures() {
+  for (int mode = 0; mode < 5; ++mode) {
+    Fixture fixture;
+    MixedParagraphFormat format;
+    MixedParagraphStructure structure;
+
+    format.wrap = MixedParagraphWrap::WORD;
+    structure.table.emplace();
+    structure.table->sourceBytes = 9;
+    structure.table->totalColumns = 2;
+    structure.table->cellCount = 2;
+    structure.table->cells[0].end = 4;
+    structure.table->cells[1].begin = 7;
+    structure.table->cells[1].end = 9;
+    fixture.book->chunk = 1;
+    fixture.book->blocks.push_back({{1, 1}, "abcd | \xcc\x81", {}, {}, {}, format, structure});
+    fixture.book->rawWrongBlock = mode == 1;
+    fixture.book->rawPrematureEnd = mode == 2;
+    fixture.book->rawPolicyChange = mode == 3;
+
+    if (mode == 4) {
+      fixture.book->rawImage = fixture.image(1, 1);
+    }
+
+    fixture.mount();
+
+    auto &table = *fixture.book->blocks[0].structure->table;
+
+    for (auto &cell : table.cells) {
+      cell.start = {fixture.source->resource().identity, {std::uint64_t{1} << 63, cell.begin}};
+    }
+
+    table.nextRowCursor = {fixture.source->resource().identity, {1, 0}};
+    table.edgeAfter = SourceEdge::FINAL_END;
+
+    auto result = project(fixture, fixture.intent({16, 8}));
+
+    if (mode) {
+      check(!result.frame && result.frame.error() == SourceError::INVALID_REPLY,
+            "table raw cell accepted wrong block, premature end, changed span policy or image");
+      continue;
+    }
+
+    check(result.frame && (*result.frame)->rows.size() == 1, "semantic table cells failed to produce one row");
+
+    if (result.frame && !(*result.frame)->rows.empty()) {
+      const auto &row = std::get<MixedProjectionTextRow>((*result.frame)->rows.front());
+
+      // The projector displays unsupported standalone clusters as '?'; the
+      // canonical combining bytes remain represented by their original source map.
+      check(row.runs.size() == 2 && row.runs[0].isolatedText && row.runs[1].isolatedText &&
+              row.runs[0].isolatedText != row.runs[1].isolatedText && row.runs[1].first == 0 &&
+              row.runs[0].isolatedText->bytes() == "abcd" && row.runs[1].isolatedText->bytes() == "?" &&
+              row.runs[1].isolatedText->graphemes().size() == 1 && !row.sourceRuns.empty() &&
+              row.sourceRuns.back().sourceBegin == 7 && row.sourceRuns.back().sourceEnd == 9 &&
+              row.sourceRuns.back().renderedBegin == 4 && row.sourceRuns.back().renderedEnd == 5,
+            "cross-cell composition changed the standalone-mark footprint or lost its canonical source bytes");
+    }
+  }
+}
+
+void tableBoundaryAnchorsAvoidLongNeighborAndDividers() {
+  constexpr std::size_t LONG_CELL_BYTES = 1024 * 1024;
+
+  for (const bool emptyFirst : {true, false}) {
+    Fixture fixture;
+    MixedParagraphFormat format;
+    MixedParagraphStructure structure;
+
+    fixture.book->admitText(LONG_CELL_BYTES + 4096);
+    fixture.book->chunk = 4096;
+
+    const std::string prefix = emptyFirst ? " | " : "ok | ";
+    std::string bytes = prefix + std::string(LONG_CELL_BYTES, 'x');
+
+    structure.table.emplace();
+    structure.table->sourceBytes = bytes.size();
+    structure.table->totalColumns = 2;
+    structure.table->cellCount = 2;
+    structure.table->header = true;
+    structure.table->cells[0].end = emptyFirst ? 0 : 2;
+    structure.table->cells[1].begin = prefix.size();
+    structure.table->cells[1].end = bytes.size();
+    fixture.book->blocks.push_back({{1, 1}, std::move(bytes), {}, {}, {}, format, structure});
+
+    MixedDocumentOptions options;
+
+    options.pageBytes = 64 * 1024;
+    options.maxFragments = 2;
+    options.maxTextBytes = 8192;
+    options.maxSpans = 4;
+    fixture.source = *MixedDocumentSource::create(fixture.book, fixture.root, options);
+
+    auto &table = *fixture.book->blocks[0].structure->table;
+
+    for (auto &cell : table.cells) {
+      cell.start = {fixture.source->resource().identity, {std::uint64_t{1} << 63, cell.begin}};
+    }
+
+    table.nextRowCursor = {fixture.source->resource().identity, {1, 0}};
+    table.edgeAfter = SourceEdge::FINAL_END;
+
+    for (const auto offset : emptyFirst ? std::vector<std::uint64_t>{0, 1, 2} : std::vector<std::uint64_t>{2, 3}) {
+      auto intent = fixture.intent({16, 1});
+
+      intent.anchor = MixedAnchor{fixture.source->resource(), 1, MixedTextPosition{{1, 1}, offset}};
+
+      const auto before = fixture.book->reads.load();
+      auto result = project(fixture, intent);
+
+      check(result.frame && !(*result.frame)->rowOrigins.empty() &&
+              (*result.frame)->rowOrigins.front().rowWithinBlock == 0 && fixture.book->reads - before < 16,
+            "empty/short-cell boundary replayed the whole long neighbor or resolved to its final line");
+    }
+
+    if (!emptyFirst) {
+      auto intent = fixture.intent({16, 1});
+
+      intent.anchor = MixedAnchor{fixture.source->resource(), 1, MixedTextPosition{{1, 1}, table.sourceBytes}};
+
+      auto result = project(fixture, intent);
+
+      check(result.frame && !(*result.frame)->rows.empty() &&
+              std::get<MixedProjectionTextRow>((*result.frame)->rows.front()).text.bytes().find('-') ==
+                std::string_view::npos &&
+              (*result.frame)->rowOrigins.front().rowWithinBlock > 0,
+            "canonical table EOF anchor resolved to a divider rather than final content");
+    }
+  }
+}
+
+void emptyTableAndQuoteSpacingKeepStructuralRows() {
+  Fixture empty;
+  MixedParagraphFormat format;
+  MixedParagraphStructure structure;
+
+  structure.table.emplace();
+  structure.table->cellCount = 1;
+  structure.table->totalColumns = 1;
+  structure.table->header = true;
+  empty.book->blocks.push_back({{1, 1}, {}, {}, {}, {}, format, structure});
+  empty.mount();
+  empty.book->blocks[0].structure->table->nextRowCursor = {empty.source->resource().identity, {1, 0}};
+  empty.book->blocks[0].structure->table->edgeAfter = SourceEdge::FINAL_END;
+
+  auto intent = empty.intent({16, 1});
+
+  intent.anchor = MixedAnchor{empty.source->resource(), 1, MixedTextPosition{{1, 1}, 0}};
+
+  auto result = project(empty, intent);
+
+  check(result.frame && !(*result.frame)->rows.empty() &&
+          std::get<MixedProjectionTextRow>((*result.frame)->rows.front()).text.bytes().empty() &&
+          (*result.frame)->rowOrigins.front().rowWithinBlock == 0,
+        "empty-table origin resolved to its header divider");
+
+  Fixture quote;
+
+  structure = {};
+  structure.quoteDepth = 1;
+  format.wrap = MixedParagraphWrap::WORD;
+  format.spaceBefore = format.spaceAfter = 1;
+  quote.book->blocks.push_back({{1, 1}, "quoted", {}, {}, {}, format, structure});
+  quote.mount();
+
+  auto quoted = project(quote, quote.intent({16, 8}));
+
+  check(textRows(quoted) == std::vector<std::string>{"\xe2\x94\x82 ", "\xe2\x94\x82 quoted", "\xe2\x94\x82 "},
+        "quote guide disappeared from structural blank rows");
+}
+
+void structuralGuttersKeepSourceCoordinates() {
+  for (const bool quoteInsideList : {false, true}) {
+    Fixture fixture;
+    MixedParagraphFormat format;
+    MixedParagraphStructure structure;
+
+    format.wrap = MixedParagraphWrap::WORD;
+    structure.quoteDepth = 1;
+    structure.contentIndent = 2;
+    structure.quoteIndents[0] = quoteInsideList ? 2 : 0;
+    structure.firstLineMarkerOffset = quoteInsideList ? 0 : 2;
+    structure.firstLineMarker[0] = '-';
+    structure.firstLineMarker[1] = ' ';
+    structure.markerBytes = 2;
+    fixture.book->chunk = 1;
+    fixture.book->blocks.push_back({{1, 1}, "one two three four", {}, {}, {}, format, structure});
+    fixture.mount();
+
+    auto result = project(fixture, fixture.intent({12, 8}));
+
+    check(result.frame && (*result.frame)->rows.size() == 3, "nested gutters lost narrow word wrapping");
+
+    if (!result.frame || (*result.frame)->rows.size() != 3) {
+      continue;
+    }
+
+    const auto &first = std::get<MixedProjectionTextRow>((*result.frame)->rows[0]);
+    const auto &second = std::get<MixedProjectionTextRow>((*result.frame)->rows[1]);
+
+    check(first.runs.size() >= 3 && first.runs[0].column == (quoteInsideList ? 2 : 0) &&
+            first.runs[1].column == (quoteInsideList ? 0 : 2) && first.runs[2].column == 4,
+          "quote and list marker changed their authored container order");
+    check(second.runs.size() >= 2 && second.runs[0].column == (quoteInsideList ? 2 : 0) && second.runs[1].column == 4,
+          "continuation lost its quote bar or hanging indent");
+    check(!first.sourceRuns.empty() && first.sourceRuns.front().sourceBegin == 0 &&
+            first.sourceRuns.front().renderedBegin == 6 && second.begin == 8,
+          "display-only gutter leaked into authored byte coordinates");
+  }
+
+  Fixture code;
+  MixedParagraphFormat format;
+  MixedParagraphStructure structure;
+
+  format.wrap = MixedParagraphWrap::PREFORMATTED;
+  structure.markSoftWrap = true;
+  code.book->chunk = 1;
+  code.book->blocks.push_back({{1, 1}, "abcdefgh\nx", {}, {}, {}, format, structure});
+  code.mount();
+
+  auto result = project(code, code.intent({6, 8}));
+
+  check(textRows(result) == std::vector<std::string>{"abcd", "\xe2\x86\xaa efgh", "x"},
+        "code continuation marker escaped soft wrapping or appeared on an authored new line");
+
+  if (result.frame && (*result.frame)->rows.size() == 3) {
+    const auto &continuation = std::get<MixedProjectionTextRow>((*result.frame)->rows[1]);
+
+    check(continuation.begin == 4 && !continuation.sourceRuns.empty() &&
+            continuation.sourceRuns.front().sourceBegin == 4 && continuation.sourceRuns.front().renderedBegin == 4,
+          "code soft-wrap decoration acquired a source byte range");
+  }
+
+  Fixture narrow;
+
+  structure.quoteDepth = MixedParagraphStructure::MAX_QUOTE_DEPTH;
+  structure.contentIndent = 100000;
+  narrow.book->blocks.push_back({{1, 1}, "ab", {}, {}, {}, format, structure});
+  narrow.mount();
+
+  auto clamped = project(narrow, narrow.intent({2, 4}));
+
+  check(textRows(clamped) == std::vector<std::string>{"ab"}, "deep gutters prevented narrow layout progress");
 }
 
 void paragraphAlignmentInsetsAndSpacing() {
@@ -1729,6 +2097,12 @@ int main() {
     quadraticSourceValidationAdmission();
     deferredCrAtExactQuantumBoundary();
     wordParagraphsAndOriginalPositions();
+    ordinarySourcePageCapacityRemainsCompact();
+    tableRowsStreamCellsWithOriginalOffsets();
+    tableCellSemanticBoundariesAndFailures();
+    tableBoundaryAnchorsAvoidLongNeighborAndDividers();
+    emptyTableAndQuoteSpacingKeepStructuralRows();
+    structuralGuttersKeepSourceCoordinates();
     paragraphAlignmentInsetsAndSpacing();
     paragraphRowBackgroundSurvivesProjection();
     preformattedTabsAndClusterStylePolicy();

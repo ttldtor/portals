@@ -47,6 +47,7 @@ struct MixedDocumentViewStatus {
   std::uint8_t effectiveColumnCount{};   ///< Retained frame's column count, or zero when no frame is retained.
   std::int32_t rowsPerColumn{};          ///< Retained frame's physical column height, or zero without a frame.
   std::int32_t visibleRowCapacity{};     ///< Retained frame's read-order row capacity across all columns.
+  std::optional<MixedTableWindow> table; ///< First table visible in the accepted current-revision frame.
 };
 
 /** @brief Retained mixed viewport; source reads and text/image layout run on existing workers.

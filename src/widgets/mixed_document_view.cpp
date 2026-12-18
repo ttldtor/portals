@@ -145,7 +145,8 @@ std::expected<void, TreeError> MixedDocumentView::paint(PaintContext &context) {
 
         if (rowVisible) {
           const RenderCommand command =
-            TextCommand{{left + run.column, y}, text->text, clip, style, 0, run.first, run.count};
+            TextCommand{{left + run.column, y}, run.isolatedText ? *run.isolatedText : text->text, clip, style, 0,
+                        run.first, run.count};
 
           painted = context.submit(std::span(&command, 1));
 
@@ -230,7 +231,20 @@ std::expected<MixedDocumentViewStatus, TreeError> mixedDocumentViewStatus(Widget
                                                                           Node<MixedDocumentView> node) {
   MixedDocumentViewStatus status;
   const auto read = tree.read(node, [&](const MixedDocumentView &view) {
-    status = detail::MixedViewAccess::state(view).status;
+    const auto &state = detail::MixedViewAccess::state(view);
+
+    status = state.status;
+    status.table.reset();
+
+    if (state.frame && state.source && state.frame->intent.request.resource == state.source->resource() &&
+        state.frame->intent.request.revision.dataRevision == state.status.revision) {
+      for (const auto &row : state.frame->rows) {
+        if (const auto *text = std::get_if<detail::MixedProjectionTextRow>(&row); text && text->table) {
+          status.table = text->table;
+          break;
+        }
+      }
+    }
   });
 
   if (!read) {
