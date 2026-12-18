@@ -137,3 +137,6 @@ bounds and Gui4Cli command dispatch after comments. These are narrow, determinis
 patches to the pinned lexer sources. Generator anchor/count checks fail closed.
 Supplemental legacy keyword lists explicitly document partial core vocabularies;
 a tested example is not a claim that every contextual keyword has been enumerated.
+
+Markdown code syntax also composes root-level fenced bodies with the shared language profiles. Backtick and tilde fences accept up to three leading spaces and an optional first-word language alias; unknown languages remain Markdown code text. Embedded bodies use independent lexical contexts. Nested container fences are outside this source profile. Exact artifacts complete composition before the source revision is sealed; finite previews remain local previews. Resident workspace stays bounded independently of line length, fence count and body length, while scratch storage obeys the configured aggregate quota.
+Embedded SQL uses the shared code-language lexer profile; this composition does not claim the native PostgreSQL/MySQL dump scanner semantics. The separate native Markdown source scanner remains available with its existing SQL behavior.

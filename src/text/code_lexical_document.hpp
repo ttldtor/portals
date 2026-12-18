@@ -98,7 +98,8 @@ public:
   std::expected<void, SourceError> flush();
   /** @return Move-only style storage after successful flush, or local failure.
    * The caller must complete its full Lex and successfully seal the original
-   * source transaction before taking styles. The returned store retains no
+   * source transaction before publishing the returned styles. Internal composition
+   * may take and modify them before that final seal. The returned store retains no
    * input reference or build cancellation token. Line metadata can then retire.
    */
   std::expected<CodeStyleStore, SourceError> takeStyles();

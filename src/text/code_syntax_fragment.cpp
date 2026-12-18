@@ -4,6 +4,7 @@
 
 #include "code_lexer.hpp"
 #include "code_lexical_document.hpp"
+#include "code_markdown_fences.hpp"
 #include "code_scratch_store.hpp"
 #include "code_vendor_budget.hpp"
 
@@ -397,6 +398,17 @@ previewCodeSyntaxFragment(std::span<const DecodedScalar> input, std::shared_ptr<
       if (document.failure())
         return std::unexpected(failure(*document.failure()));
 
+      std::optional<CodeStyleStore> composedStyles;
+      if (options.language->name == "markdown") {
+        auto taken = document.takeStyles();
+        if (!taken)
+          return std::unexpected(failure(taken.error()));
+        composedStyles.emplace(std::move(*taken));
+        auto composed = composeMarkdownFences(canonicalInput, *composedStyles, roles, budget, *disk, allocation, stop);
+        if (!composed)
+          return std::unexpected(failure(composed.error()));
+      }
+
       bool full = false;
       for (std::size_t index = 0; index != input.size(); ++index) {
         if (stop.stop_requested())
@@ -408,7 +420,9 @@ previewCodeSyntaxFragment(std::span<const DecodedScalar> input, std::shared_ptr<
         const auto first = std::max(begin, scalar.byteOffset);
         const auto length = scalarEnd - first;
         std::array<std::byte, 1> styleStorage{};
-        const auto read = document.readStyles(canonicalStarts[index], std::span<std::byte>(styleStorage));
+        const auto read = composedStyles
+                            ? composedStyles->read(canonicalStarts[index], std::span<std::byte>(styleStorage), stop)
+                            : document.readStyles(canonicalStarts[index], std::span<std::byte>(styleStorage));
         if (stop.stop_requested())
           return std::unexpected(failure(SourceError::CANCELLED));
         if (!read) {
