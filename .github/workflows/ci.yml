@@ -19,6 +19,8 @@ jobs:
       targets: ${{ steps.select.outputs.targets }}
       tests: ${{ steps.select.outputs.tests }}
       ctest_regex: ${{ steps.select.outputs.ctest_regex }}
+      related_profiles: ${{ steps.select.outputs.related_profiles }}
+      docs_required: ${{ steps.select.outputs.docs_required }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -180,6 +182,31 @@ jobs:
           if timeout != [expected]:
               raise SystemExit(f'Unexpected file-dialog timeout: {timeout!r}')
           print(f'Windows Debug portals.ui-file-dialog TIMEOUT={expected}; all cases remain enabled')
+      - name: Verify the configured native plan
+        shell: python
+        env:
+          BUILD_PRESET: ${{ matrix.preset }}
+          NATIVE_PROFILE: ${{ needs.changes.outputs.native_profile }}
+          RELATED_PROFILES: ${{ needs.changes.outputs.related_profiles }}
+          SELECTED_TARGETS: ${{ needs.changes.outputs.targets }}
+          SELECTED_TESTS: ${{ needs.changes.outputs.tests }}
+        run: |
+          import json, os, subprocess
+          from pathlib import Path
+          import sys
+          sys.path.insert(0, str(Path.cwd()))
+          from tools.ci.native_selection import verify_selection, verify_registry
+          preset = os.environ['BUILD_PRESET']
+          inventory = json.loads(subprocess.check_output(
+              ['ctest', '--preset', preset, '--show-only=json-v1'], text=True))
+          if os.environ['NATIVE_PROFILE'] == 'full':
+              receipt = verify_registry(Path('build') / preset, inventory, Path.cwd(), require_executables=False)
+          else:
+              selection = {key: json.loads(os.environ[value]) for key, value in {
+                  'related_profiles': 'RELATED_PROFILES', 'targets': 'SELECTED_TARGETS',
+                  'tests': 'SELECTED_TESTS'}.items()}
+              receipt = verify_selection(Path('build') / preset, selection, inventory, Path.cwd(), require_executables=False)
+          print(json.dumps(receipt))
       - name: Build library, examples and tests with separate timings
         shell: python
         env:
@@ -195,7 +222,7 @@ jobs:
               command += ['--target', target]
           subprocess.run(command, check=True)
       - name: Run focused in-tree consumer
-        if: contains(fromJSON('["file-dialog","sixel-tests"]'), needs.changes.outputs.native_profile)
+        if: needs.changes.outputs.native_profile != 'full' && contains(fromJSON(needs.changes.outputs.targets), 'portals_consumer')
         run: ./build/${{ matrix.preset }}/examples/consumer/portals_consumer
       - name: Test selected contracts or complete suite
         shell: python
@@ -204,15 +231,28 @@ jobs:
           NATIVE_PROFILE: ${{ needs.changes.outputs.native_profile }}
           SELECTED_TESTS: ${{ needs.changes.outputs.tests }}
           SELECTED_REGEX: ${{ needs.changes.outputs.ctest_regex }}
+          RELATED_PROFILES: ${{ needs.changes.outputs.related_profiles }}
+          SELECTED_TARGETS: ${{ needs.changes.outputs.targets }}
         run: |
           import json, os, re, subprocess
+          from pathlib import Path
+          import sys
+          sys.path.insert(0, str(Path.cwd()))
+          from tools.ci.native_selection import verify_selection, verify_registry
           preset = os.environ['BUILD_PRESET']
           command = ['ctest', '--preset', preset, '--no-tests=error']
+          inventory = json.loads(subprocess.check_output(
+              ['ctest', '--preset', preset, '--show-only=json-v1'], text=True))
+          if os.environ['NATIVE_PROFILE'] == 'full':
+              print(json.dumps(verify_registry(Path('build') / preset, inventory, Path.cwd())))
+          else:
+              selection = {key: json.loads(os.environ[value]) for key, value in {
+                  'related_profiles': 'RELATED_PROFILES', 'targets': 'SELECTED_TARGETS',
+                  'tests': 'SELECTED_TESTS'}.items()}
+              print(json.dumps(verify_selection(Path('build') / preset, selection, inventory, Path.cwd())))
           if os.environ['NATIVE_PROFILE'] != 'full':
               expected = set(json.loads(os.environ['SELECTED_TESTS']))
               pattern = os.environ['SELECTED_REGEX']
-              inventory = json.loads(subprocess.check_output(
-                  ['ctest', '--preset', preset, '--show-only=json-v1'], text=True))
               selected = {test['name'] for test in inventory['tests'] if re.search(pattern, test['name'])}
               if not expected or selected != expected:
                   raise SystemExit(f'Selected CTest registrations differ: expected={expected}, observed={selected}')
@@ -349,6 +389,7 @@ jobs:
 
   docs:
     needs: changes
+    if: needs.changes.outputs.docs_required != 'false'
     runs-on: ubuntu-24.04
     env:
       DOXYGEN_VERSION: '1.18.0'

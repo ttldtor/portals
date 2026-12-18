@@ -96,7 +96,7 @@ class SelectionTests(unittest.TestCase):
             self.assertEqual(result["mode"], "docs")
             self.assertEqual(len(result["paths"]), 351)
             self.assertEqual((root / "outputs").read_text(),
-                             "mode=docs\nnative_profile=full\ntargets=[]\ntests=[]\nctest_regex=\nwasm_required=true\n")
+                             "mode=docs\nnative_profile=full\ntargets=[]\ntests=[]\nctest_regex=\nwasm_required=true\nrelated_profiles=[]\ndocs_required=true\n")
             self.assertIn("Selected checks: docs", (root / "summary").read_text())
             result = subprocess.run(
                 [sys.executable, str(script), "select", "--base", "missing-ref",
@@ -121,7 +121,7 @@ class NativeProfileTests(unittest.TestCase):
     def test_exact_modified_files_and_mixed_documentation(self):
         for path in self.profile["paths"]:
             with self.subTest(path=path):
-                self.assertEqual(self.select(path), "file-dialog")
+                self.assertEqual(self.select(path), "related" if path.startswith(("tests/", "docs/")) else "file-dialog")
         self.assertEqual(self.select("src/widgets/ui_file_dialog.cpp", "docs/index.md",
                                      "docs/ru/file-dialog.md"), "file-dialog")
         self.assertEqual(self.select("docs/index.md"), "full")
@@ -133,7 +133,7 @@ class NativeProfileTests(unittest.TestCase):
         output = profile_outputs("sixel-tests")
         self.assertEqual(output["tests"], ["portals.sixel"])
         self.assertEqual(set(output["targets"]),
-                         {"portals_core", "portals_sixel", "portals_consumer", "portals_sixel_test"})
+                         {"portals_core", "portals_sixel", "portals_sixel_test"})
         pattern = re.compile(output["ctest_regex"])
         self.assertTrue(pattern.fullmatch("portals.sixel"))
         for name in ("prefix-portals.sixel", "portals.sixel-extra", "portalsxsixel"):
@@ -142,10 +142,10 @@ class NativeProfileTests(unittest.TestCase):
     def test_focused_profiles_run_the_in_tree_consumer(self):
         workflow = (Path(__file__).resolve().parents[2] / ".github/workflows/ci.yml").read_text()
         step = workflow.split("- name: Run focused in-tree consumer\n", 1)[1].split("- name:", 1)[0]
-        guard = re.search(r"if: contains\(fromJSON\('([^']+)'\), needs.changes.outputs.native_profile\)", step)
-        self.assertIsNotNone(guard)
-        self.assertEqual(set(json.loads(guard.group(1))), set(hosted_profiles()))
+        self.assertIn("contains(fromJSON(needs.changes.outputs.targets), 'portals_consumer')", step)
         self.assertIn("run: ./build/${{ matrix.preset }}/examples/consumer/portals_consumer", step)
+        self.assertIn("portals_consumer", profile_outputs("file-dialog")["targets"])
+        self.assertNotIn("portals_consumer", profile_outputs("sixel-tests")["targets"])
 
     def test_sixel_shared_added_missing_and_mixed_changes_stay_full(self):
         for status in ("A", "D", "R100", "C100", "T", "U", "", "typo"):
@@ -156,7 +156,7 @@ class NativeProfileTests(unittest.TestCase):
             file.parent.mkdir(parents=True, exist_ok=True)
             file.write_text("fixture\n")
             self.assertEqual(self.select("tests/sixel.cpp", path), "full")
-        self.assertEqual(self.select("tests/sixel.cpp", "tests/file_dialog.cpp"), "full")
+        self.assertEqual(self.select("tests/sixel.cpp", "tests/file_dialog.cpp"), "related")
         (self.root / "tests/sixel.cpp").unlink()
         self.assertEqual(self.select("tests/sixel.cpp"), "full")
 
@@ -261,7 +261,7 @@ class NativeProfileTests(unittest.TestCase):
         self.assertEqual(json.loads(stdout.getvalue())["paths"],
                          ["docs/guide\nnative_profile=file-dialog=spoof.md"])
         self.assertEqual(output.read_text(),
-                         "mode=docs\nnative_profile=full\ntargets=[]\ntests=[]\nctest_regex=\nwasm_required=true\n")
+                         "mode=docs\nnative_profile=full\ntargets=[]\ntests=[]\nctest_regex=\nwasm_required=true\nrelated_profiles=[]\ndocs_required=true\n")
 
     def test_cli_focus_and_output_escaping_use_complete_git_diff(self):
         script = Path(__file__).with_name("checks.py").resolve()
@@ -307,7 +307,7 @@ class NativeProfileTests(unittest.TestCase):
         self.assertEqual(json.loads(emitted["tests"]), output["tests"])
         self.assertEqual(json.loads(emitted["targets"]), output["targets"])
         self.assertEqual(emitted["ctest_regex"], output["ctest_regex"])
-        self.assertEqual(set(emitted), {"mode", "native_profile", "targets", "tests", "ctest_regex", "wasm_required"})
+        self.assertEqual(set(emitted), {"mode", "native_profile", "targets", "tests", "ctest_regex", "wasm_required", "related_profiles", "docs_required"})
         self.assertEqual(emitted["wasm_required"], "true")
         # A rename into a documentation-looking path must expose its old code path.
         base = git("rev-parse", "HEAD")
@@ -404,6 +404,105 @@ def results(mode="docs", changes="success", docs="success",
     return {"changes": {"result": changes, "outputs": {"mode": mode, "native_profile": "none" if mode in {"tooling", "release-metadata"} else "full"}},
             "docs": {"result": docs}, "naming": {"result": naming},
             "smoke": {"result": smoke}}
+
+
+class RelatedProfileTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.root = Path(self.directory.name)
+        self.leaves = checks.leaf_profiles()
+        self.names = sorted(self.leaves)[:2]
+        for name in self.names:
+            path = self.root / self.leaves[name]["paths"][0]
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("fixture")
+        (self.root / "docs").mkdir(exist_ok=True)
+        (self.root / "docs/index.md").write_text("docs")
+
+    def test_union_is_exact_and_excludes_consumer(self):
+        changes = [{"status": "M", "path": self.leaves[name]["paths"][0]} for name in self.names]
+        self.assertEqual(checks.selected_profiles(changes, self.root), self.names)
+        self.assertEqual(select_native_profile(changes, self.root), "related")
+        output = profile_outputs("related", self.names)
+        self.assertEqual(set(output["tests"]), set().union(*(self.leaves[name]["test_targets"] for name in self.names)))
+        self.assertEqual(set(output["targets"]), set().union(*(self.leaves[name]["test_targets"].values() for name in self.names)))
+        self.assertNotIn("portals_consumer", output["targets"])
+        changes.append({"status": "M", "path": "docs/index.md"})
+        self.assertEqual(checks.selected_profiles(changes, self.root), self.names)
+        for status in ("A", "D", "R100", "T", ""):
+            changes[0]["status"] = status
+            self.assertEqual(checks.selected_profiles(changes, self.root), [])
+
+    def test_unknown_include_qualification_falls_back_to_full(self):
+        leaf = self.leaves[self.names[0]]["paths"][0]
+        header = self.root / "include/shared.hpp"
+        header.parent.mkdir(parents=True, exist_ok=True)
+        for contents in ('#include SHARED_IMPLEMENTATION\n', '#include "' + Path(leaf).name + '"\n'):
+            header.write_text(contents)
+            self.assertEqual(select_native_profile([{"status": "M", "path": leaf}], self.root), "full")
+            self.assertEqual(select_native_profile([{"status": "M", "path": "include/shared.hpp"}], self.root), "full")
+        header.unlink()
+        self.assertEqual(select_native_profile([{"status": "M", "path": leaf}], self.root), "related")
+
+    def test_documentation_requirement(self):
+        self.assertFalse(checks.docs_required("full", "related", ["tests/input.cpp"]))
+        self.assertFalse(checks.docs_required("full", "file-dialog", ["src/models/file_dialog.cpp"]))
+        for mode, profile, paths in (("full", "related", ["docs/examples/guide_raster.cpp"]),
+                                     ("full", "file-dialog", ["README.md"]),
+                                     ("full", "full", ["tests/unknown.cpp"]),
+                                     ("docs", "full", ["docs/index.md"]),
+                                     ("tooling", "none", ["tools/ci/checks.py"])):
+            self.assertTrue(checks.docs_required(mode, profile, paths))
+
+    def test_missing_unsafe_and_shared_paths_fall_back(self):
+        path = self.leaves[self.names[0]]["paths"][0]
+        for extra in ("tests/support/test_terminal.cpp", "tests/doctest_runner.cpp", "tests/unknown.cpp",
+                      "tests/../tests/input.cpp", "CMakeLists.txt", "vendor/other.cpp"):
+            self.assertEqual(select_native_profile([{"status": "M", "path": path},
+                                                   {"status": "M", "path": extra}], self.root), "full")
+        (self.root / path).unlink()
+        self.assertEqual(select_native_profile([{"status": "M", "path": path}], self.root), "full")
+
+    def test_shared_guide_sources_require_full(self):
+        for path in ("docs/examples/guide_image_viewport.cpp", "docs/examples/guide_raster.cpp"):
+            file = self.root / path
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text("fixture")
+            with self.subTest(path=path):
+                self.assertEqual(select_native_profile([{"status": "M", "path": path}], self.root), "full")
+
+    def test_symlink_and_multiple_ctest_registrations(self):
+        path = self.leaves[self.names[0]]["paths"][0]
+        with patch.object(Path, "is_symlink", return_value=True):
+            self.assertEqual(select_native_profile([{"status": "M", "path": path}], self.root), "full")
+        name = "leaf-portals_diagnostics"
+        output = profile_outputs("related", [name])
+        self.assertEqual(set(output["tests"]), {"portals.diagnostics", "portals.diagnostics-inflight",
+                                                 "portals.diagnostics-snapshot-allocation"})
+        self.assertEqual(output["targets"], ["portals_diagnostics"])
+
+    def test_related_gate_rejects_missing_and_forged_outputs(self):
+        data = results("full", docs="skipped", naming="success", smoke="success")
+        output = profile_outputs("related", self.names)
+        data["changes"]["outputs"].update(native_profile="related", docs_required="false",
+            related_profiles=json.dumps(self.names), targets=json.dumps(output["targets"]),
+            tests=json.dumps(output["tests"]), ctest_regex=output["ctest_regex"])
+        validate_results(data)
+        for key in ("related_profiles", "targets", "tests", "ctest_regex"):
+            item = copy.deepcopy(data)
+            del item["changes"]["outputs"][key]
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                validate_results(item)
+        item = copy.deepcopy(data)
+        item["changes"]["outputs"]["targets"] = "[]"
+        with self.assertRaises(ValueError):
+            validate_results(item)
+        for job in ("docs", "naming", "smoke"):
+            item = copy.deepcopy(data)
+            item[job]["result"] = "failure"
+            with self.subTest(job=job), self.assertRaises(ValueError):
+                validate_results(item)
 
 
 class GateTests(unittest.TestCase):
