@@ -339,3 +339,5 @@ choose navigation keys and update their provider's window while preserving the
 canonical anchor. `mixedDocumentViewStatus().table` reports the first table in
 the accepted current-revision frame without source reads; it is absent for a
 stale retained frame.
+
+`MixedDocumentViewConfig::showFocusMarker` defaults to `true`. Set it to `false` to hide the keyboard-focus marker, or use `setMixedDocumentFocusMarker(scene, node, show)` to change it while mounted. This is a paint-only setting: the one-cell gutter, accepted frame, source, logical anchor, columns and keyboard focus do not change. Keyboard navigation remains active while the marker is hidden.

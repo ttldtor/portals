@@ -64,7 +64,7 @@ std::expected<void, TreeError> MixedDocumentView::paint(PaintContext &context) {
     return painted;
   }
 
-  if (state.focused && state.focusMark) {
+  if (state.config.showFocusMarker && state.focused && state.focusMark) {
     const auto focused = computedStyle() ? computedStyle()->focused : state.style.focused;
     const RenderCommand marker = TextCommand{{0, 0}, *state.focusMark, *area, focused};
 
