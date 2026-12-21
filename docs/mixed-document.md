@@ -297,3 +297,47 @@ An atomic row or cluster that cannot fit a configured quantum reports
 `PAGE_TOO_LARGE`. Image anchors use a vertical fraction with resolution 1/65536.
 Search engines and contents lists stay with the application and reveal their
 results through the same typed anchor API.
+
+## Structured block gutters and table rows
+
+Ordinary `MixedSliceBuilder::text` calls and `MixedParagraphFormat` remain the
+same. Opt into `structuredText` when a paragraph needs quote/list gutters, a
+preformatted soft-wrap marker or a table-row descriptor. Pass a borrowed
+`MixedParagraphStructure` as the last argument; the builder validates it and
+copies it into the owning source-page arena before returning. The provider may
+reuse or destroy its temporary structure immediately after a successful call.
+Unstructured fragments do not retain the fixed structural descriptor.
+
+Quote positions retain the order of mixed quote/list nesting. Fixed-cell gutters
+are clamped when necessary to leave readable content, and marker bytes are
+printable ASCII. `markSoftWrap` reserves a gutter for preformatted continuations;
+authored line breaks remain distinct. These decorations have no source-byte
+mapping. Search and bookmarks continue to address original canonical bytes.
+
+For a table row, `structure.table` describes a consecutive visible column window
+and the total column count. Publish that descriptor as an empty fragment at
+byte zero with `blockEnd=true`, no style spans and the canonical full-row byte
+count in `sourceBytes`. This descriptor is a table instruction, not a claim that
+the canonical row contains zero bytes. Each cell has its original `[begin,end)`
+range, alignment, preferred width and a provider-qualified start cursor in the
+same source. The provider proves that each cell start establishes an independent
+Unicode/word/tab context. Arbitrary ordinary paragraph offsets are not restart
+proofs; the general `resolve` contract still starts at block byte zero.
+
+Raw cell reads return the original row ID and canonical offsets. They must not
+return another table descriptor, change span policy, supply an image, or report
+`blockEnd` before the actual row end. A cell end is separate from a paragraph end.
+Continuation cursors remain valid even when a read reaches the last cell.
+
+The projector advances separate bounded decoders for visible cells and composes
+one row at a time. It does not retain every row of the table or rescan a long
+cell from its beginning for each screen row. Decoder scratch, retained source
+pages, isolated Unicode text owners and published rows remain charged to the
+same budget. Limits can reduce the visible window; they do not silently discard
+columns. An overflowing header shows the visible column range. Applications
+choose navigation keys and update their provider's window while preserving the
+canonical anchor. `mixedDocumentViewStatus().table` reports the first table in
+the accepted current-revision frame without source reads; it is absent for a
+stale retained frame.
+
+`MixedDocumentViewConfig::showFocusMarker` defaults to `true`. Set it to `false` to hide the keyboard-focus marker, or use `setMixedDocumentFocusMarker(scene, node, show)` to change it while mounted. This is a paint-only setting: the one-cell gutter, accepted frame, source, logical anchor, columns and keyboard focus do not change. Keyboard navigation remains active while the marker is hidden.

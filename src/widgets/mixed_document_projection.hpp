@@ -61,6 +61,7 @@ struct MixedProjectionRun {
   std::size_t count{};
   CellStyle style;
   std::optional<MixedAnchor> link;
+  std::shared_ptr<const GraphemeText> isolatedText;
 };
 
 struct MixedProjectionMap {
@@ -78,6 +79,7 @@ struct MixedProjectionTextRow {
   std::vector<MixedProjectionRun> runs;
   std::vector<MixedProjectionMap> sourceRuns;
   std::optional<RgbColor> rowBackground;
+  std::optional<MixedTableWindow> table;
 };
 
 struct MixedProjectionImageRow {

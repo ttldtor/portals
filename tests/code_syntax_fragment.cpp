@@ -1093,3 +1093,42 @@ TEST_CASE("native SQL preview rejects limits and cancellation and discards a pre
   CHECK(fresh->complete);
   checkBaseline(root, baseline);
 }
+
+TEST_CASE("Markdown preview composes root fences with encoded offsets and finite resume") {
+  const std::u32string text =
+    U"# Heading\r```c++\rconst int n = 42;\r```\r~~~PyThOn\rreturn 17\r~~~~\r```bogus\rreturn 99\r```\r";
+  const auto fixture = utf16Scalars(text, 1000);
+  auto root = rootBudget();
+  const auto baseline = root->usage();
+  std::array<CodeSyntaxRun, 128> runs{};
+  CodeSyntaxPreviewOptions options{.language = findCodeLanguage("markdown")};
+  auto preview = previewCodeSyntaxFragment(fixture.scalars, root, options, runs);
+  REQUIRE(preview);
+  REQUIRE(preview->complete);
+  auto view = std::span(runs).first(preview->produced);
+  CHECK(roleAt(view, rawOffsetAt(fixture, text, U"const")) == "syntax.keyword");
+  CHECK(roleAt(view, rawOffsetAt(fixture, text, U"42")) == "syntax.number");
+  CHECK(roleAt(view, rawOffsetAt(fixture, text, U"return 17")) == "syntax.keyword");
+  CHECK(roleAt(view, rawOffsetAt(fixture, text, U"17")) == "syntax.number");
+  CHECK(roleAt(view, rawOffsetAt(fixture, text, U"99")) != "syntax.number");
+  std::array<CodeSyntaxRun, 1> one{};
+  options.projectionBegin = rawOffsetAt(fixture, text, U"return 17");
+  auto resumed = previewCodeSyntaxFragment(fixture.scalars, root, options, one);
+  REQUIRE(resumed);
+  CHECK(one.front().role == "syntax.keyword");
+  checkBaseline(root, baseline);
+}
+
+TEST_CASE("Overlong unknown fence language retains its boundary before a known block") {
+  const auto text = U"```" + std::u32string(65, U'x') + U"\nconst unknown = 12;\n```\n```cpp\nconst known = 42;\n```\n";
+  const auto fixture = utf16Scalars(text, 0);
+  auto root = rootBudget();
+  std::array<CodeSyntaxRun, 128> runs{};
+  const auto result =
+    previewCodeSyntaxFragment(fixture.scalars, root, {.language = findCodeLanguage("markdown")}, runs);
+  REQUIRE(result);
+  REQUIRE(result->complete);
+  const auto view = std::span(runs).first(result->produced);
+  CHECK(roleAt(view, rawOffsetAt(fixture, text, U"const unknown")) != "syntax.keyword");
+  CHECK(roleAt(view, rawOffsetAt(fixture, text, U"const known")) == "syntax.keyword");
+}

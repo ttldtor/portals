@@ -312,3 +312,58 @@ TEST_CASE("public SQL dialect override rejects a different language before raw r
   CHECK(fixture.provider->returnedBytes == 0);
   CHECK(fixture.budget->usage().bytes == baseline.bytes);
 }
+
+TEST_CASE("Markdown composition reuses fenced language profiles and preserves raw codec coordinates") {
+  const std::string text = "# Heading\r\n```CPP\r\nconst int n = 42;\r\n`` x\r\n``` \t\r\n"
+                           "~~~python\nreturn 17\n~~~~\n```unknown\nreturn 99\n```\n";
+  for (const bool utf16 : {false, true}) {
+    std::string encoded;
+    if (utf16) {
+      encoded = "\xff\xfe";
+      for (const auto c : text) {
+        encoded += c;
+        encoded += '\0';
+      }
+    } else {
+      encoded = text;
+    }
+    Fixture fixture(encoded);
+    worker([&] {
+      auto artifact = take(CodeSyntaxDocument::create(fixture.source, {.language = findCodeLanguage("markdown")}));
+      std::array<CodeSyntaxRun, 128> runs{};
+      auto projection = take(artifact->project(0, encoded.size(), runs));
+      REQUIRE(projection.complete);
+      auto view = std::span(runs).first(projection.produced);
+      auto check = [&](std::string_view token, std::string_view role) {
+        expectRole(view, (utf16 ? 2 : 0) + text.find(token) * (utf16 ? 2 : 1), token.size() * (utf16 ? 2 : 1), role);
+      };
+      check("const", "syntax.keyword");
+      check("42", "syntax.number");
+      check("return", "syntax.keyword");
+      check("17", "syntax.number");
+      CHECK(fixture.provider->maxRead <= PAGE_BYTES);
+    });
+  }
+}
+
+TEST_CASE("Markdown fenced workspace is independent of body length and exact publication waits for seal") {
+  auto resident = [](std::size_t bodyBytes) {
+    Fixture fixture("```cpp\n/*" + std::string(bodyBytes, 'x') + "*/\nconst int n=42;\n```\n");
+    return worker([&] {
+      auto artifact = take(CodeSyntaxDocument::create(fixture.source, {.language = findCodeLanguage("markdown")}));
+      std::array<CodeSyntaxRun, 8> runs{};
+      const auto begin = fixture.provider->text.find("const");
+      auto projection = take(artifact->project(begin, begin + 5, runs));
+      expectRole(std::span(runs).first(projection.produced), begin, 5, "syntax.keyword");
+      return artifact->workspaceBytes();
+    });
+  };
+  CHECK(resident(1024 * 1024) == resident(32));
+  Fixture broken("```python\nreturn 17\n```\n");
+  broken.provider->sealFailure = DocumentError{SourceError::REVISION_CHANGED, {}, {}};
+  worker([&] {
+    auto artifact = CodeSyntaxDocument::create(broken.source, {.language = findCodeLanguage("markdown")});
+    REQUIRE_FALSE(artifact);
+    CHECK(artifact.error().source.code == SourceError::REVISION_CHANGED);
+  });
+}

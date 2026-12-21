@@ -28,6 +28,7 @@ struct MixedDocumentViewConfig {
   std::uint8_t columnCount{1};          ///< Requested reading columns, 1 or 2; narrow allocations fall back to one.
   std::int32_t columnGapCells{2};       ///< Nonnegative empty cell columns between two reading columns.
   std::int32_t minColumnCells{32};      ///< Positive minimum text width of each column before two-column admission.
+  bool showFocusMarker{true};           ///< Paint the keyboard-focus marker; the one-cell gutter is always reserved.
 };
 
 /** @brief Accepted-frame ownership policy for an explicit model/presentation replacement. */
@@ -47,6 +48,7 @@ struct MixedDocumentViewStatus {
   std::uint8_t effectiveColumnCount{};   ///< Retained frame's column count, or zero when no frame is retained.
   std::int32_t rowsPerColumn{};          ///< Retained frame's physical column height, or zero without a frame.
   std::int32_t visibleRowCapacity{};     ///< Retained frame's read-order row capacity across all columns.
+  std::optional<MixedTableWindow> table; ///< First table visible in the accepted current-revision frame.
 };
 
 /** @brief Retained mixed viewport; source reads and text/image layout run on existing workers.
@@ -98,6 +100,15 @@ std::expected<void, ManagedError> scrollMixedDocument(ManagedScene &scene, Node<
  */
 std::expected<void, ManagedError> setMixedDocumentColumns(ManagedScene &scene, Node<MixedDocumentView> node,
                                                           std::uint8_t count);
+/** @brief Show or hide the keyboard-focus marker without changing focus or document layout.
+ * @param scene Live UI owner.
+ * @param node Mounted mixed-document view.
+ * @param show Whether to paint the marker while the view has keyboard focus.
+ * @return Paint invalidation admission or a managed ownership/lifetime error.
+ * The accepted frame, source, logical anchor, columns and one-cell focus gutter remain unchanged.
+ */
+std::expected<void, ManagedError> setMixedDocumentFocusMarker(ManagedScene &scene, Node<MixedDocumentView> node,
+                                                              bool show);
 /** @param scene Live UI owner. @param node Mounted view. @param previous Select in reverse visual order.
  * @return True when a visible link was selected, false when the committed current source has no links,
  * or a managed ownership/lifetime failure. Performs no source reads or navigation.

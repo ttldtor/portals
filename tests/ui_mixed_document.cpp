@@ -2425,3 +2425,107 @@ TEST_CASE("old two-column EOF does not constrain a pending resized projection") 
   CHECK(status.effectiveColumnCount == 2);
   CHECK(f.frame()->intent.viewport == CellSize{7, 8});
 }
+
+TEST_CASE("visible table status uses only the accepted current-revision frame without source reads") {
+  Fixture f;
+
+  f.settle();
+
+  const auto accepted = f.frame();
+
+  REQUIRE(accepted);
+
+  auto reservation = take(f.budget->reserve({16 * 1024, 0, 0, 0}));
+  auto tableFrame = std::make_shared<detail::MixedProjectionFrame>();
+
+  tableFrame->credit = std::move(reservation);
+  tableFrame->intent = accepted->intent;
+  tableFrame->rows = accepted->rows;
+
+  bool inserted{};
+
+  for (auto &row : tableFrame->rows) {
+    if (auto *text = std::get_if<detail::MixedProjectionTextRow>(&row)) {
+      text->table = MixedTableWindow{text->block, 3, 20, 2};
+      inserted = true;
+      break;
+    }
+  }
+
+  REQUIRE(inserted);
+  take(f.app->tree().edit(f.node, [&](MixedDocumentView &view) {
+    detail::MixedViewAccess::state(view).frame = tableFrame;
+  }));
+
+  const auto reads = f.provider->reads.load();
+  const auto status = take(mixedDocumentViewStatus(f.app->tree(), f.node));
+
+  REQUIRE(status.table);
+  CHECK(status.table->firstColumn == 3);
+  CHECK(status.table->totalColumns == 20);
+  CHECK(status.table->cellCount == 2);
+  CHECK(f.provider->reads == reads);
+
+  take(f.app->tree().edit(f.node, [](MixedDocumentView &view) {
+    ++detail::MixedViewAccess::state(view).status.revision;
+  }));
+  CHECK_FALSE(take(mixedDocumentViewStatus(f.app->tree(), f.node)).table);
+  CHECK(f.provider->reads == reads);
+}
+
+TEST_CASE("mixed focus marker toggles paint without source navigation reflow or keyboard focus changes") {
+  for (const bool initial : {true, false}) {
+    MixedDocumentViewConfig config;
+    CHECK(config.showFocusMarker);
+    config.showFocusMarker = initial;
+    Fixture f(false, config);
+    f.settle();
+    const auto frame = f.frame();
+    REQUIRE(frame);
+    const auto reads = f.provider->reads.load();
+    const auto focus = take(f.app->router().focused());
+    std::uint64_t serial{}, navigation{};
+    std::optional<MixedAnchor> anchor;
+    take(f.app->tree().read(f.node, [&](const MixedDocumentView &view) {
+      anchor = detail::MixedViewAccess::state(view).status.anchor;
+      serial = detail::MixedViewAccess::state(view).serial;
+      navigation = detail::MixedViewAccess::state(view).navigationSerial;
+    }));
+    const auto paint = [&] {
+      Capture capture(*f.app->rasterGeometry());
+      take(f.app->tree().frame([&] {
+        take(f.app->tree().paint(f.node, capture));
+      }));
+      return capture;
+    };
+    const auto before = paint();
+    CHECK((std::count(before.text.begin(), before.text.end(), ">") == 1) == initial);
+    for (const bool show : {!initial, initial}) {
+      take(setMixedDocumentFocusMarker(*f.scene, f.node, show));
+      f.settle();
+      const auto after = paint();
+      CHECK((std::count(after.text.begin(), after.text.end(), ">") == 1) == show);
+      CHECK(f.frame() == frame);
+      CHECK(f.provider->reads == reads);
+      CHECK(take(f.app->router().focused()) == focus);
+      take(f.app->tree().read(f.node, [&](const MixedDocumentView &view) {
+        const auto &state = detail::MixedViewAccess::state(view);
+        CHECK(state.serial == serial);
+        CHECK(state.navigationSerial == navigation);
+        CHECK(state.source == f.source);
+        CHECK(state.status.anchor == anchor);
+      }));
+      for (std::size_t i = 0; i < after.text.size(); ++i)
+        if (after.text[i] != ">") {
+          const auto prior = std::find(before.text.begin(), before.text.end(), after.text[i]);
+          REQUIRE(prior != before.text.end());
+          CHECK(after.textOrigins[i] == before.textOrigins[static_cast<std::size_t>(prior - before.text.begin())]);
+        }
+    }
+    take(setMixedDocumentFocusMarker(*f.scene, f.node, false));
+    f.input(KeyEvent{.key = InputKey::DOWN});
+    f.settle();
+    CHECK(take(f.app->router().focused()) == focus);
+    CHECK(f.frame() != frame);
+  }
+}

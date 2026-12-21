@@ -100,7 +100,25 @@ struct ParagraphUnit {
 
 std::size_t rowBytes(const MixedProjectionRow &row) {
   if (const auto *text = std::get_if<MixedProjectionTextRow>(&row)) {
-    return text->text.bytes().size();
+    auto bytes = text->text.bytes().size();
+    std::array<const GraphemeText *, MixedTableRow::MAX_VISIBLE_CELLS + 2> owners{};
+    std::size_t ownerCount{};
+
+    for (const auto &run : text->runs) {
+      if (!run.isolatedText || std::find(owners.begin(), owners.begin() + ownerCount, run.isolatedText.get()) !=
+                                 owners.begin() + ownerCount) {
+        continue;
+      }
+
+      if (ownerCount == owners.size()) {
+        fail(SourceError::INVALID_REPLY);
+      }
+
+      owners[ownerCount++] = run.isolatedText.get();
+      bytes = addSize(bytes, run.isolatedText->bytes().size());
+    }
+
+    return bytes;
   }
 
   return 0;
@@ -183,6 +201,23 @@ MixedReadLimits mixedProjectionReadLimits(const MixedProjectionConfig &config) n
 
 struct MixedProjectionWork::State {
   SourceCredit credit;
+  bool cellMode{};
+  bool cellDone{};
+  std::uint64_t cellBegin{};
+  std::uint64_t cellEnd{};
+  RowId expectedCellBlock;
+  std::optional<MixedTableRow> tableRow;
+  std::vector<std::unique_ptr<State>> tableCells;
+  std::vector<std::optional<MixedProjectionTextRow>> cellRows;
+  std::vector<std::int32_t> cellWidths;
+  std::size_t tableCell{};
+  bool tableHadRows{};
+  bool tableDivider{};
+  bool tableHint{};
+  std::uint64_t tableFirstContentRow{};
+  std::uint64_t tableLastContentRow{};
+  CellStyle tableStyle;
+  CellStyle paragraphStyle;
   std::shared_ptr<MixedDocumentSource> source;
   MixedProjectionConfig config;
   std::shared_ptr<MixedProjectionFrame> frame;
@@ -270,7 +305,13 @@ struct MixedProjectionWork::State {
   std::uint64_t lineEnd{};
   bool touched{};
   MixedParagraphFormat format;
+  MixedParagraphStructure structure;
+  bool hasStructure{};
   bool firstLine{true};
+  bool softContinuation{};
+  std::int32_t quoteColumns{};
+  std::int32_t contentColumns{};
+  std::int32_t wrapGutter{};
   std::int32_t leftInset{};
   std::int32_t rightInset{};
   std::int32_t firstInset{};
@@ -456,6 +497,10 @@ struct MixedProjectionWork::State {
   }
 
   void resetScan() {
+    tableRow.reset();
+    tableCells.clear();
+    cellRows.clear();
+    cellWidths.clear();
     spend(addSize(addSize(frame->rows.size(), units.size()), 1));
     page = {};
     read = scanRequest;
@@ -490,6 +535,7 @@ struct MixedProjectionWork::State {
     beforeRows = afterRows = tabColumn = tabRemaining = 0;
     tabActive = false;
     firstLine = true;
+    softContinuation = false;
     contentFinished = wrapSpaces = false;
     image.reset();
     frame->rows.clear();
@@ -512,7 +558,9 @@ struct MixedProjectionWork::State {
     }
 
     ready = true;
-    page = {};
+    if (!cellMode) {
+      page = {};
+    }
   }
 
   void append(MixedProjectionRow value) {
@@ -565,9 +613,12 @@ struct MixedProjectionWork::State {
     return frame->intent.viewport.width - paragraphLeft() - rightInset;
   }
 
-  void startParagraph(const MixedParagraphFormat &value) {
+  void startParagraph(const MixedParagraphFormat &value, const MixedParagraphStructure *sourceStructure = nullptr) {
     format = value;
+    hasStructure = sourceStructure != nullptr;
+    structure = sourceStructure ? *sourceStructure : MixedParagraphStructure{};
     firstLine = true;
+    softContinuation = false;
     contentFinished = wrapSpaces = false;
     units.clear();
     unitBytes = 0;
@@ -599,18 +650,68 @@ struct MixedProjectionWork::State {
         std::llround(std::clamp(requested, 0.0, static_cast<double>(source->maxParagraphSpacingRows()))));
     };
 
+    // Fixed-cell decorations are geometry, not authored bytes. Clamp them before
+    // computing the content area so even deeply nested narrow documents progress.
+    const auto room = available - rightInset - std::max(leftInset, firstInset);
+
+    quoteColumns = static_cast<std::int32_t>(std::min<std::uint64_t>(structure.quoteDepth, room / 2)) * 2;
+    contentColumns = static_cast<std::int32_t>(std::min<std::uint64_t>(structure.contentIndent, room - quoteColumns));
+    wrapGutter = structure.markSoftWrap && format.wrap == MixedParagraphWrap::PREFORMATTED &&
+                     room - quoteColumns - contentColumns >= 2
+                   ? 2
+                   : 0;
+    leftInset += quoteColumns + contentColumns + wrapGutter;
+    firstInset += quoteColumns + contentColumns + wrapGutter;
+
     beforeRows = spacing(format.spaceBefore);
     afterRows = spacing(format.spaceAfter);
   }
 
+  void appendQuoteGutter(std::string &bytes, std::vector<MixedProjectionRun> &paint, std::size_t &count,
+                         CellStyle style) {
+    const auto baseLeft = paragraphLeft() - quoteColumns - contentColumns - wrapGutter;
+
+    for (std::uint32_t level = 0; level < structure.quoteDepth; ++level) {
+      const auto position = static_cast<std::uint64_t>(level) * 2 + structure.quoteIndents[level];
+
+      if (position + 2 > static_cast<std::uint64_t>(quoteColumns + contentColumns)) {
+        continue;
+      }
+
+      auto symbol = GraphemeText::from("\xe2\x94\x82 ", frame->intent.width);
+
+      if (!symbol || symbol->measure() != 2) {
+        symbol = GraphemeText::from("| ", frame->intent.width);
+      }
+
+      if (!symbol || symbol->bytes().size() > config.maxFrameBytes - bytes.size()) {
+        fail(SourceError::PAGE_TOO_LARGE);
+      }
+
+      bytes.append(symbol->bytes());
+      paint.push_back({baseLeft + static_cast<std::int32_t>(position), count, symbol->graphemes().size(), style});
+      count += symbol->graphemes().size();
+    }
+  }
+
   void spacingRow(std::uint64_t offset) {
     prepareRowOrigin();
-    spend(addSize(1, tailMode ? frame->rows.size() : 0));
+    spend(addSize(addSize(1, structure.quoteDepth * 8), tailMode ? frame->rows.size() : 0));
 
     if (recording()) {
-      auto empty = GraphemeText::from({}, frame->intent.width);
+      std::string bytes;
+      std::vector<MixedProjectionRun> paint;
+      std::size_t count{};
 
-      append(MixedProjectionTextRow{*block, offset, offset, std::move(*empty), {}, {}});
+      appendQuoteGutter(bytes, paint, count, paragraphStyle);
+
+      auto empty = GraphemeText::from(bytes, frame->intent.width);
+
+      if (!empty) {
+        fail(SourceError::INVALID_REPLY);
+      }
+
+      append(MixedProjectionTextRow{*block, offset, offset, std::move(*empty), std::move(paint), {}});
     }
 
     advanceRow();
@@ -622,6 +723,9 @@ struct MixedProjectionWork::State {
     auto cost = addSize(1, addSize(multiplySize(unitBytes, 2), multiplySize(units.size(), 4)));
 
     cost = addSize(cost, multiplySize(static_cast<std::size_t>(paragraphWidth()), 2));
+    cost =
+      addSize(cost, addSize(structure.quoteDepth,
+                            multiplySize(static_cast<std::size_t>(quoteColumns + contentColumns + wrapGutter), 8)));
 
     if (tailMode && recording()) {
       cost = addSize(cost, frame->rows.size());
@@ -710,6 +814,53 @@ struct MixedProjectionWork::State {
       }
 
       std::size_t clusterIndex{};
+      const auto decoration = [&](std::string_view bytes, std::int32_t at, std::int32_t cells) {
+        auto measuredDecoration = GraphemeText::from(bytes, frame->intent.width);
+
+        // Ambiguous-width policies can make Unicode gutter symbols wider than
+        // their fixed cells. Use readable ASCII without moving source content.
+        if (measuredDecoration && measuredDecoration->measure() != cells) {
+          bytes = bytes.starts_with("\xe2\x94\x82") ? "| " : "> ";
+          measuredDecoration = GraphemeText::from(bytes, frame->intent.width);
+        }
+
+        if (!measuredDecoration || measuredDecoration->measure() != cells ||
+            measuredDecoration->measure() > paragraphLeft() - at || bytes.size() > config.maxFrameBytes - line.size()) {
+          fail(SourceError::PAGE_TOO_LARGE);
+        }
+
+        const auto count = measuredDecoration->graphemes().size();
+        const auto style = units.empty() ? CellStyle{} : units.front().attributes.style;
+
+        line.append(bytes);
+        runs.push_back({at, clusterIndex, count, style, {}});
+        clusterIndex += count;
+      };
+      const auto baseLeft = paragraphLeft() - quoteColumns - contentColumns - wrapGutter;
+
+      for (std::uint32_t level = 0; level < structure.quoteDepth; ++level) {
+        const auto position = static_cast<std::uint64_t>(level) * 2 + structure.quoteIndents[level];
+
+        if (position + 2 <= static_cast<std::uint64_t>(quoteColumns + contentColumns)) {
+          decoration("\xe2\x94\x82 ", baseLeft + static_cast<std::int32_t>(position), 2);
+        }
+      }
+
+      if (firstLine && structure.markerBytes &&
+          static_cast<std::uint64_t>(structure.firstLineMarkerOffset) + structure.markerBytes <=
+            static_cast<std::uint64_t>(quoteColumns + contentColumns)) {
+        decoration(std::string_view(structure.firstLineMarker.data(), structure.markerBytes),
+                   baseLeft + static_cast<std::int32_t>(structure.firstLineMarkerOffset), structure.markerBytes);
+      }
+
+      if (softContinuation && wrapGutter) {
+        decoration("\xe2\x86\xaa ", paragraphLeft() - wrapGutter, 2);
+      }
+
+      const auto prefixBytes = line.size();
+      const auto prefixClusters = clusterIndex;
+      const auto prefixRuns = runs.size();
+      bool firstContent = true;
       const auto appendPart = [&](std::string_view bytes, std::size_t count, std::int32_t cells,
                                   const ParagraphUnit &unit) {
         if (bytes.size() > config.maxFrameBytes - line.size()) {
@@ -721,12 +872,14 @@ struct MixedProjectionWork::State {
         line.append(bytes);
         maps.push_back({begin, line.size(), unit.begin, unit.end});
 
-        if (!runs.empty() && runs.back().style == unit.attributes.style && runs.back().link == unit.attributes.link) {
+        if (!firstContent && !runs.empty() && runs.back().style == unit.attributes.style &&
+            runs.back().link == unit.attributes.link) {
           runs.back().count += count;
         } else {
           runs.push_back({x, clusterIndex, count, unit.attributes.style, unit.attributes.link});
         }
 
+        firstContent = false;
         clusterIndex += count;
         x += cells;
       };
@@ -747,6 +900,26 @@ struct MixedProjectionWork::State {
             const std::string spaces(static_cast<std::size_t>(added), ' ');
 
             appendPart(spaces, static_cast<std::size_t>(added), added, unit);
+          }
+        }
+      }
+
+      if (prefixBytes) {
+        auto prefixText = GraphemeText::from(std::string_view(line).substr(0, prefixBytes), frame->intent.width);
+        auto contentText = GraphemeText::from(std::string_view(line).substr(prefixBytes), frame->intent.width);
+
+        if (!prefixText || !contentText) {
+          fail(SourceError::INVALID_REPLY);
+        }
+
+        auto prefixOwner = std::make_shared<const GraphemeText>(std::move(*prefixText));
+        auto contentOwner = std::make_shared<const GraphemeText>(std::move(*contentText));
+
+        for (std::size_t index = 0; index < runs.size(); ++index) {
+          runs[index].isolatedText = index < prefixRuns ? prefixOwner : contentOwner;
+
+          if (index >= prefixRuns) {
+            runs[index].first -= prefixClusters;
           }
         }
       }
@@ -778,6 +951,7 @@ struct MixedProjectionWork::State {
     lineBegin = sourceEnd;
     lineEnd = units.empty() ? sourceEnd : units.back().end;
     firstLine = false;
+    softContinuation = !final;
     touched = !units.empty();
     blockHadRows = true;
     advanceRow();
@@ -1095,6 +1269,7 @@ struct MixedProjectionWork::State {
       }
 
       tabColumn = 0;
+      softContinuation = false;
 
       return;
     }
@@ -1133,6 +1308,7 @@ struct MixedProjectionWork::State {
         }
 
         tabColumn = 0;
+        softContinuation = false;
       }
 
       havePrevious = false;
@@ -1281,6 +1457,11 @@ struct MixedProjectionWork::State {
 
   void finishBlock() {
     if (contentFinished) {
+      if (cellMode) {
+        cellDone = true;
+        return;
+      }
+
       if (afterRows) {
         spacingRow(nextByte);
         --afterRows;
@@ -1670,9 +1851,445 @@ struct MixedProjectionWork::State {
     }
   }
 
+  void startTable(const MixedTextFragment &text) {
+    spend(addSize(sizeof(MixedTableRow), 1));
+
+    if (block || text.offset || !text.blockEnd || !text.bytes.empty() || !text.spans.empty()) {
+      fail(SourceError::INVALID_REPLY);
+    }
+
+    block = text.block;
+    nextByte = 0;
+    blockHadRows = false;
+    startParagraph(text.format, text.structure);
+
+    const MixedAnchor origin{frame->intent.request.resource, frame->intent.request.revision.dataRevision,
+                             MixedTextPosition{text.block, 0}};
+
+    if (!enterBlock(origin)) {
+      block.reset();
+      return;
+    }
+
+    tableRow = *text.structure->table;
+    tableStyle = paragraphStyle = text.style;
+    tableCell = 0;
+    tableHadRows = tableDivider = tableHint = false;
+    tableFirstContentRow = tableLastContentRow = row;
+    tableCells.clear();
+    cellRows.clear();
+    cellWidths.clear();
+
+    const auto pageLimit = source->budget()->options().maxPages;
+
+    if (pageLimit < 2) {
+      fail(SourceError::PAGE_TOO_LARGE);
+    }
+
+    const auto count =
+      std::min<std::size_t>({tableRow->cellCount, pageLimit - 1,
+                             static_cast<std::size_t>(std::max<std::int32_t>(1, (paragraphWidth() + 2) / 6))});
+    const auto width = paragraphWidth() - static_cast<std::int32_t>(count - 1) * 2;
+
+    tableCells.resize(count);
+    cellRows.resize(count);
+    const auto minimum = std::min<std::int32_t>(4, width / static_cast<std::int32_t>(count));
+
+    cellWidths.assign(count, minimum);
+
+    auto spare = width - minimum * static_cast<std::int32_t>(count);
+
+    while (spare) {
+      bool advanced{};
+
+      for (std::size_t index = 0; index < count && spare; ++index) {
+        if (static_cast<std::uint64_t>(cellWidths[index]) < tableRow->cells[index].preferredCells) {
+          ++cellWidths[index];
+          --spare;
+          advanced = true;
+        }
+      }
+
+      if (!advanced) {
+        for (std::size_t index = 0; index < count && spare; ++index) {
+          ++cellWidths[index];
+          --spare;
+        }
+      }
+    }
+  }
+
+  void createCell(std::size_t index) {
+    const auto &cell = tableRow->cells[index];
+
+    if (cell.begin == cell.end) {
+      return;
+    }
+
+    // Each private decoder has its own byte credit but is advanced serially under
+    // this scanner's single work permit and quantum. No child frame escapes.
+    const auto allowance =
+      addSize(sizeof(State) + sizeof(MixedProjectionFrame) + METADATA_ALLOWANCE,
+              addSize(multiplySize(config.maxClusterBytes, 32),
+                      addSize(multiplySize(config.maxFrameBytes, 8),
+                              multiplySize(static_cast<std::size_t>(cellWidths[index]) + 1,
+                                           sizeof(MixedProjectionRun) * 2 + sizeof(MixedProjectionMap) * 2 +
+                                             sizeof(ParagraphUnit) * 2 + sizeof(Grapheme) * 2))));
+    auto reserved = source->budget()->reserve({allowance, 0, 0, 0});
+
+    if (!reserved) {
+      fail(reserved.error());
+    }
+
+    auto child = std::make_unique<State>();
+
+    child->credit = std::move(*reserved);
+    child->cellMode = true;
+    child->cellBegin = cell.begin;
+    child->cellEnd = cell.end;
+    child->expectedCellBlock = *block;
+    child->source = source;
+    child->config = config;
+    child->frame = std::make_shared<MixedProjectionFrame>();
+    child->frame->intent = frame->intent;
+    child->frame->intent.viewport = {cellWidths[index], 1};
+    child->frame->intent.anchor.reset();
+    child->frame->intent.origin.reset();
+    child->frame->intent.request.reveal.reset();
+    child->frame->config = config;
+    child->read = read;
+    child->read.start = {};
+    child->read.start.kind = SourceAnchorKind::CURSOR;
+    child->read.start.cursor = cell.start;
+    child->read.reveal.reset();
+    child->scanRequest = child->read;
+    child->readLimits = readLimits;
+    child->readLimits.maxFragments = 1;
+    child->readLimits.maxTextBytes =
+      std::min<std::size_t>(child->readLimits.maxTextBytes, static_cast<std::size_t>(cell.end - cell.begin));
+    child->read.limits = child->readLimits;
+    child->readWork = readWork;
+    child->pageRead = true;
+    child->cluster.reserve(multiplySize(config.maxClusterBytes, 6));
+    child->line.reserve(config.maxFrameBytes);
+    child->runs.reserve(static_cast<std::size_t>(cellWidths[index]));
+    child->maps.reserve(static_cast<std::size_t>(cellWidths[index]) + 1);
+    child->units.reserve(static_cast<std::size_t>(cellWidths[index]) + 1);
+    tableCells[index] = std::move(child);
+  }
+
+  void tableDecoration(std::string text) {
+    prepareRowOrigin();
+    spend(addSize(addSize(text.size() * 4, structure.quoteDepth * 8), 1));
+
+    if (recording()) {
+      std::string bytes;
+      std::vector<MixedProjectionRun> paint;
+      std::size_t count{};
+
+      appendQuoteGutter(bytes, paint, count, tableStyle);
+
+      auto content = GraphemeText::from(text, frame->intent.width);
+
+      if (!content || content->measure() > paragraphWidth()) {
+        fail(SourceError::INVALID_REPLY);
+      }
+
+      paint.push_back({paragraphLeft(), count, content->graphemes().size(), tableStyle});
+      bytes.append(text);
+
+      auto measured = GraphemeText::from(bytes, frame->intent.width);
+
+      if (!measured) {
+        fail(SourceError::INVALID_REPLY);
+      }
+
+      append(MixedProjectionTextRow{*block,
+                                    tableRow->sourceBytes,
+                                    tableRow->sourceBytes,
+                                    std::move(*measured),
+                                    std::move(paint),
+                                    {},
+                                    {},
+                                    MixedTableWindow{*block, tableRow->firstColumn, tableRow->totalColumns,
+                                                     static_cast<std::uint8_t>(tableCells.size())}});
+    }
+
+    advanceRow();
+  }
+
+  void stepTable(std::stop_token stop) {
+    if (tableCell < tableCells.size()) {
+      const auto index = tableCell;
+      const auto &description = tableRow->cells[index];
+
+      if (description.begin == description.end) {
+        ++tableCell;
+        return;
+      }
+
+      if (!tableCells[index]) {
+        spend(sizeof(State));
+        createCell(index);
+        return;
+      }
+
+      auto &child = *tableCells[index];
+
+      if (child.cellDone) {
+        ++tableCell;
+        return;
+      }
+
+      child.remaining = remaining;
+      child.step(stop);
+      remaining = child.remaining;
+
+      if (child.ready) {
+        if (child.frame->rows.size() != 1 || !std::holds_alternative<MixedProjectionTextRow>(child.frame->rows[0])) {
+          fail(SourceError::INVALID_REPLY);
+        }
+
+        cellRows[index] = std::move(std::get<MixedProjectionTextRow>(child.frame->rows[0]));
+        child.frame->rows.clear();
+        child.frame->rowOrigins.clear();
+        child.frame->firstAnchor.reset();
+        child.payload = 0;
+        child.ready = false;
+        child.targetRow = child.row;
+        ++tableCell;
+      }
+
+      return;
+    }
+
+    const bool any = std::any_of(cellRows.begin(), cellRows.end(), [](const auto &value) {
+      return value.has_value();
+    });
+
+    if (any || !tableHadRows) {
+      prepareRowOrigin();
+      spend(addSize(1, multiplySize(static_cast<std::size_t>(frame->intent.viewport.width), 16)));
+
+      if (!tableHadRows) {
+        tableFirstContentRow = row;
+      }
+
+      if (locating && !exactSeek) {
+        if (const auto *mark = std::get_if<MixedTextPosition>(&seek->position); mark && mark->block == *block) {
+          if (mark->byteOffset > tableRow->sourceBytes) {
+            fail(SourceError::INVALID_CURSOR);
+          }
+
+          // Row origin is meaningful in every visible window. For nonempty rows,
+          // the final byte belongs to the final content line, never a divider.
+          if (!mark->byteOffset) {
+            locate(tableFirstContentRow);
+            return;
+          }
+
+          if (mark->byteOffset < tableRow->sourceBytes) {
+            bool represented{};
+
+            for (std::size_t index = 0; index < cellRows.size(); ++index) {
+              const auto &description = tableRow->cells[index];
+              const auto after = index + 1 < tableRow->cellCount ? tableRow->cells[index + 1].begin : description.end;
+
+              if (mark->byteOffset < description.begin ||
+                  (after > description.end ? mark->byteOffset >= after : mark->byteOffset > after)) {
+                continue;
+              }
+
+              represented = true;
+
+              if (description.begin == description.end) {
+                locate(tableFirstContentRow);
+                return;
+              }
+
+              const auto &cell = cellRows[index];
+
+              if (cell && ((mark->byteOffset < description.end && mark->byteOffset >= cell->begin &&
+                            mark->byteOffset < cell->end) ||
+                           (mark->byteOffset >= description.end && cell->end == description.end))) {
+                locate(row);
+                return;
+              }
+
+              break;
+            }
+
+            if (!represented) {
+              fail(SourceError::UNSUPPORTED);
+            }
+          }
+        }
+      }
+
+      if (recording()) {
+        std::string bytes;
+        std::vector<MixedProjectionRun> composedRuns;
+        std::vector<MixedProjectionMap> composedMaps;
+        std::int32_t x = paragraphLeft();
+        std::size_t clusters{};
+        const auto baseLeft = paragraphLeft() - quoteColumns - contentColumns - wrapGutter;
+        const auto prefix = [&](std::string_view text, std::int32_t position) {
+          auto measuredPrefix = GraphemeText::from(text, frame->intent.width);
+
+          if (!measuredPrefix || measuredPrefix->measure() > paragraphLeft() - position) {
+            fail(SourceError::INVALID_REPLY);
+          }
+
+          bytes.append(text);
+          composedRuns.push_back({position, clusters, measuredPrefix->graphemes().size(), tableStyle, {}});
+          clusters += measuredPrefix->graphemes().size();
+        };
+
+        appendQuoteGutter(bytes, composedRuns, clusters, tableStyle);
+
+        if (!tableHadRows && structure.markerBytes &&
+            static_cast<std::uint64_t>(structure.firstLineMarkerOffset) + structure.markerBytes <=
+              static_cast<std::uint64_t>(quoteColumns + contentColumns)) {
+          prefix(std::string_view(structure.firstLineMarker.data(), structure.markerBytes),
+                 baseLeft + static_cast<std::int32_t>(structure.firstLineMarkerOffset));
+        }
+
+        if (!bytes.empty()) {
+          auto prefixText = GraphemeText::from(bytes, frame->intent.width);
+
+          if (!prefixText) {
+            fail(SourceError::INVALID_REPLY);
+          }
+
+          auto prefixOwner = std::make_shared<const GraphemeText>(std::move(*prefixText));
+
+          for (auto &run : composedRuns) {
+            run.isolatedText = prefixOwner;
+          }
+        }
+
+        auto first = tableRow->sourceBytes;
+        std::uint64_t last{};
+
+        for (std::size_t index = 0; index < cellRows.size(); ++index) {
+          if (cellRows[index]) {
+            const auto &cell = *cellRows[index];
+            const auto byteOffset = bytes.size();
+            const auto spare = cellWidths[index] - cell.text.measure();
+            const auto alignment = tableRow->cells[index].alignment;
+            const auto inset = alignment == MixedParagraphAlignment::RIGHT    ? spare
+                               : alignment == MixedParagraphAlignment::CENTER ? spare / 2
+                                                                              : 0;
+
+            if (cell.text.bytes().size() > config.maxFrameBytes - bytes.size()) {
+              fail(SourceError::PAGE_TOO_LARGE);
+            }
+
+            bytes.append(cell.text.bytes());
+
+            // Cells are separate grapheme contexts. Their independently measured
+            // owners preserve leading marks/RI sequences without synthetic controls.
+            auto isolated = std::make_shared<const GraphemeText>(cell.text);
+
+            for (auto run : cell.runs) {
+              run.column += x + inset;
+              run.isolatedText = isolated;
+              composedRuns.push_back(std::move(run));
+            }
+
+            for (auto map : cell.sourceRuns) {
+              map.renderedBegin += byteOffset;
+              map.renderedEnd += byteOffset;
+              composedMaps.push_back(map);
+            }
+
+            clusters += cell.text.graphemes().size();
+            first = std::min(first, cell.begin);
+            last = std::max(last, cell.end);
+          }
+
+          x += cellWidths[index] + 2;
+        }
+
+        auto measured = GraphemeText::from(bytes, frame->intent.width);
+
+        if (!measured) {
+          fail(SourceError::INVALID_REPLY);
+        }
+
+        append(MixedProjectionTextRow{*block, first, std::max(first, last), std::move(*measured),
+                                      std::move(composedRuns), std::move(composedMaps), format.rowBackground,
+                                      MixedTableWindow{*block, tableRow->firstColumn, tableRow->totalColumns,
+                                                       static_cast<std::uint8_t>(tableCells.size())}});
+      }
+
+      for (auto &cell : cellRows) {
+        cell.reset();
+      }
+
+      tableHadRows = true;
+      tableLastContentRow = row;
+      tableCell = 0;
+      advanceRow();
+      return;
+    }
+
+    if (tableRow->header && !tableDivider) {
+      tableDecoration(std::string(static_cast<std::size_t>(paragraphWidth()), '-'));
+      tableDivider = true;
+      return;
+    }
+
+    if (tableRow->header && !tableHint && (tableRow->firstColumn || tableCells.size() < tableRow->totalColumns)) {
+      auto hint = "columns " + std::to_string(tableRow->firstColumn + 1) + "-" +
+                  std::to_string(tableRow->firstColumn + tableCells.size()) + "/" +
+                  std::to_string(tableRow->totalColumns);
+
+      if (hint.size() > static_cast<std::size_t>(paragraphWidth())) {
+        hint.resize(static_cast<std::size_t>(paragraphWidth()));
+      }
+
+      tableDecoration(std::move(hint));
+      tableHint = true;
+      return;
+    }
+
+    if (locating && !exactSeek) {
+      if (const auto *mark = std::get_if<MixedTextPosition>(&seek->position); mark && mark->block == *block) {
+        locate(tableRow->sourceBytes ? tableLastContentRow : tableFirstContentRow);
+        return;
+      }
+    }
+
+    tableRow.reset();
+    tableCells.clear();
+    cellRows.clear();
+    cellWidths.clear();
+    block.reset();
+    ++fragment;
+    fragmentStarted = false;
+  }
+
   void step(std::stop_token stop) {
     if (replay) {
       resetScan();
+      return;
+    }
+
+    if (tableRow) {
+      if (beforeRows) {
+        spacingRow(0);
+        --beforeRows;
+        return;
+      }
+
+      stepTable(stop);
+      return;
+    }
+
+    if (cellMode && !decoded && block && nextByte == cellEnd) {
+      finishBlock();
+      return;
     }
 
     if (block && beforeRows) {
@@ -1708,6 +2325,10 @@ struct MixedProjectionWork::State {
     }
 
     if (const auto *value = std::get_if<MixedImageFragment>(&values[fragment])) {
+      if (cellMode) {
+        fail(SourceError::INVALID_REPLY);
+      }
+
       spend(1);
       startImage(*value);
       fragmentStarted = true;
@@ -1717,18 +2338,40 @@ struct MixedProjectionWork::State {
 
     const auto &text = std::get<MixedTextFragment>(values[fragment]);
 
+    if (text.structure && text.structure->table) {
+      if (cellMode) {
+        fail(SourceError::INVALID_REPLY);
+      }
+
+      startTable(text);
+      return;
+    }
+
     if (!fragmentStarted) {
       spend(1);
 
+      if (cellMode && (text.block != expectedCellBlock || text.structure)) {
+        fail(SourceError::INVALID_REPLY);
+      }
+
       if (!block) {
-        if (text.offset != 0) {
+        if (text.offset != (cellMode ? cellBegin : 0)) {
           fail(SourceError::INVALID_CURSOR);
         }
 
         block = text.block;
-        nextByte = lineBegin = lineEnd = 0;
+        nextByte = lineBegin = lineEnd = cellMode ? cellBegin : 0;
         blockHadRows = false;
-        startParagraph(text.format);
+        auto cellFormat = text.format;
+
+        if (cellMode) {
+          cellFormat = {};
+          cellFormat.wrap = MixedParagraphWrap::WORD;
+          cellFormat.spanPolicy = text.format.spanPolicy;
+        }
+
+        startParagraph(cellFormat, cellMode ? nullptr : text.structure);
+        paragraphStyle = text.style;
 
         const MixedAnchor start{frame->intent.request.resource, frame->intent.request.revision.dataRevision,
                                 MixedTextPosition{text.block, 0}};
@@ -1736,7 +2379,10 @@ struct MixedProjectionWork::State {
         if (!enterBlock(start)) {
           return;
         }
-      } else if (*block != text.block || text.offset != nextByte || format != text.format) {
+      } else if (*block != text.block || text.offset != nextByte ||
+                 (cellMode ? format.spanPolicy != text.format.spanPolicy
+                           : (format != text.format || hasStructure != bool(text.structure) ||
+                              (hasStructure && structure != *text.structure)))) {
         fail(SourceError::INVALID_REPLY);
       }
 
@@ -1749,12 +2395,20 @@ struct MixedProjectionWork::State {
     }
 
     if (byte != text.bytes.size()) {
+      if (cellMode && nextByte >= cellEnd) {
+        fail(SourceError::INVALID_REPLY);
+      }
+
       readByte(text);
 
       return;
     }
 
     if (text.blockEnd) {
+      if (cellMode && nextByte < cellEnd) {
+        fail(SourceError::INVALID_REPLY);
+      }
+
       finishBlock();
 
       if (ready || replay || block) {
@@ -1837,12 +2491,13 @@ MixedProjectionWork::create(std::shared_ptr<MixedDocumentSource> source, MixedPr
                       addSize(multiplySize(cells, sizeof(Grapheme) * 2 + sizeof(MixedProjectionRun) * 2 +
                                                     sizeof(MixedProjectionMap) * 2 + 16),
                               multiplySize(height, (sizeof(MixedProjectionRow) + sizeof(MixedProjectionOrigin)) * 2))));
-    const auto workBytes = addSize(
-      METADATA_ALLOWANCE, addSize(multiplySize(config.maxClusterBytes, 32),
-                                  addSize(multiplySize(config.maxFrameBytes, 6),
-                                          multiplySize(static_cast<std::size_t>(intent.viewport.width) + 1,
-                                                       sizeof(MixedProjectionRun) * 2 + sizeof(MixedProjectionMap) * 2 +
-                                                         sizeof(ParagraphUnit) * 2 + sizeof(Grapheme) * 2))));
+    const auto workBytes =
+      addSize(std::max(METADATA_ALLOWANCE, sizeof(State)),
+              addSize(multiplySize(config.maxClusterBytes, 32),
+                      addSize(multiplySize(config.maxFrameBytes, 6),
+                              multiplySize(static_cast<std::size_t>(intent.viewport.width) + 1,
+                                           sizeof(MixedProjectionRun) * 2 + sizeof(MixedProjectionMap) * 2 +
+                                             sizeof(ParagraphUnit) * 2 + sizeof(Grapheme) * 2))));
     auto credit = source->budget()->reserve({addSize(frameBytes, workBytes), 0, 1, 0});
 
     if (!credit) {

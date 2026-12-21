@@ -892,6 +892,32 @@ Description<MixedDocumentView> mixedDocument(Ref<MixedDocumentView> reference,
 } // namespace portals::ui
 
 namespace portals {
+std::expected<void, ManagedError> setMixedDocumentFocusMarker(ManagedScene &scene, Node<MixedDocumentView> node,
+                                                              bool show) {
+  auto &tree = ui::detail::SceneAccess::application(scene).tree();
+  bool changed{};
+  const auto edited = tree.edit(node, [&](MixedDocumentView &view) {
+    auto &config = detail::MixedViewAccess::state(view).config;
+
+    changed = config.showFocusMarker != show;
+    config.showFocusMarker = show;
+  });
+
+  if (!edited) {
+    return std::unexpected(ManagedError{ManagedPhase::INPUT, node.id(), edited.error(), {}, {}});
+  }
+
+  if (changed) {
+    const auto invalidated = tree.invalidate(node, Invalidation::PAINT);
+
+    if (!invalidated) {
+      return std::unexpected(ManagedError{ManagedPhase::INPUT, node.id(), invalidated.error(), {}, {}});
+    }
+  }
+
+  return {};
+}
+
 std::expected<bool, ManagedError> selectMixedDocumentLink(ManagedScene &scene, Node<MixedDocumentView> node,
                                                           bool previous) {
   auto &tree = ui::detail::SceneAccess::application(scene).tree();

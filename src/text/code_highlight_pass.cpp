@@ -3,6 +3,7 @@
 #include "code_highlight_pass.hpp"
 #include "code_decoded_input.hpp"
 #include "code_lexer.hpp"
+#include "code_markdown_fences.hpp"
 #include "code_source_input.hpp"
 #include "code_vendor_budget.hpp"
 #include <algorithm>
@@ -156,14 +157,23 @@ CodeHighlightPass::create(std::shared_ptr<ByteDocumentSource> source, std::share
       if (!flushed)
         return std::unexpected(impl->inputFailure(flushed.error()));
     }
-    const auto sealed = batch->seal(stop);
-    if (!sealed)
-      return std::unexpected(sealed.error());
     auto styles = document->takeStyles();
     if (!styles)
       return std::unexpected(impl->inputFailure(styles.error()));
     impl->styles.emplace(std::move(*styles));
     document.reset();
+    if (options.language->name == "markdown") {
+      auto binding = impl->input->bind(*batch);
+      if (!binding)
+        return std::unexpected(binding.error());
+      auto composed =
+        composeMarkdownFences(*impl->decoded, *impl->styles, impl->roles, source->budget(), disk, budget, stop);
+      if (!composed)
+        return std::unexpected(impl->inputFailure(composed.error()));
+    }
+    const auto sealed = batch->seal(stop);
+    if (!sealed)
+      return std::unexpected(sealed.error());
     auto result = std::unique_ptr<CodeHighlightPass>(new CodeHighlightPass(std::move(impl)));
     budget.reset();
     return result;
