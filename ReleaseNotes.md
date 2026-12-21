@@ -5,6 +5,33 @@ planned work is not included. An **Unreleased** heading has no publication date.
 
 ## Unreleased
 
+### Added
+
+- Structured mixed-document tables with bounded cell wrapping, column alignment
+  and source-fragment projection. Nested quotations, list markers and code
+  continuations retain their structure without changing searchable source text.
+- Markdown source highlighting composes supported fenced-language profiles with
+  the shared bounded code-syntax engine. Unknown languages retain plain bodies.
+- A configurable mixed-document focus marker, including a paint-only managed
+  setter. The marker remains enabled by default for existing Portals consumers.
+- Expanded text-annotation tests, an example and English/Russian integration
+  guides; SIXEL decimal, repeat and raster boundary regression coverage.
+
+### Development
+
+- Small standalone test changes select related native checks instead of all
+  examples, SDK consumers and whole-project naming. Uncertain changes retain
+  the full qualification path.
+- Native fixture preparation limits concurrent writers and avoids redundant
+  large-directory data. MSVC Debug qualification retains the reviewed consumer
+  debug-information policy.
+
+### Compatibility
+
+- Rebuild the static SDK and consumers together after the appended structured
+  paragraph and mixed-document configuration fields. Existing source defaults
+  and the `portals::core` target remain available.
+
 ## v0.10.0 (2026-12-16)
 
 ### Added
