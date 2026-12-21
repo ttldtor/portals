@@ -5,6 +5,8 @@ planned work is not included. An **Unreleased** heading has no publication date.
 
 ## Unreleased
 
+## v0.11.0 (2026-12-21)
+
 ### Added
 
 - Structured mixed-document tables with bounded cell wrapping, column alignment
