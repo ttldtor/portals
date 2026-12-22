@@ -19,10 +19,12 @@ namespace {
 constexpr std::uint32_t COLOR_COUNT = 256;
 // Windows Terminal clamps numeric SIXEL parameters, including repeats and extents.
 constexpr std::int32_t MAX_SIXEL_PARAMETER = 65535;
-constexpr std::uint32_t BAND_HEIGHT = 6;
+constexpr std::uint32_t BAND_HEIGHT = SIXEL_BAND_HEIGHT;
 constexpr std::uint32_t NO_NODE = std::numeric_limits<std::uint32_t>::max();
 constexpr std::size_t NODE_BYTES = 2 * sizeof(std::uint32_t) + sizeof(std::uint8_t);
 constexpr std::size_t MAX_WORK_CHUNK = 4096;
+// Three channel differences, squared distance and candidate selection per anchor.
+constexpr std::size_t EXACT_COLOR_WORK = SIXEL_COLOR_WORK_PER_ANCHOR;
 constexpr std::size_t REPEAT_TOKEN_CAPACITY = 2 + std::numeric_limits<std::uint32_t>::digits10 + 1;
 constexpr std::size_t PALETTE_ENTRY_CAPACITY = 32;
 constexpr std::size_t MAX_STAGING_CHUNKS = 64;
@@ -84,7 +86,7 @@ bool positiveRect(CanvasPixelRect value) noexcept {
          bottom <= std::numeric_limits<std::int32_t>::max();
 }
 
-Geometry validate(const RasterCommand &command, SixelRendererOptions options) {
+Geometry validate(const RasterCommand &command, const SixelRendererOptions &options) {
   const auto extent = command.image.extent();
   const auto source_right = static_cast<std::int64_t>(command.source.x) + command.source.width;
   const auto source_bottom = static_cast<std::int64_t>(command.source.y) + command.source.height;
@@ -345,10 +347,120 @@ private:
   std::span<std::uint8_t> storage_;
 };
 
+// Palette construction is fixed-size factory work, independent of image content.
+// Each renderer retains the same register definitions across concurrent preparations.
+class Palette {
+public:
+  explicit Palette(const SixelRendererOptions &options) noexcept
+      : anchors_(options.exact_colors), count_(options.exact_color_count) {
+    for (std::uint32_t index = 0; index < COLOR_COUNT; ++index) {
+      percentages_[index] = {static_cast<std::uint8_t>(((index >> 5) & 7) * 100 / 7),
+                             static_cast<std::uint8_t>(((index >> 2) & 7) * 100 / 7),
+                             static_cast<std::uint8_t>((index & 3) * 100 / 3)};
+      fallback_[index] = static_cast<std::uint8_t>(index);
+    }
+
+    const auto first = COLOR_COUNT - count_;
+
+    for (std::size_t index = 0; index < count_; ++index) {
+      const auto color = anchors_[index];
+
+      percentages_[first + index] = {percent(color.red), percent(color.green), percent(color.blue)};
+    }
+
+    for (std::size_t index = 0; index < COLOR_COUNT; ++index) {
+      const auto color = percentages_[index];
+
+      decoded_[index] = {channel(color.red), channel(color.green), channel(color.blue)};
+    }
+
+    // RGB332 bins whose registers were reserved must never address a changed
+    // register accidentally. Choose a stable remaining RGB332 fallback once.
+    for (auto index = first; index < COLOR_COUNT; ++index) {
+      const RgbColor original{channel(static_cast<std::uint8_t>(((index >> 5) & 7) * 100 / 7)),
+                              channel(static_cast<std::uint8_t>(((index >> 2) & 7) * 100 / 7)),
+                              channel(static_cast<std::uint8_t>((index & 3) * 100 / 3))};
+      auto nearest = distance(original, decoded_[0]);
+
+      fallback_[index] = 0;
+
+      for (std::size_t candidate = 1; candidate < first; ++candidate) {
+        const auto candidateDistance = distance(original, decoded_[candidate]);
+
+        if (candidateDistance < nearest) {
+          nearest = candidateDistance;
+          fallback_[index] = static_cast<std::uint8_t>(candidate);
+        }
+      }
+    }
+  }
+
+  RgbColor percentages(std::uint32_t index) const noexcept {
+    return percentages_[index];
+  }
+
+  std::size_t columnWork() const noexcept {
+    return COLUMN_WORK + BAND_HEIGHT * count_ * EXACT_COLOR_WORK;
+  }
+
+  std::uint8_t sample(RgbColor pixel) const noexcept {
+    const auto base = static_cast<std::uint8_t>((pixel.red & 0xe0) | ((pixel.green & 0xe0) >> 3) | (pixel.blue >> 6));
+
+    if (!count_) {
+      return base;
+    }
+
+    auto selected = fallback_[base];
+    auto nearest = distance(pixel, decoded_[selected]);
+    const auto first = COLOR_COUNT - count_;
+
+    for (std::size_t index = 0; index < count_; ++index) {
+      const auto candidateDistance = distance(pixel, anchors_[index]);
+
+      // Exact source RGB always selects its owned anchor, even if protocol
+      // rounding makes another register numerically closer to the final color.
+      if (!candidateDistance) {
+        return static_cast<std::uint8_t>(first + index);
+      }
+
+      if (candidateDistance < nearest) {
+        nearest = candidateDistance;
+        selected = static_cast<std::uint8_t>(first + index);
+      }
+    }
+
+    return selected;
+  }
+
+private:
+  static std::uint8_t percent(std::uint8_t value) noexcept {
+    return static_cast<std::uint8_t>((static_cast<std::uint32_t>(value) * 100 + 127) / 255);
+  }
+
+  static std::uint8_t channel(std::uint8_t value) noexcept {
+    return static_cast<std::uint8_t>((static_cast<std::uint32_t>(value) * 255 + 50) / 100);
+  }
+
+  static std::uint32_t distance(RgbColor first, RgbColor second) noexcept {
+    const auto red = static_cast<int>(first.red) - second.red;
+    const auto green = static_cast<int>(first.green) - second.green;
+    const auto blue = static_cast<int>(first.blue) - second.blue;
+
+    return static_cast<std::uint32_t>(red * red + green * green + blue * blue);
+  }
+
+  std::array<RgbColor, COLOR_COUNT> percentages_{};
+  std::array<RgbColor, COLOR_COUNT> decoded_{};
+  std::array<std::uint8_t, COLOR_COUNT> fallback_{};
+  const std::array<RgbColor, 16> anchors_;
+  const std::size_t count_;
+};
+
 template <class Storage> class Pass {
 public:
-  Pass(const RasterCommand &command, Geometry geometry, Nodes nodes, Work &work, Bytes<Storage> &output) noexcept
-      : command_(command), geometry_(geometry), nodes_(nodes), work_(work), output_(output),
+  Pass(const RasterCommand &command, Geometry geometry, Nodes nodes, const Palette &palette, Work &work,
+       Bytes<Storage> &output) noexcept
+      : command_(command), geometry_(geometry), nodes_(nodes), palette_(palette), work_(work), output_(output),
         pixels_(command.image.pixels()), stride_(command.image.stride()),
         unscaled_(command.source.width == command.destination.width &&
                   command.source.height == command.destination.height) {
@@ -391,11 +503,13 @@ private:
       *end++ = ';';
       *end++ = '2';
       *end++ = ';';
-      number(((color >> 5) & 7) * 100 / 7);
+      const auto channels = palette_.percentages(color);
+
+      number(channels.red);
       *end++ = ';';
-      number(((color >> 2) & 7) * 100 / 7);
+      number(channels.green);
       *end++ = ';';
-      number((color & 3) * 100 / 3);
+      number(channels.blue);
       output_.append({entry.data(), static_cast<std::size_t>(end - entry.data())});
     }
   }
@@ -409,8 +523,7 @@ private:
       command_.source.y + (unscaled_ ? local_y : local_y * command_.source.height / command_.destination.height);
     const auto offset = static_cast<std::size_t>(source_y) * stride_ + static_cast<std::size_t>(source_x) * 3;
 
-    return static_cast<std::uint8_t>((pixels_[offset] & 0xe0) | ((pixels_[offset + 1] & 0xe0) >> 3) |
-                                     (pixels_[offset + 2] >> 6));
+    return palette_.sample({pixels_[offset], pixels_[offset + 1], pixels_[offset + 2]});
   }
 
   void build(std::uint32_t top) {
@@ -428,7 +541,7 @@ private:
     std::uint32_t count{};
 
     for (auto x = geometry_.left; x < geometry_.width; ++x) {
-      work_.spend(COLUMN_WORK);
+      work_.spend(palette_.columnWork());
 
       std::array<std::uint8_t, BAND_HEIGHT> colors{};
       std::array<std::uint8_t, BAND_HEIGHT> masks{};
@@ -525,6 +638,7 @@ private:
   const RasterCommand &command_;
   Geometry geometry_;
   Nodes nodes_;
+  const Palette &palette_;
   Work &work_;
   Bytes<Storage> &output_;
   // Borrowed only for this synchronous pass; command_ retains the image lease.
@@ -538,7 +652,7 @@ private:
 class SixelRenderer final : public RasterRenderer {
 public:
   SixelRenderer(RasterWriterProfile profile, SixelRendererOptions options) noexcept
-      : profile_(profile), options_(options) {
+      : profile_(profile), options_(options), palette_(options) {
   }
 
   RasterWriterProfile profile() const noexcept override {
@@ -567,14 +681,14 @@ public:
         Staging staging(work, preparation, options_.staging_chunk_bytes, stop);
         Bytes output(work, StagedStorage{staging});
 
-        Pass(command, geometry, nodes, work, output).encode();
+        Pass(command, geometry, nodes, palette_, work, output).encode();
 
         return staging.seal(output.size());
       }
 
       Bytes measurement(work, ExactStorage{});
 
-      Pass(command, geometry, nodes, work, measurement).encode();
+      Pass(command, geometry, nodes, palette_, work, measurement).encode();
       work.release();
 
       auto encoded = preparation.allocateEncoded(measurement.size(), stop);
@@ -585,7 +699,7 @@ public:
 
       Bytes output(work, ExactStorage{encoded->bytes()});
 
-      Pass(command, geometry, nodes, work, output).encode();
+      Pass(command, geometry, nodes, palette_, work, output).encode();
       work.spend(0);
       work.release();
 
@@ -606,16 +720,26 @@ public:
 private:
   const RasterWriterProfile profile_;
   const SixelRendererOptions options_;
+  const Palette palette_;
 };
 } // namespace
 
 std::expected<std::shared_ptr<RasterRenderer>, SceneWriterError>
 createSixelRenderer(RasterWriterProfile qualifiedProfile, SixelRendererOptions options) {
-  if (options.staging_chunk_bytes > MAX_STAGING_CHUNK_BYTES || options.work_reservation_units == 0 ||
+  if (options.exact_color_count > options.exact_colors.size() ||
+      options.staging_chunk_bytes > MAX_STAGING_CHUNK_BYTES || options.work_reservation_units == 0 ||
       options.work_reservation_units > MAX_WORK_CHUNK || options.max_encoded_extent.width <= 0 ||
       options.max_encoded_extent.height <= 0 || options.max_encoded_extent.width > MAX_SIXEL_PARAMETER ||
       options.max_encoded_extent.height > MAX_SIXEL_PARAMETER) {
     return std::unexpected(SceneWriterError{SceneWriterErrorKind::INVALID_ARGUMENT});
+  }
+
+  for (std::size_t index = 0; index < options.exact_color_count; ++index) {
+    for (std::size_t previous = 0; previous < index; ++previous) {
+      if (options.exact_colors[index] == options.exact_colors[previous]) {
+        return std::unexpected(SceneWriterError{SceneWriterErrorKind::INVALID_ARGUMENT});
+      }
+    }
   }
 
   if (qualifiedProfile.identity == 0 || qualifiedProfile.capability_revision == 0 ||
