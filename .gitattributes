@@ -26,3 +26,7 @@
 
 /examples/document_view/archive.sql text eol=lf
 /examples/document_view/archive.sql.gz -text
+
+# Preserve exact bytes of checksum-pinned native drawing resources.
+/libs/drawing/vendor/stb_truetype.h -text
+/libs/drawing/assets/NotoSerif-Regular.ttf -text
