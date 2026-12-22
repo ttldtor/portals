@@ -534,3 +534,5 @@ python tools/release/publish.py --directory C:/artifacts/release-candidate `
 Точки входа Python также поддерживают `-h` / `--help` для справки. Скрипты
 PowerShell с `[CmdletBinding()]` принимают стандартные общие параметры;
 их показывает `Get-Help <script> -Full`.
+
+Релизный SDK включает необязательный `portals::drawing` и лицензии шрифта и поставщика. Проверка перенесённого SDK использует этот компонент; при обычной сборке из исходников он по умолчанию отключён.

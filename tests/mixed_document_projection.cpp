@@ -68,6 +68,10 @@ public:
     return origin;
   }
 
+  bool remapsAnchors() const noexcept override {
+    return remap;
+  }
+
   std::expected<MixedReadResult, SourceError> read(const MixedReadCommand &command, MixedSliceBuilder &out,
                                                    std::stop_token stop) override {
     ++reads;
@@ -76,7 +80,7 @@ public:
       return std::unexpected(SourceError::CANCELLED);
     }
 
-    if (command.revision.dataRevision != 1) {
+    if (command.revision.dataRevision != revision) {
       return std::unexpected(SourceError::REVISION_CHANGED);
     }
 
@@ -208,7 +212,7 @@ public:
     if (cycle) {
       return std::unexpected(SourceError::UNSUPPORTED);
     }
-    if (revision != 1 || anchor.revision != 1) {
+    if (revision != this->revision || (anchor.revision != revision && !remap)) {
       return std::unexpected(SourceError::REVISION_CHANGED);
     }
 
@@ -221,6 +225,12 @@ public:
     for (std::size_t index = 0; index != blocks.size(); ++index) {
       if (blocks[index].id == id) {
         MixedAnchorResolution result{anchor, {anchor.resource.identity, {index, 0}}};
+
+        result.anchor.revision = revision;
+
+        if (mappedPosition) {
+          result.anchor.position = *mappedPosition;
+        }
 
         if (contextEnabled && (!missingContext || *missingContext != index)) {
           const auto start = [&](std::size_t at) -> MixedAnchor {
@@ -252,6 +262,9 @@ public:
 
   std::vector<BookBlock> blocks;
   std::size_t chunk{7};
+  std::uint64_t revision{1};
+  bool remap{};
+  std::optional<std::variant<MixedTextPosition, MixedImagePosition>> mappedPosition;
   bool origin{true};
   bool temporary{};
   bool cycle{};
@@ -364,7 +377,7 @@ struct Fixture {
   MixedProjectionIntent intent(CellSize viewport) {
     MixedProjectionIntent result;
 
-    result.request = *source->begin(1);
+    result.request = *source->begin(book->revision);
     result.viewport = viewport;
     result.geometry = {{1, 1}, 1, RasterGeometryProvenance::EXPLICIT_OVERRIDE, raster->domainId()};
 
@@ -699,6 +712,92 @@ void anchorsGeometryAndCredits() {
   check(blocker && !denied && denied.error() == SourceError::WOULD_BLOCK &&
           std::get<MixedProjectionTextRow>((*first.frame)->rows.front()).text.bytes() == "efgh",
         "failed next projection damaged an independently pinned last-good frame");
+}
+
+void remappedTextImageReveals() {
+  MixedProjectionConfig config;
+
+  // Keep the fixture image at its natural eight-row height, independent of the viewport width.
+  config.imageUpscale = false;
+
+  for (const bool toImage : {false, true}) {
+    for (const bool withContext : {false, true}) {
+      for (const std::uint64_t revision : {1, 2}) {
+        Fixture fixture;
+
+        fixture.book->remap = true;
+        fixture.book->revision = revision;
+        fixture.book->contextEnabled = withContext;
+        fixture.book->blocks.push_back(toImage ? BookBlock{{1, 1}, {}, fixture.image(4, 8)}
+                                               : BookBlock{{1, 1}, "first\nsecond\nthird\nfourth\nfifth"});
+        fixture.book->mappedPosition =
+          toImage ? std::variant<MixedTextPosition, MixedImagePosition>(
+                      MixedImagePosition{{1, 1}, MixedImagePosition::IMAGE_END / 2})
+                  : std::variant<MixedTextPosition, MixedImagePosition>(MixedTextPosition{{1, 1}, 6});
+        fixture.mount();
+
+        const auto original = toImage ? MixedAnchor{fixture.source->resource(), 1, MixedTextPosition{{1, 1}, 17}}
+                                      : MixedAnchor{fixture.source->resource(), 1, MixedImagePosition{{1, 1}, 12345}};
+        auto intent = fixture.intent({12, 2});
+
+        intent.request = *fixture.source->begin(revision, {}, original);
+
+        const auto result = project(fixture, intent, config);
+
+        check(result.frame.has_value(), "explicit text/image remapping failed to reach a projection frame");
+
+        if (!result.frame) {
+          continue;
+        }
+
+        const auto &frame = **result.frame;
+
+        check(frame.intent.request.reveal == original,
+              "text/image projection replaced the requested logical mark with its mapped position");
+        check(frame.firstAnchor && frame.firstAnchor->resource == original.resource &&
+                frame.firstAnchor->revision == revision &&
+                std::holds_alternative<MixedImagePosition>(frame.firstAnchor->position) == toImage,
+              "text/image projection retained the stale anchor kind or revision");
+        check(!frame.rows.empty(), "text/image remapping produced an empty projection frame");
+
+        if (frame.rows.empty()) {
+          continue;
+        }
+
+        if (toImage) {
+          const auto *row = std::get_if<MixedProjectionImageRow>(&frame.rows.front());
+
+          check(row && row->block == RowId{1, 1} && row->totalRows == 8 && row->destination.width == 4 &&
+                  row->destination.height == 8 && row->rowWithinImage == 4,
+                "text-to-image reveal lost the mapped image fraction");
+        } else {
+          const auto *row = std::get_if<MixedProjectionTextRow>(&frame.rows.front());
+
+          check(row && row->block == RowId{1, 1} && row->begin == 6 && row->text.bytes() == "second",
+                "image-to-text reveal lost the mapped source byte offset");
+        }
+      }
+    }
+  }
+}
+
+void remappedTextPositionStillRequiresExistingBytes() {
+  Fixture fixture;
+
+  fixture.book->remap = true;
+  fixture.book->blocks.push_back({{1, 1}, "abc"});
+  fixture.book->mappedPosition = MixedTextPosition{{1, 1}, 100};
+  fixture.mount();
+
+  const MixedAnchor original{fixture.source->resource(), 1, MixedImagePosition{{1, 1}, 0}};
+  auto intent = fixture.intent({12, 2});
+
+  intent.request = *fixture.source->begin(1, {}, original);
+
+  const auto result = project(fixture, intent);
+
+  check(!result.frame && result.frame.error() == SourceError::ROW_NOT_FOUND,
+        "image-to-text remapping published an unproven byte offset beyond the target block");
 }
 
 void temporaryTailAndUnknownOrigin() {
@@ -1074,6 +1173,94 @@ void tableRowsStreamCellsWithOriginalOffsets() {
           "table authored cell alignment or column geometry was lost");
     check(row.sourceRuns.size() >= 3 && row.sourceRuns.back().sourceBegin == 21,
           "composed table maps changed canonical row byte coordinates");
+  }
+}
+
+void tableAfterSpacingKeepsSemanticEnd() {
+  Fixture fixture;
+  MixedParagraphStructure structure;
+  structure.table.emplace();
+  structure.table->totalColumns = structure.table->cellCount = 1;
+  structure.table->sourceBytes = 3;
+  structure.table->cells[0].end = 3;
+  MixedParagraphFormat lastFormat;
+  lastFormat.spaceAfter = 1;
+  fixture.book->blocks.push_back({{1, 1}, "one", {}, {}, {}, {}, structure});
+  fixture.book->blocks.push_back({{2, 1}, "two", {}, {}, {}, lastFormat, structure});
+  fixture.book->blocks.push_back({{3, 1}, "prose", {}, {}, {}, {}, {}});
+  fixture.mount();
+
+  for (std::size_t i = 0; i < 2; ++i) {
+    auto &table = *fixture.book->blocks[i].structure->table;
+    table.cells[0].start = {fixture.source->resource().identity, {(std::uint64_t{1} << 63) | i, 0}};
+    table.nextRowCursor = {fixture.source->resource().identity, {i + 1, 0}};
+    table.edgeAfter = SourceEdge::MORE;
+  }
+
+  const auto result = project(fixture, fixture.intent({16, 8}));
+  check(textRows(result) == std::vector<std::string>{"one", "two", "", "prose"},
+        "table after-spacing lost or inserted between rows");
+  auto intent = fixture.intent({16, 1});
+  intent.anchor = MixedAnchor{fixture.source->resource(), 1, MixedTextPosition{{2, 1}, 3}};
+  const auto end = project(fixture, intent);
+  check(textRows(end) == std::vector<std::string>{"two"}, "table semantic end resolved to spacer");
+
+  auto spacerIntent = fixture.intent({16, 1});
+  spacerIntent.absoluteTopRow = 2;
+  const auto spacer = project(fixture, spacerIntent);
+  check(spacer.frame && textRows(spacer) == std::vector<std::string>{""} && (*spacer.frame)->firstAnchor &&
+          (*spacer.frame)->rowOrigins.size() == 1 &&
+          std::holds_alternative<MixedTextPosition>((*spacer.frame)->rowOrigins.front().blockStart.position) &&
+          std::get<MixedTextPosition>((*spacer.frame)->rowOrigins.front().blockStart.position).block == RowId{2, 1} &&
+          (*spacer.frame)->rowOrigins.front().rowWithinBlock == 1,
+        "table spacer lost its physical origin");
+  if (spacer.frame && (*spacer.frame)->firstAnchor && (*spacer.frame)->rowOrigins.size() == 1) {
+    auto nextIntent = fixture.intent({16, 1});
+    nextIntent.anchor = (*spacer.frame)->firstAnchor;
+    nextIntent.origin = (*spacer.frame)->rowOrigins.front();
+    nextIntent.rowDelta = 1;
+    check(textRows(project(fixture, nextIntent)) == std::vector<std::string>{"prose"},
+          "relative scroll from table spacer did not reach following prose");
+  }
+}
+
+void tableWordBoundaryResumesAfterFullCellRow() {
+  for (const auto chunk : {std::size_t{1}, std::size_t{64}}) {
+    Fixture fixture;
+    MixedParagraphFormat format;
+    MixedParagraphStructure structure;
+
+    format.wrap = MixedParagraphWrap::WORD;
+    structure.table.emplace();
+    structure.table->sourceBytes = 8;
+    structure.table->totalColumns = structure.table->cellCount = 1;
+    structure.table->cells[0].end = 8;
+    fixture.book->chunk = chunk;
+    fixture.book->blocks.push_back({{1, 1}, "abcd xyz", {}, {}, {}, format, structure});
+    fixture.book->blocks.push_back({{2, 1}, "TAIL", {}, {}, {}, {}, {}});
+    fixture.mount();
+
+    auto &table = *fixture.book->blocks[0].structure->table;
+
+    table.cells[0].start = {fixture.source->resource().identity, {std::uint64_t{1} << 63, 0}};
+    table.nextRowCursor = {fixture.source->resource().identity, {1, 0}};
+    table.edgeAfter = SourceEdge::MORE;
+
+    const auto result = project(fixture, fixture.intent({4, 8}));
+
+    check(result.frame && (*result.frame)->finalEnd && (*result.frame)->rows.size() == 3,
+          "full-cell trailing space repeated empty rows instead of finishing the table and following text");
+
+    if (result.frame && (*result.frame)->rows.size() == 3) {
+      const auto &rows = (*result.frame)->rows;
+
+      check(std::get<MixedProjectionTextRow>(rows[0]).text.bytes() == "abcd" &&
+              std::get<MixedProjectionTextRow>(rows[1]).text.bytes() == "xyz" &&
+              std::get<MixedProjectionTextRow>(rows[2]).text.bytes() == "TAIL" &&
+              std::get<MixedProjectionTextRow>(rows[1]).begin == 5 &&
+              std::get<MixedProjectionTextRow>(rows[1]).end == 8,
+            "resumed table row changed text or canonical source offsets");
+    }
   }
 }
 
@@ -2091,6 +2278,8 @@ int main() {
     splitUtf8AndLongParagraph();
     stylesControlsAndFailures();
     anchorsGeometryAndCredits();
+    remappedTextImageReveals();
+    remappedTextPositionStillRequiresExistingBytes();
     temporaryTailAndUnknownOrigin();
     impossibleWorkOverlap();
     crlfBoundariesAcrossQuanta();
@@ -2099,6 +2288,8 @@ int main() {
     wordParagraphsAndOriginalPositions();
     ordinarySourcePageCapacityRemainsCompact();
     tableRowsStreamCellsWithOriginalOffsets();
+    tableAfterSpacingKeepsSemanticEnd();
+    tableWordBoundaryResumesAfterFullCellRow();
     tableCellSemanticBoundariesAndFailures();
     tableBoundaryAnchorsAvoidLongNeighborAndDividers();
     emptyTableAndQuoteSpacingKeepStructuralRows();

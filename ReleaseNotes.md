@@ -5,6 +5,31 @@ planned work is not included. An **Unreleased** heading has no publication date.
 
 ## Unreleased
 
+### Added
+
+- Optional `portals::drawing` component for bounded native drawing, measured
+  text, embedded serif glyphs and raster output. Published native SDKs include
+  the component, relocatable CMake exports and the required font/vendor notices.
+  Source builds keep the component disabled unless explicitly requested.
+
+### Fixed
+
+- Preserve selected theme colors in a stable SIXEL palette.
+- Resume mixed-document table word wrapping after a full cell row and preserve
+  table after-spacing in projected fragments.
+- Allow text/image anchor remapping only with source-backed position evidence.
+
+### Release validation
+
+- Seal and verify the same qualified Release libraries before packaging,
+  including the drawing archive and its install/export metadata.
+- Verify the drawing component from a separate relocated SDK consumer.
+
+### Compatibility
+
+- Rebuild the static SDK and consumers together. Existing source defaults and
+  the `portals::core` target remain available; drawing is an optional component.
+
 ## v0.11.0 (2026-12-21)
 
 ### Added

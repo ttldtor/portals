@@ -8,7 +8,7 @@ Required: SOURCE_DIR, SOURCE_REVISION (40-hex commit), BUILD_DIR,
 HEADLESS_RECEIPT (successful Release validation JSON), PROOF_FILE (absolute path).
 Optional: SEAL=OFF. ON records a new proof after full CTest and docs; OFF verifies it.
 Requires committed clean tracked source, native x64 Ninja Release, tests/examples/
-tools/docs/SIXEL ON, fuzzers/GZIP OFF, and existing libraries/examples/docs.
+tools/docs/SIXEL/drawing ON, fuzzers/GZIP OFF, and existing libraries/examples/docs.
 Windows requires the static Release CRT. No compilation or installation occurs.
 Seal creates one new proof file; verify is read-only. No overwrite or publishing.
 The workflow must run full CTest successfully before sealing; a receipt alone
@@ -84,6 +84,7 @@ foreach(option IN ITEMS TESTS EXAMPLES TOOLS DOCS)
 endforeach()
 requireCache(PORTALS_BUILD_FUZZERS OFF)
 requireCache(PORTALS_ENABLE_SIXEL ON)
+requireCache(PORTALS_ENABLE_DRAWING ON)
 requireCache(PORTALS_ENABLE_GZIP OFF)
 if(CMAKE_HOST_WIN32)
   requireCache(CMAKE_MSVC_RUNTIME_LIBRARY MultiThreaded)
@@ -125,6 +126,11 @@ foreach(library IN ITEMS portals_core portals_sixel portals_utf8proc)
     message(FATAL_ERROR "Validated build library missing: ${library}")
   endif()
 endforeach()
+set(drawingArchive "libs/drawing/${prefix}portals_drawing${suffix}")
+if(NOT EXISTS "${BUILD_DIR}/${drawingArchive}" OR IS_DIRECTORY "${BUILD_DIR}/${drawingArchive}" OR IS_SYMLINK "${BUILD_DIR}/${drawingArchive}")
+  message(FATAL_ERROR "Validated build library missing or unsafe: ${drawingArchive}")
+endif()
+list(APPEND inputs "${drawingArchive}")
 foreach(name IN ITEMS dashboard gallery custom_widget editor_history click_handlers)
   list(APPEND inputs "examples/${name}/portals_${name}${exe}")
 endforeach()
@@ -174,7 +180,9 @@ endforeach()
 # install manifest itself is intentionally excluded: installation updates it.
 file(GLOB_RECURSE installRecords RELATIVE "${BUILD_DIR}"
   "${BUILD_DIR}/cmake_install.cmake" "${BUILD_DIR}/*/cmake_install.cmake"
-  "${BUILD_DIR}/PortalsConfig*.cmake" "${BUILD_DIR}/CMakeFiles/Export/*.cmake")
+  "${BUILD_DIR}/PortalsConfig*.cmake" "${BUILD_DIR}/CMakeFiles/Export/*.cmake"
+  "${BUILD_DIR}/libs/drawing/PortalsDrawingConfig.cmake"
+  "${BUILD_DIR}/libs/drawing/CMakeFiles/Export/*.cmake")
 file(GLOB_RECURSE targetExports "${BUILD_DIR}/CMakeFiles/Export/*PortalsTargets.cmake")
 if(NOT EXISTS "${BUILD_DIR}/cmake_install.cmake" OR NOT EXISTS "${BUILD_DIR}/PortalsConfig.cmake" OR NOT targetExports)
   message(FATAL_ERROR "Validated build installer/config/exports are missing")

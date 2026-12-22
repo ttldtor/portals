@@ -570,7 +570,7 @@ std::expected<MixedDocumentSlice, SourceError> MixedDocumentSource::load(const M
 
         if (!valid(resolved->anchor) || resolved->anchor.resource != resource_ ||
             resolved->anchor.revision != request.revision.dataRevision ||
-            resolved->anchor.position.index() != request.reveal->position.index() ||
+            (!anchorRemapping_ && resolved->anchor.position.index() != request.reveal->position.index()) ||
             blockOf(resolved->anchor) != blockOf(*request.reveal) || resolved->cursor.source != resource_.identity) {
           return std::unexpected(SourceError::INVALID_REPLY);
         }

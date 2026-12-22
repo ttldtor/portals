@@ -275,7 +275,7 @@ jobs:
           -DCMAKE_C_COMPILER=clang-20 -DCMAKE_CXX_COMPILER=clang++-20
           -DCMAKE_CXX_FLAGS=--gcc-install-dir=/usr/lib/gcc/x86_64-linux-gnu/14
           -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DPORTALS_BUILD_TESTS=ON
-          -DPORTALS_BUILD_EXAMPLES=ON -DPORTALS_ENABLE_SIXEL=ON
+          -DPORTALS_BUILD_EXAMPLES=ON -DPORTALS_ENABLE_SIXEL=ON -DPORTALS_ENABLE_DRAWING=ON
       - name: Check project names
         run: python3 tools/check_naming.py build/naming --clang-tidy clang-tidy-20 --jobs 2 --timings build/naming/timings.json
       - name: Save naming timings
@@ -486,7 +486,7 @@ jobs:
           "-DCMAKE_PROJECT_Portals_INCLUDE=$env:RELEASE_TEST_POLICY"
           -DPORTALS_BUILD_TESTS=ON -DPORTALS_BUILD_EXAMPLES=ON
           -DPORTALS_BUILD_TOOLS=ON -DPORTALS_BUILD_DOCS=${{ matrix.configuration == 'Release' && 'ON' || 'OFF' }} -DPORTALS_BUILD_FUZZERS=OFF
-          -DPORTALS_ENABLE_SIXEL=ON
+          -DPORTALS_ENABLE_SIXEL=ON -DPORTALS_ENABLE_DRAWING=ON
           -DPORTALS_PACKAGE_CONSUMER_MINIMAL_DEBUG_INFO=${{ matrix.toolchain == 'gcc14' && 'ON' || 'OFF' }}
           -DPORTALS_PACKAGE_TEST_TIMEOUT=${{ matrix.toolchain == 'msvc' && matrix.configuration == 'Release' && '2400' || '1200' }}
       - name: Verify the effective Windows Debug file-dialog timeout

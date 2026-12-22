@@ -341,3 +341,18 @@ the accepted current-revision frame without source reads; it is absent for a
 stale retained frame.
 
 `MixedDocumentViewConfig::showFocusMarker` defaults to `true`. Set it to `false` to hide the keyboard-focus marker, or use `setMixedDocumentFocusMarker(scene, node, show)` to change it while mounted. This is a paint-only setting: the one-cell gutter, accepted frame, source, logical anchor, columns and keyboard focus do not change. Keyboard navigation remains active while the marker is hidden.
+
+## Explicit text/image anchor remapping
+
+A provider that declares remapsAnchors() may resolve a logical mark to a text
+position or an image fraction in the same resource and stable block, including
+a kind change within one revision. The provider proves the actual target
+position; bytes are never numerically reinterpreted as image fractions.
+Providers with the default false capability must preserve the input kind.
+
+Optional block context is a proof about the actual target presentation. Supply
+canonical starts in the actual visual kind, including the same-block last hint.
+If a lazy generated block has not been prepared and its kind is unknown, omit
+the optional context; do not return an unproven text hint or render hidden
+blocks merely to construct navigation hints. Normal global navigation remains
+available for providers that declare a global origin.

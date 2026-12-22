@@ -1,0 +1,7 @@
+@PACKAGE_INIT@
+include(CMakeFindDependencyMacro)
+if(NOT TARGET portals::core)
+  find_dependency(Portals 0.11 CONFIG REQUIRED)
+endif()
+include("${CMAKE_CURRENT_LIST_DIR}/PortalsDrawingTargets.cmake")
+check_required_components(PortalsDrawing)

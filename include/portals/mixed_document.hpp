@@ -198,7 +198,8 @@ struct MixedReadResult {
 
 /** @brief Provider proof of immediate adjacency and the actual final block at one exact revision.
  * Starts use text byte zero or image fraction zero. Absence of previous proves the first block.
- * Hints may cross text/image kinds and retain no provider or source storage.
+ * Hints may cross text/image kinds and retain no provider or source storage. When the last block
+ * is the resolved block, its start must use the resolved anchor's actual text/image kind.
  */
 struct MixedBlockContext {
   std::optional<MixedAnchor> previousBlockStart; ///< Immediate predecessor, or proven document origin.
@@ -295,17 +296,25 @@ public:
   virtual std::expected<MixedReadResult, SourceError> read(const MixedReadCommand &command, MixedSliceBuilder &out,
                                                            std::stop_token stop) = 0;
 
-  /** @return Whether resolve can prove mappings across data revisions of the same resource.
-   * Captured once at source creation without allocation, I/O, blocking or callbacks.
+  /** @brief Declare explicit anchor remapping support within one resource and stable block identity.
+   * @return Whether resolve can prove mappings across revisions or between text and image positions.
+   * A text/image kind change is permitted at the same or another target revision only when true.
+   * The resolved offset or fraction must be valid for the actual target block; no numeric conversion
+   * between bytes and image fractions is implied. Captured once at source creation without
+   * allocation, I/O, blocking or callbacks.
    */
   virtual bool remapsAnchors() const noexcept {
     return false;
   }
 
-  /** @param anchor Qualified original typed mark. @param revision Exact target revision.
+  /** @brief Resolve a logical mark to a proven position and restart cursor in the target revision.
+   * @param anchor Qualified original typed mark. @param revision Exact target revision.
    * @param stop Cooperative worker cancellation.
    * @return Proven target/cursor, ROW_NOT_FOUND for deleted blocks, or UNSUPPORTED by default.
-   * A same-revision result also proves block presence; source rejects wrong namespaces/revisions/kinds.
+   * A same-revision result also proves block presence. The source rejects wrong resources, target
+   * revisions and block identities. Changing text/image kind requires remapsAnchors() to be true;
+   * the provider supplies the actual target position and canonical context in that kind. With the
+   * default false capability, resolution must preserve the input kind as well as its block identity.
    * Text cursors must begin at block byte zero so a projector can prove grapheme/line state while
    * scanning bounded continuation pages to the mark. An arbitrary midparagraph byte is not a restart proof.
    */

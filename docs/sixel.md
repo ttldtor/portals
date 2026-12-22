@@ -88,6 +88,48 @@ resource ownership, checked startup, `Canvas::image`, text commands, input and
 shutdown. For a background source, use the [FrameStream and ready Canvas-view](frame-stream.md)
 layer. Neither example requires FFmpeg or an application-owned terminal writer.
 
+## Stable theme colors
+
+The appended options `exact_colors` (an owned array of sixteen `RgbColor` values)
+and `exact_color_count` reserve stable palette registers for important colors:
+
+```cpp
+SixelRendererOptions options;
+options.exact_colors[0] = RgbColor{46, 52, 64};
+options.exact_colors[1] = RgbColor{216, 222, 233};
+options.exact_color_count = 2;
+auto renderer = createSixelRenderer(profile, options);
+```
+
+The renderer copies the options. Only the active prefix participates; a count
+above sixteen or duplicate active RGB values returns `INVALID_ARGUMENT`. Zero
+active anchors preserves default RGB332 bytes and ignores unused entries.
+An exact source RGB match selects its reserved register. Other pixels use a
+remaining RGB332 fallback or a closer supplied anchor, using bounded squared
+RGB distance. Reserved registers are excluded from RGB332 fallback addressing.
+
+One immutable 256-register palette is built at creation and emitted with every
+image. Include all colors of the session's themes before creating the renderer.
+Theme changes and image preparation order then leave retained neighboring
+images' registers unchanged. Replacing the renderer with a different palette
+requires repainting all graphics that share terminal color registers. There is
+no per-image adaptive palette or mutable encoder cache. Concurrent preparations
+share only immutable palette data.
+
+SIXEL RGB channels are integer percentages from zero to one hundred. Anchors are
+rounded to the nearest percentage: exact source matching cannot promise an exact
+eight-bit terminal color. For example, `#2e3440` becomes `18;20;25`, approximately
+`#2e3340` after percentage conversion, instead of the coarse RGB332 blue bin.
+Terminal rounding can leave a difference of about one or two channel values.
+See the [Windows Terminal color parser](https://github.com/microsoft/terminal/blob/main/src/terminal/adapter/SixelParser.cpp)
+and [DEC SIXEL color selection](https://vt100.net/docs/vt3xx-gp/chapter14.html).
+
+Anchor comparisons are admitted before each bounded six-row column, in both
+encoding modes. Work grows with the active count; existing work, scratch,
+encoded-byte and cancellation limits still apply. Palette construction uses
+fixed-size renderer-owned storage and does not scan an image. Earlier aggregate
+initializers remain valid; rebuild SDK and consumers together because the public
+options structure is larger.
 ## Negotiate geometry through the existing owner
 
 `openNativeRasterApplicationTerminal` opens one managed terminal adapter and
@@ -121,7 +163,7 @@ and [reported size handling](https://github.com/microsoft/terminal/blob/main/src
 
 ## Encoding, bounds and cancellation
 
-The renderer uses a complete fixed RGB332 palette and nearest-neighbor scaling.
+By default, the renderer uses a complete fixed RGB332 palette and nearest-neighbor scaling.
 It preserves the original source/destination mapping under clipping. Transparent
 left/top padding positions each fragment relative to the screen origin; every
 visible image pixel is painted opaquely. Partial sixel bands do not paint their

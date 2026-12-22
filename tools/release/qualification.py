@@ -163,6 +163,11 @@ def record_debug_repair(source, build, directory, commit, tag, repository, run_i
     cache = read_cache(build / "CMakeCache.txt")
     expected = {"CMAKE_BUILD_TYPE": "Debug", "CMAKE_GENERATOR": "Ninja", "CMAKE_MSVC_RUNTIME_LIBRARY": "MultiThreadedDebug",
                 "PORTALS_BUILD_TESTS": "ON", "PORTALS_BUILD_EXAMPLES": "ON", "PORTALS_BUILD_TOOLS": "ON", "PORTALS_ENABLE_SIXEL": "ON"}
+    # Older published releases predate the optional drawing component.
+    # Require it only for releases whose SDK promises that component.
+    match = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)(?:-rc\d+)?", tag)
+    if match and tuple(map(int, match.groups())) >= (0, 12, 0):
+        expected["PORTALS_ENABLE_DRAWING"] = "ON"
     if any(cache.get(key) != value for key, value in expected.items()):
         raise ValueError("repair producer profile differs")
     flags = cache.get("CMAKE_CXX_FLAGS_DEBUG", "")

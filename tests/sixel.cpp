@@ -405,6 +405,144 @@ void comparePixels(const RasterCommand &command, const SixelOracle &decoded) {
   }
 }
 
+SixelRendererOptions anchoredOptions(std::size_t staging = 0) {
+  SixelRendererOptions options;
+
+  options.staging_chunk_bytes = staging;
+  options.exact_colors[0] = {46, 52, 64};
+  options.exact_colors[1] = {216, 222, 233};
+  options.exact_color_count = 2;
+
+  return options;
+}
+
+void exactPaletteAnchors(std::size_t staging = 0) {
+  Fixture fixture(staging);
+  auto options = anchoredOptions(staging);
+  auto image = require(fixture.resources.makeBuffer({2, 2}));
+  constexpr std::array<std::uint8_t, 12> PIXELS{46, 52, 64, 216, 222, 233, 255, 255, 170, 47, 53, 65};
+
+  std::ranges::copy(PIXELS, image.pixels().begin());
+
+  const auto first = fixture.command(require(std::move(image).seal()), {2, 3, 2, 2}, {2, 3, 2, 2});
+  const auto second = fixture.command(fixture.image({3, 2}), {1, 1, 3, 2}, {2, 1, 2, 2});
+  const auto baseline = fixture.encode(first);
+
+  options.exact_colors.fill({46, 52, 64});
+  options.exact_color_count = 0;
+  fixture.renderer = require(createSixelRenderer(PROFILE, options));
+
+  check(std::ranges::equal(baseline.bytes(), fixture.encode(first).bytes()),
+        "zero active anchors preserve default RGB332 bytes and ignore unused entries");
+  options = anchoredOptions(staging);
+  fixture.renderer = require(createSixelRenderer(PROFILE, options));
+  options.exact_colors.fill({});
+  options.exact_color_count = 0;
+
+  const auto encodedSecond = fixture.encode(second);
+  const auto encodedFirst = fixture.encode(first);
+  const auto repeatedSecond = fixture.encode(second);
+  const auto repeatedFirst = fixture.encode(first);
+  const SixelOracle decodedFirst(encodedFirst.bytes());
+  const SixelOracle decodedSecond(encodedSecond.bytes());
+
+  check(decodedFirst.palette[254] == std::array<int, 3>{18, 20, 25} && decodedFirst.at(2, 3) == 254,
+        "#2e3440 selects its owned anchor register with nearest SIXEL RGB percentages");
+
+  const auto &background = decodedFirst.palette[254];
+  const std::array<int, 3> decodedRgb{(background[0] * 255 + 50) / 100, (background[1] * 255 + 50) / 100,
+                                      (background[2] * 255 + 50) / 100};
+
+  check(decodedRgb == std::array<int, 3>{46, 51, 64},
+        "decoded dark background retains protocol precision rather than the blue RGB332 bin");
+  check(decodedFirst.at(3, 3) == 255 && decodedFirst.palette[255] == std::array<int, 3>{85, 87, 91},
+        "foreground remains in its own stable register after caller options are changed");
+  check(decodedFirst.at(2, 4) < 254 && decodedFirst.at(2, 4) >= 0,
+        "displaced RGB332 colors use an unreserved fallback instead of corrupting an anchor");
+  check(decodedFirst.at(3, 4) == 254, "near-background antialias pixels may use the closer stable anchor");
+  check(decodedFirst.at(0, 0) == -1 && decodedSecond.at(1, 1) == -1 && decodedSecond.at(2, 1) >= 0,
+        "anchored palettes retain transparent prefixes and source clipping");
+  check(decodedFirst.palette == decodedSecond.palette && decodedFirst.defined == decodedSecond.defined,
+        "different images define identical registers and cannot recolor a retained neighbor");
+  check(std::ranges::equal(encodedFirst.bytes(), repeatedFirst.bytes()) &&
+          std::ranges::equal(encodedSecond.bytes(), repeatedSecond.bytes()),
+        "image content and preparation order never mutate the renderer palette");
+  check(fixture.renderer->profile() == PROFILE, "color anchors preserve the qualified writer profile");
+}
+
+void exactPaletteBoundsAndFailures() {
+  Fixture fixture;
+  auto options = anchoredOptions();
+
+  for (const auto invalid : {std::size_t{17}, std::numeric_limits<std::size_t>::max()}) {
+    options.exact_color_count = invalid;
+
+    const auto result = createSixelRenderer(PROFILE, options);
+
+    check(!result && result.error().kind == SceneWriterErrorKind::INVALID_ARGUMENT,
+          "anchor count is validated before subtraction or array access");
+  }
+
+  options.exact_color_count = 2;
+  options.exact_colors[1] = options.exact_colors[0];
+
+  const auto duplicate = createSixelRenderer(PROFILE, options);
+
+  check(!duplicate && duplicate.error().kind == SceneWriterErrorKind::INVALID_ARGUMENT,
+        "duplicate active RGB anchors are rejected deterministically");
+  options.exact_color_count = options.exact_colors.size();
+
+  auto writable = require(fixture.resources.makeBuffer({16, 1}));
+
+  for (std::size_t index = 0; index < options.exact_colors.size(); ++index) {
+    const auto value = static_cast<std::uint8_t>(index * 17);
+
+    options.exact_colors[index] = {value, value, value};
+    std::fill_n(writable.pixels().data() + index * 3, 3, value);
+  }
+
+  fixture.renderer = require(createSixelRenderer(PROFILE, options));
+  const auto command = fixture.command(require(std::move(writable).seal()), {0, 0, 16, 1}, {0, 0, 16, 1});
+  const auto encoded = fixture.encode(command);
+  const SixelOracle decoded(encoded.bytes());
+
+  for (int index = 0; index < 16; ++index) {
+    check(decoded.at(index, 0) == 240 + index, "all sixteen exact anchors receive distinct bounded registers");
+  }
+
+  for (int kind = 0; kind < 3; ++kind) {
+    RasterPreparationLimits limits;
+
+    if (kind == 0) {
+      limits.max_work = 1;
+    } else if (kind == 1) {
+      limits.max_scratch_bytes = 1;
+    } else {
+      limits.max_encoded_bytes = 1;
+    }
+
+    auto domain = require(RasterPreparationDomain::create(limits));
+    RasterPreparation preparation(domain);
+    const auto failed = fixture.renderer->prepare(command, preparation, {});
+
+    check(!failed && failed.error().kind ==
+                       (kind == 0 ? SceneWriterErrorKind::WORK_LIMIT : SceneWriterErrorKind::RESOURCE_LIMIT),
+          "anchored encoding retains independent work, scratch and encoded limits");
+    check(domain.usage().allocations == 0 && domain.usage().scratch_bytes == 0 && domain.usage().encoded_bytes == 0,
+          "failed anchored encoding returns every payload and scratch lease");
+  }
+
+  std::stop_source stop;
+
+  stop.request_stop();
+
+  RasterPreparation preparation;
+  const auto cancelled = fixture.renderer->prepare(command, preparation, stop.get_token());
+
+  check(!cancelled && cancelled.error().kind == SceneWriterErrorKind::CANCELLED,
+        "anchored encoding observes cancellation without a partial payload");
+}
+
 void semanticFrames(std::size_t staging = 0) {
   Fixture fixture(staging);
 
@@ -733,8 +871,13 @@ void limitsAndLifetimes(std::size_t reservation = 1, std::size_t staging = 0) {
         "the last payload alias releases every retained allocation");
 }
 
-void concurrentPreparation(std::size_t staging = 0) {
+void concurrentPreparation(std::size_t staging = 0, bool anchors = false) {
   Fixture fixture(staging);
+
+  if (anchors) {
+    fixture.renderer = require(createSixelRenderer(PROFILE, anchoredOptions(staging)));
+  }
+
   const auto command = fixture.command(fixture.image({17, 13}), {1, 2, 17, 13}, {1, 2, 17, 13});
   auto domain = require(RasterPreparationDomain::create());
   std::array<bool, 4> results{};
@@ -778,9 +921,58 @@ std::size_t remainingWork(RasterPreparation &preparation) {
   return remaining;
 }
 
-void workReservationAccounting(std::size_t staging = 0) {
+void anchorComparisonWorkAdmission() {
+  Fixture fixture;
+  SixelRendererOptions options;
+
+  options.exact_color_count = options.exact_colors.size();
+
+  for (std::size_t index = 0; index < options.exact_colors.size(); ++index) {
+    const auto value = static_cast<std::uint8_t>(index * 17);
+
+    options.exact_colors[index] = {value, value, value};
+  }
+
+  const auto anchored = require(createSixelRenderer(PROFILE, options));
+  auto buffer = require(fixture.resources.makeBuffer({1, 1}));
+
+  std::ranges::fill(buffer.pixels(), 0);
+
+  const auto command = fixture.command(require(std::move(buffer).seal()), {0, 0, 1, 1}, {0, 0, 1, 1});
+  const auto cost = [&](const auto &renderer) {
+    RasterPreparationLimits limits;
+    RasterPreparation preparation(limits);
+    const auto result = require(renderer->prepare(command, preparation, {}));
+    const auto spent = limits.max_work - remainingWork(preparation);
+
+    // Both providers use two passes; remove emitted-byte costs before comparing
+    // pixel work so different decimal palette values cannot explain the result.
+    return std::pair{spent, spent - 2 * result.bytes().size()};
+  };
+  const auto ordinaryCost = cost(fixture.renderer);
+  const auto anchoredCost = cost(anchored);
+
+  check(anchoredCost.second > ordinaryCost.second,
+        "anchor comparison work is accounted independently of encoded palette byte lengths");
+  RasterPreparationLimits limits;
+
+  limits.max_work = ordinaryCost.first;
+
+  auto domain = require(RasterPreparationDomain::create(limits));
+  RasterPreparation preparation(domain);
+  const auto failed = anchored->prepare(command, preparation, {});
+
+  check(!failed && failed.error().kind == SceneWriterErrorKind::WORK_LIMIT && domain.usage().allocations == 0,
+        "a budget for ordinary RGB332 cannot bypass the extra bounded anchor work");
+}
+
+void workReservationAccounting(std::size_t staging = 0, bool anchors = false) {
   Fixture fixture(staging);
-  auto options = SixelRendererOptions{};
+  auto options = anchors ? anchoredOptions(staging) : SixelRendererOptions{};
+
+  if (anchors) {
+    fixture.renderer = require(createSixelRenderer(PROFILE, options));
+  }
 
   options.work_reservation_units = 4096;
   options.staging_chunk_bytes = staging;
@@ -1174,6 +1366,14 @@ void realMixedTransactions(bool opaqueUpdates, std::size_t reservation = 1, std:
 
 int main() {
   try {
+    exactPaletteAnchors();
+    exactPaletteAnchors(4096);
+    exactPaletteBoundsAndFailures();
+    anchorComparisonWorkAdmission();
+    concurrentPreparation(0, true);
+    concurrentPreparation(4096, true);
+    workReservationAccounting(0, true);
+    workReservationAccounting(4096, true);
     semanticFrames();
     semanticFrames(4096);
     unscaledSourceSelection();

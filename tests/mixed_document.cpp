@@ -80,11 +80,16 @@ public:
 
     resolved.revision = target;
 
-    if (badResolution) {
-      resolved.position = MixedImagePosition{{1, 1}, 0};
+    if (mappedAnchor) {
+      resolved = *mappedAnchor;
     }
 
-    return MixedAnchorResolution{resolved, {anchor.resource.identity, {0, 0}}, context};
+    if (badResolution) {
+      resolved.position = MixedImagePosition{{2, 1}, 0};
+    }
+
+    return MixedAnchorResolution{resolved, mappedCursor.value_or(SourceCursor{anchor.resource.identity, {0, 0}}),
+                                 context};
   }
 
   SourceCredit credit_;
@@ -100,6 +105,8 @@ public:
   bool badResolution{};
   bool globalOrigin{true};
   std::optional<MixedBlockContext> context;
+  std::optional<MixedAnchor> mappedAnchor;
+  std::optional<SourceCursor> mappedCursor;
 };
 
 struct Fixture {
@@ -492,6 +499,145 @@ TEST_CASE("mixed anchor resolution rejects stale namespace removed blocks and un
   ++incompatible.resource.lineage;
 
   CHECK(fixture.source->begin(2, {}, incompatible).error() == SourceError::STALE_SOURCE);
+}
+
+TEST_CASE("mixed explicit remapping preserves block identity across text and image representations") {
+  for (const bool toImage : {false, true}) {
+    for (const std::uint64_t targetRevision : {1, 2}) {
+      CAPTURE(toImage);
+      CAPTURE(targetRevision);
+      Fixture fixture;
+
+      fixture.provider->remap = true;
+      fixture.provider->revision = targetRevision;
+      fixture.source = take(MixedDocumentSource::create(fixture.provider, fixture.root, OPTIONS));
+
+      const auto original = toImage ? textAnchor(*fixture.source, 1, 3)
+                                    : MixedAnchor{fixture.source->resource(), 1, MixedImagePosition{{1, 1}, 12345}};
+      const auto actual = toImage ? MixedAnchor{fixture.source->resource(), targetRevision,
+                                                MixedImagePosition{{1, 1}, MixedImagePosition::IMAGE_END / 2}}
+                                  : textAnchor(*fixture.source, targetRevision, 2);
+      const auto blockStart = toImage
+                                ? MixedAnchor{fixture.source->resource(), targetRevision, MixedImagePosition{{1, 1}, 0}}
+                                : textAnchor(*fixture.source, targetRevision);
+
+      fixture.provider->mappedAnchor = actual;
+      fixture.provider->context = MixedBlockContext{std::nullopt, blockStart};
+
+      auto raster = take(RasterContext::create({.budget = fixture.root}));
+      auto buffer = take(raster.makeBuffer({2, 2}));
+      const auto image = take(std::move(buffer).seal());
+
+      fixture.provider->readFunction = [toImage, image](const auto &command, auto &out, auto) {
+        const auto appended = toImage ? out.image({1, 1}, image) : out.text({1, 1}, 0, "abcd", true);
+
+        if (!appended) {
+          return std::expected<MixedReadResult, SourceError>(std::unexpected(appended.error()));
+        }
+
+        return std::expected<MixedReadResult, SourceError>(
+          MixedReadResult{{command.revision.source, {1, 0}}, SourceEdge::FINAL_END});
+      };
+
+      const auto request = take(fixture.source->begin(targetRevision, {}, original));
+      auto slice = fixture.load(request);
+
+      CHECK(slice.request().reveal == original);
+      CHECK(slice.revealedAnchor() == actual);
+      REQUIRE(slice.blockContext());
+      CHECK(slice.blockContext()->lastBlockStart == blockStart);
+      REQUIRE(slice.fragments().size() == 1);
+      CHECK(std::holds_alternative<MixedImageFragment>(slice.fragments().front()) == toImage);
+      CHECK(fixture.provider->calls == 1);
+      REQUIRE(fixture.source->publish(slice));
+      CHECK(take(fixture.source->snapshot()).revealedAnchor() == actual);
+    }
+  }
+}
+
+TEST_CASE("mixed kind remapping requires the capability captured at source creation") {
+  Fixture fixture;
+  const auto original = textAnchor(*fixture.source, 1, 2);
+
+  fixture.provider->mappedAnchor = MixedAnchor{fixture.source->resource(), 1, MixedImagePosition{{1, 1}, 0}};
+
+  SUBCASE("default capability rejects a changed kind") {
+    CHECK_FALSE(fixture.source->remapsAnchors());
+  }
+
+  SUBCASE("changing the provider flag cannot enable an existing source") {
+    fixture.provider->remap = true;
+    CHECK_FALSE(fixture.source->remapsAnchors());
+  }
+
+  const auto request = take(fixture.source->begin(1, {}, original));
+  const auto result = worker([&] {
+    return fixture.source->load(request);
+  });
+
+  REQUIRE_FALSE(result);
+  CHECK(result.error() == SourceError::INVALID_REPLY);
+  CHECK(fixture.provider->calls == 0);
+}
+
+TEST_CASE("mixed explicit kind remapping rejects foreign identities and stale context before reading") {
+  Fixture fixture;
+
+  fixture.provider->remap = true;
+  fixture.provider->revision = 2;
+  fixture.source = take(MixedDocumentSource::create(fixture.provider, fixture.root, OPTIONS));
+
+  const auto original = textAnchor(*fixture.source, 1, 2);
+  const MixedAnchor actual{fixture.source->resource(), 2, MixedImagePosition{{1, 1}, 0}};
+
+  fixture.provider->mappedAnchor = actual;
+  fixture.provider->context = MixedBlockContext{std::nullopt, actual};
+
+  SUBCASE("another block") {
+    std::get<MixedImagePosition>(fixture.provider->mappedAnchor->position).block.value = 2;
+  }
+
+  SUBCASE("another block generation") {
+    ++std::get<MixedImagePosition>(fixture.provider->mappedAnchor->position).block.generation;
+  }
+
+  SUBCASE("another resource") {
+    ++fixture.provider->mappedAnchor->resource.identity.instance;
+  }
+
+  SUBCASE("another resource lineage") {
+    ++fixture.provider->mappedAnchor->resource.lineage;
+  }
+
+  SUBCASE("another target revision") {
+    fixture.provider->mappedAnchor->revision = 1;
+  }
+
+  SUBCASE("fraction outside the image") {
+    std::get<MixedImagePosition>(fixture.provider->mappedAnchor->position).fraction = MixedImagePosition::IMAGE_END + 1;
+  }
+
+  SUBCASE("cursor from another source") {
+    auto cursor = SourceCursor{fixture.source->resource().identity, {0, 0}};
+
+    ++cursor.source.epoch;
+    fixture.provider->mappedCursor = cursor;
+  }
+
+  SUBCASE("last block context still claims the original kind") {
+    fixture.provider->context->lastBlockStart = textAnchor(*fixture.source, 2);
+  }
+
+  const auto request = take(fixture.source->begin(2, {}, original));
+  const auto result = worker([&] {
+    return fixture.source->load(request);
+  });
+
+  REQUIRE_FALSE(result);
+  CHECK(result.error() == SourceError::INVALID_REPLY);
+  CHECK(fixture.provider->calls == 0);
+  CHECK(fixture.root->usage().pages == 0);
+  CHECK(fixture.root->usage().work == 0);
 }
 
 TEST_CASE("mixed image pins charge full shared owner after context source and alias retire") {
