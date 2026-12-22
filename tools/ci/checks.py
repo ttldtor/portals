@@ -17,6 +17,8 @@ def select_mode(paths):
         if path in {"README.md", "ReleaseNotes.md", "docs/diagrams.css",
                     "docs/DoxygenLayout.xml", "docs/mermaid.json"}:
             return True
+        if file.parts[:3] == ("libs", "drawing", "docs"):
+            return file.suffix == ".md"
         if file.parts[:1] != ("docs",):
             return False
         return file.suffix == ".md" or (

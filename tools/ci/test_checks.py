@@ -34,6 +34,7 @@ class SelectionTests(unittest.TestCase):
     def test_documentation_paths(self):
         for path in ("README.md", "ReleaseNotes.md", "docs/index.md",
                      "docs/ru/styles.md", "docs/images/example.png",
+                     "libs/drawing/docs/README.md", "libs/drawing/docs/README.ru.md",
                      "docs/diagrams.css", "docs/DoxygenLayout.xml", "docs/mermaid.json"):
             with self.subTest(path=path):
                 self.assertEqual(select_mode([path]), "docs")
@@ -43,13 +44,23 @@ class SelectionTests(unittest.TestCase):
                      "examples/hello.cpp", "CMakeLists.txt", "cmake/docs.cmake",
                      ".github/workflows/ci.yml", "tools/docs/check_links.py",
                      "docs/example.cpp", "docs/run.py", "docs/images/run.sh",
-                     "docs/measurements/data.json", "new-file", "vendor/README.md"):
+                     "docs/measurements/data.json", "new-file", "vendor/README.md",
+                     "libs/drawing/docs/example.cpp", "libs/drawing/docs/run.py",
+                     "libs/drawing/CMakeLists.txt", "libs/other/docs/README.md"):
             with self.subTest(path=path):
                 self.assertEqual(select_mode([path]), "full")
 
     def test_empty_and_mixed_changes_use_full(self):
         self.assertEqual(select_mode([]), "full")
         self.assertEqual(select_mode(["docs/index.md", "src/input.cpp"]), "full")
+
+    def test_drawing_documentation_does_not_hide_runtime_changes(self):
+        self.assertEqual(select_mode(["libs/drawing/docs/README.md", "libs/drawing/src/drawing.cpp"]), "full")
+        changes = [{"path": path, "status": "M"} for path in
+                   ("tools/ci/checks.py", "tools/ci/test_checks.py", "libs/drawing/docs/README.md")]
+        with patch.object(checks, "present_regular", return_value=True):
+            self.assertEqual(checks.select_hosted_mode(changes, Path("."), "base", "head", "task/guide"), "tooling")
+            self.assertFalse(checks.wasm_required(changes, Path("."), "base", "head", "task/guide"))
 
     def test_git_diff_handles_deletions_and_both_rename_paths(self):
         script = Path(__file__).with_name("checks.py").resolve()
