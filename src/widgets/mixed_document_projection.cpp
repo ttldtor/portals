@@ -2267,6 +2267,12 @@ struct MixedProjectionWork::State {
       }
     }
 
+    if (afterRows) {
+      spacingRow(tableRow->sourceBytes);
+      --afterRows;
+      return;
+    }
+
     tableRow.reset();
     tableCells.clear();
     cellRows.clear();

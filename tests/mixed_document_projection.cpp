@@ -1176,6 +1176,54 @@ void tableRowsStreamCellsWithOriginalOffsets() {
   }
 }
 
+void tableAfterSpacingKeepsSemanticEnd() {
+  Fixture fixture;
+  MixedParagraphStructure structure;
+  structure.table.emplace();
+  structure.table->totalColumns = structure.table->cellCount = 1;
+  structure.table->sourceBytes = 3;
+  structure.table->cells[0].end = 3;
+  MixedParagraphFormat lastFormat;
+  lastFormat.spaceAfter = 1;
+  fixture.book->blocks.push_back({{1, 1}, "one", {}, {}, {}, {}, structure});
+  fixture.book->blocks.push_back({{2, 1}, "two", {}, {}, {}, lastFormat, structure});
+  fixture.book->blocks.push_back({{3, 1}, "prose", {}, {}, {}, {}, {}});
+  fixture.mount();
+
+  for (std::size_t i = 0; i < 2; ++i) {
+    auto &table = *fixture.book->blocks[i].structure->table;
+    table.cells[0].start = {fixture.source->resource().identity, {(std::uint64_t{1} << 63) | i, 0}};
+    table.nextRowCursor = {fixture.source->resource().identity, {i + 1, 0}};
+    table.edgeAfter = SourceEdge::MORE;
+  }
+
+  const auto result = project(fixture, fixture.intent({16, 8}));
+  check(textRows(result) == std::vector<std::string>{"one", "two", "", "prose"},
+        "table after-spacing lost or inserted between rows");
+  auto intent = fixture.intent({16, 1});
+  intent.anchor = MixedAnchor{fixture.source->resource(), 1, MixedTextPosition{{2, 1}, 3}};
+  const auto end = project(fixture, intent);
+  check(textRows(end) == std::vector<std::string>{"two"}, "table semantic end resolved to spacer");
+
+  auto spacerIntent = fixture.intent({16, 1});
+  spacerIntent.absoluteTopRow = 2;
+  const auto spacer = project(fixture, spacerIntent);
+  check(spacer.frame && textRows(spacer) == std::vector<std::string>{""} && (*spacer.frame)->firstAnchor &&
+          (*spacer.frame)->rowOrigins.size() == 1 &&
+          std::holds_alternative<MixedTextPosition>((*spacer.frame)->rowOrigins.front().blockStart.position) &&
+          std::get<MixedTextPosition>((*spacer.frame)->rowOrigins.front().blockStart.position).block == RowId{2, 1} &&
+          (*spacer.frame)->rowOrigins.front().rowWithinBlock == 1,
+        "table spacer lost its physical origin");
+  if (spacer.frame && (*spacer.frame)->firstAnchor && (*spacer.frame)->rowOrigins.size() == 1) {
+    auto nextIntent = fixture.intent({16, 1});
+    nextIntent.anchor = (*spacer.frame)->firstAnchor;
+    nextIntent.origin = (*spacer.frame)->rowOrigins.front();
+    nextIntent.rowDelta = 1;
+    check(textRows(project(fixture, nextIntent)) == std::vector<std::string>{"prose"},
+          "relative scroll from table spacer did not reach following prose");
+  }
+}
+
 void tableWordBoundaryResumesAfterFullCellRow() {
   for (const auto chunk : {std::size_t{1}, std::size_t{64}}) {
     Fixture fixture;
@@ -2240,6 +2288,7 @@ int main() {
     wordParagraphsAndOriginalPositions();
     ordinarySourcePageCapacityRemainsCompact();
     tableRowsStreamCellsWithOriginalOffsets();
+    tableAfterSpacingKeepsSemanticEnd();
     tableWordBoundaryResumesAfterFullCellRow();
     tableCellSemanticBoundariesAndFailures();
     tableBoundaryAnchorsAvoidLongNeighborAndDividers();
