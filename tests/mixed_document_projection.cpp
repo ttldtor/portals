@@ -1176,6 +1176,46 @@ void tableRowsStreamCellsWithOriginalOffsets() {
   }
 }
 
+void tableWordBoundaryResumesAfterFullCellRow() {
+  for (const auto chunk : {std::size_t{1}, std::size_t{64}}) {
+    Fixture fixture;
+    MixedParagraphFormat format;
+    MixedParagraphStructure structure;
+
+    format.wrap = MixedParagraphWrap::WORD;
+    structure.table.emplace();
+    structure.table->sourceBytes = 8;
+    structure.table->totalColumns = structure.table->cellCount = 1;
+    structure.table->cells[0].end = 8;
+    fixture.book->chunk = chunk;
+    fixture.book->blocks.push_back({{1, 1}, "abcd xyz", {}, {}, {}, format, structure});
+    fixture.book->blocks.push_back({{2, 1}, "TAIL", {}, {}, {}, {}, {}});
+    fixture.mount();
+
+    auto &table = *fixture.book->blocks[0].structure->table;
+
+    table.cells[0].start = {fixture.source->resource().identity, {std::uint64_t{1} << 63, 0}};
+    table.nextRowCursor = {fixture.source->resource().identity, {1, 0}};
+    table.edgeAfter = SourceEdge::MORE;
+
+    const auto result = project(fixture, fixture.intent({4, 8}));
+
+    check(result.frame && (*result.frame)->finalEnd && (*result.frame)->rows.size() == 3,
+          "full-cell trailing space repeated empty rows instead of finishing the table and following text");
+
+    if (result.frame && (*result.frame)->rows.size() == 3) {
+      const auto &rows = (*result.frame)->rows;
+
+      check(std::get<MixedProjectionTextRow>(rows[0]).text.bytes() == "abcd" &&
+              std::get<MixedProjectionTextRow>(rows[1]).text.bytes() == "xyz" &&
+              std::get<MixedProjectionTextRow>(rows[2]).text.bytes() == "TAIL" &&
+              std::get<MixedProjectionTextRow>(rows[1]).begin == 5 &&
+              std::get<MixedProjectionTextRow>(rows[1]).end == 8,
+            "resumed table row changed text or canonical source offsets");
+    }
+  }
+}
+
 void tableCellSemanticBoundariesAndFailures() {
   for (int mode = 0; mode < 5; ++mode) {
     Fixture fixture;
@@ -2200,6 +2240,7 @@ int main() {
     wordParagraphsAndOriginalPositions();
     ordinarySourcePageCapacityRemainsCompact();
     tableRowsStreamCellsWithOriginalOffsets();
+    tableWordBoundaryResumesAfterFullCellRow();
     tableCellSemanticBoundariesAndFailures();
     tableBoundaryAnchorsAvoidLongNeighborAndDividers();
     emptyTableAndQuoteSpacingKeepStructuralRows();

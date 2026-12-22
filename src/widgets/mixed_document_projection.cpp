@@ -1044,11 +1044,17 @@ struct MixedProjectionWork::State {
       if (wrapSpaces && !space) {
         emitParagraphRow(clusterBegin, false, true);
 
-        if (ready || replay) {
+        if (replay) {
           return;
         }
 
+        // A completed row consumes this boundary before yielding a full frame.
+        // Otherwise a resumed one-row table decoder emits empty rows forever.
         wrapSpaces = false;
+
+        if (ready) {
+          return;
+        }
       }
 
       if (space && (wrapSpaces || units.empty())) {
