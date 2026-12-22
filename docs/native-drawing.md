@@ -31,5 +31,5 @@ not process RSS.
 
 Focused targets are portals_drawing_tests and portals_drawing_allocation_tests;
 they cover owner lifetime, metrics, clipping, pre-raster work rejection and native
-allocation failures. The [component guide](../libs/drawing/docs/README.md) has
+allocation failures. The [component guide](https://github.com/ttldtor/portals/blob/main/libs/drawing/docs/README.md) has
 standalone build instructions and backend provenance.

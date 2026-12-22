@@ -32,5 +32,5 @@ Scene::render возвращает допущенный RGB24 RasterImage без
 
 Цели portals_drawing_tests и portals_drawing_allocation_tests проверяют владельцев,
 метрики, обрезание, отказ по работе до растеризации и ошибки выделения памяти.
-[Руководство компонента](../../libs/drawing/docs/README.ru.md) содержит инструкции
+[Руководство компонента](https://github.com/ttldtor/portals/blob/main/libs/drawing/docs/README.ru.md) содержит инструкции
 самостоятельной сборки и происхождение backend.
