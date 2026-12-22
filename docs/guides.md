@@ -13,6 +13,7 @@ The [first application](first-application.md) develops a quick-note form in four
 | Task | Guide |
 |---|---|
 | Display text with terminal images | [SIXEL and mixed scenes](sixel.md) |
+| Draw measured text and shapes | [Native drawing](native-drawing.md) |
 | Present frames from a background source | [FrameStream and Canvas-view](frame-stream.md) |
 | Read styled text with block images | [Mixed documents](mixed-document.md) |
 | Read a text document | [DocumentView](document-view.md) |

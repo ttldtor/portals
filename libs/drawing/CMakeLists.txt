@@ -1,0 +1,68 @@
+cmake_minimum_required(VERSION 3.25)
+project(PortalsDrawing LANGUAGES CXX)
+option(PORTALS_DRAWING_BUILD_TESTS "Build focused native drawing contract tests" ${PROJECT_IS_TOP_LEVEL})
+option(PORTALS_DRAWING_ENABLE "Build native drawing and embedded font resources" ON)
+if(NOT PORTALS_DRAWING_ENABLE)
+  return()
+endif()
+if(NOT TARGET portals::core)
+  find_package(Portals 0.11 CONFIG REQUIRED)
+endif()
+file(SHA256 "${CMAKE_CURRENT_SOURCE_DIR}/assets/NotoSerif-Regular.ttf" font_hash)
+if(NOT font_hash STREQUAL "c8f669ceb2c9c60ccf55198b305e08a997ffca79a38cc7eeb551e643cbe66505")
+  message(FATAL_ERROR "Embedded Noto Serif asset failed its integrity check")
+endif()
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+  "${CMAKE_CURRENT_SOURCE_DIR}/assets/NotoSerif-Regular.ttf"
+  "${CMAKE_CURRENT_SOURCE_DIR}/vendor/stb_truetype.h")
+file(SHA256 "${CMAKE_CURRENT_SOURCE_DIR}/vendor/stb_truetype.h" stb_hash)
+if(NOT stb_hash STREQUAL "7a25abf066925a18bbedeeacd636ef3d10b0a925859c1118ce4420fe5e9c5024")
+  message(FATAL_ERROR "Vendored stb_truetype differs from the reviewed bounded-allocation patch")
+endif()
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/assets/NotoSerif-Regular.ttf" font_bytes HEX)
+string(REGEX REPLACE "(................................)" "\\1\n" font_bytes "${font_bytes}")
+string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," font_bytes "${font_bytes}")
+configure_file(src/builtin_font.inc.in "${CMAKE_CURRENT_BINARY_DIR}/builtin_font.inc" @ONLY)
+add_library(portals_drawing STATIC src/drawing.cpp)
+add_library(portals::drawing ALIAS portals_drawing)
+target_compile_features(portals_drawing PUBLIC cxx_std_23)
+set_target_properties(portals_drawing PROPERTIES CXX_EXTENSIONS OFF EXPORT_NAME drawing)
+target_link_libraries(portals_drawing PUBLIC portals::core)
+target_include_directories(portals_drawing PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+  $<INSTALL_INTERFACE:include>
+  PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/vendor" "${CMAKE_CURRENT_BINARY_DIR}")
+if(MSVC)
+  target_compile_options(portals_drawing PRIVATE /W4 /permissive- /utf-8)
+else()
+  target_compile_options(portals_drawing PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+if(PORTALS_DRAWING_BUILD_TESTS)
+  enable_testing()
+  add_executable(portals_drawing_tests tests/contracts.cpp)
+  target_link_libraries(portals_drawing_tests PRIVATE portals::drawing)
+  if(MSVC)
+    target_compile_options(portals_drawing_tests PRIVATE /utf-8)
+  endif()
+  add_test(NAME portals.drawing COMMAND portals_drawing_tests)
+  add_executable(portals_drawing_allocation_tests tests/allocation_failure.cpp)
+  target_compile_features(portals_drawing_allocation_tests PRIVATE cxx_std_23)
+  target_include_directories(portals_drawing_allocation_tests PRIVATE include vendor "${CMAKE_CURRENT_BINARY_DIR}")
+  target_link_libraries(portals_drawing_allocation_tests PRIVATE portals::core)
+  add_test(NAME portals.drawing.allocations COMMAND portals_drawing_allocation_tests)
+
+endif()
+
+include(GNUInstallDirs)
+include(CMakePackageConfigHelpers)
+install(TARGETS portals_drawing EXPORT PortalsDrawingTargets ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
+install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+install(EXPORT PortalsDrawingTargets FILE PortalsDrawingTargets.cmake NAMESPACE portals::
+  DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/PortalsDrawing)
+configure_package_config_file("${CMAKE_CURRENT_SOURCE_DIR}/PortalsDrawingConfig.cmake.in"
+  "${CMAKE_CURRENT_BINARY_DIR}/PortalsDrawingConfig.cmake"
+  INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/PortalsDrawing)
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/PortalsDrawingConfig.cmake"
+  DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/PortalsDrawing)
+install(FILES LICENSE.txt vendor/LICENSE.stb assets/OFL.txt vendor/provenance.json
+  DESTINATION ${CMAKE_INSTALL_DATADIR}/PortalsDrawing/licenses)

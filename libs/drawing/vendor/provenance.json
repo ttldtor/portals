@@ -1,0 +1,17 @@
+{
+  "stb": {
+    "upstream": "https://github.com/nothings/stb",
+    "commit": "6b5799bae8a1fe3792691ef4b72ae26434c3e799",
+    "original_sha256": "428cfe93520f2aed5e413a220b0db5bba5b17e2ebe5a64e4a8efa9eeeb67ec5f",
+    "local_sha256": "7a25abf066925a18bbedeeacd636ef3d10b0a925859c1118ce4420fe5e9c5024",
+    "modification": "Return on scanline allocation failure before pointer arithmetic in stbtt__rasterize_sorted_edges v2. Private translation unit disables debug assertions so checked OOM returns can propagate."
+  },
+  "font": {
+    "name": "Noto Serif Regular",
+    "url": "https://raw.githubusercontent.com/notofonts/noto-fonts/main/hinted/ttf/NotoSerif/NotoSerif-Regular.ttf",
+    "sha256": "c8f669ceb2c9c60ccf55198b305e08a997ffca79a38cc7eeb551e643cbe66505",
+    "license": "SIL Open Font License 1.1",
+    "license_file": "OFL.txt",
+    "modified": false
+  }
+}

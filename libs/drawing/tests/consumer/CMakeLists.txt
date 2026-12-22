@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.25)
+project(DrawingConsumer LANGUAGES CXX)
+find_package(PortalsDrawing CONFIG REQUIRED)
+add_executable(drawing_consumer main.cpp)
+target_link_libraries(drawing_consumer PRIVATE portals::drawing)
