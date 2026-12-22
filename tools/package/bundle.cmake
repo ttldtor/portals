@@ -8,7 +8,7 @@ if(HELP)
   message([=[Usage: cmake -DHELP=ON -P tools/package/bundle.cmake
        cmake -DSOURCE_DIR=<checkout> -DWORK_DIR=<new-dir> -DOUTPUT_ARCHIVE=<new-file> [options] -P tools/package/bundle.cmake
 Build and verify a runnable x64 Release SDK bundle from committed source.
-The SDK includes the optional SIXEL provider; ordinary source builds remain opt-in.
+The SDK includes SIXEL and native drawing; ordinary source builds remain opt-in.
 Required:
   SOURCE_DIR       Absolute existing committed Git checkout.
   WORK_DIR         New absolute staging directory outside SOURCE_DIR.
@@ -176,7 +176,7 @@ endforeach()
 set(configureArgs -S "${source}" -B "${build}" -G "${GENERATOR}"
   -DCMAKE_BUILD_TYPE=Release -DPORTALS_BUILD_TESTS=ON -DPORTALS_BUILD_EXAMPLES=ON
   -DPORTALS_BUILD_TOOLS=OFF -DPORTALS_BUILD_DOCS=ON -DPORTALS_BUILD_FUZZERS=OFF
-  -DPORTALS_ENABLE_SIXEL=ON)
+  -DPORTALS_ENABLE_SIXEL=ON -DPORTALS_ENABLE_DRAWING=ON)
 if(CMAKE_HOST_WIN32)
   list(APPEND configureArgs "-DCMAKE_MSVC_RUNTIME_LIBRARY=${MSVC_RUNTIME_LIBRARY}")
 endif()
@@ -239,7 +239,7 @@ if(NOT hostArchitecture MATCHES "^(AMD64|amd64|x86_64|X86_64)$")
   message(FATAL_ERROR "Bundle requires an x64 host, found ${hostArchitecture}")
 endif()
 if(NOT DEFINED VALIDATED_BUILD_DIR)
-  bundleBuildTargets(buildTargets)
+  bundleBuildTargets(buildTargets ON)
   bundleRun("${CMAKE_COMMAND}" --build "${build}" --config Release --parallel "${PARALLEL}"
     --target ${buildTargets})
 endif()
@@ -311,10 +311,17 @@ if(DEFINED VALIDATED_BUILD_DIR)
   file(GLOB_RECURSE installedArchives "${payload}/install/*.lib" "${payload}/install/*.a")
   foreach(archive IN LISTS installedArchives)
     get_filename_component(name "${archive}" NAME)
-    if(NOT EXISTS "${build}/${name}")
-      message(FATAL_ERROR "Installed archive is not a validated root output: ${name}")
+    # Drawing is the only installed archive produced below the root build directory.
+    # Its exact path is included in validated_build.cmake's sealed input inventory.
+    if(name STREQUAL "portals_drawing.lib" OR name STREQUAL "libportals_drawing.a")
+      set(validatedArchive "${build}/libs/drawing/${name}")
+    else()
+      set(validatedArchive "${build}/${name}")
     endif()
-    file(SHA256 "${build}/${name}" expected)
+    if(NOT EXISTS "${validatedArchive}")
+      message(FATAL_ERROR "Installed archive is not a validated build output: ${name}")
+    endif()
+    file(SHA256 "${validatedArchive}" expected)
     file(SHA256 "${archive}" actual)
     if(NOT actual STREQUAL expected)
       message(FATAL_ERROR "Installed archive differs from validated build: ${name}")
@@ -328,7 +335,7 @@ if(DEFINED VALIDATED_BUILD_DIR)
     get_filename_component(name "${archive}" NAME)
     list(APPEND installedNames "${name}")
   endforeach()
-  foreach(library IN ITEMS portals_core portals_sixel portals_utf8proc)
+  foreach(library IN ITEMS portals_core portals_sixel portals_utf8proc portals_drawing)
     if(CMAKE_HOST_WIN32)
       set(requiredArchive "${library}.lib")
     else()
@@ -384,7 +391,7 @@ string(JSON manifest SET "${manifest}" examples "${examples}")
 string(JSON manifest SET "${manifest}" limitations
   "[\"Native terminal acceptance is a separate gate; installed consumer fixtures are headless.\",\"Static SDK requires a matching compiler, architecture, standard library and CRT.\",\"Linux dynamic libraries/libc must match the recorded tuple; no universal portability claim.\",\"Themes and market data are examples; executable defaults are compiled in.\",\"Payload hashes detect accidental corruption; manifest.json is not a signed trust assertion.\"]")
 string(JSON manifest SET "${manifest}" licenses
-  "[\"licenses/LICENSE.txt\",\"licenses/LICENSE.md\",\"licenses/Unicode-LICENSE.txt\",\"licenses/textual-LICENSE.txt\",\"licenses/lyra-LICENSE.txt\",\"licenses/monocypher-LICENCE.md\"]")
+  "[\"licenses/LICENSE.txt\",\"licenses/LICENSE.md\",\"licenses/Unicode-LICENSE.txt\",\"licenses/textual-LICENSE.txt\",\"licenses/lyra-LICENSE.txt\",\"licenses/monocypher-LICENCE.md\",\"install/share/PortalsDrawing/licenses/LICENSE.txt\",\"install/share/PortalsDrawing/licenses/LICENSE.stb\",\"install/share/PortalsDrawing/licenses/OFL.txt\",\"install/share/PortalsDrawing/licenses/provenance.json\"]")
 bundleWriteHashes("${payload}" hashes)
 string(JSON manifest SET "${manifest}" files "${hashes}")
 file(WRITE "${payload}/manifest.json" "${manifest}\n")

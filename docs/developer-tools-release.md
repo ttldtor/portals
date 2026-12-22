@@ -522,3 +522,5 @@ Use the caller's logs and preserved staging. Ordinary inherited tool settings
 Python entry points also support `-h` / `--help` for usage. PowerShell scripts
 with `[CmdletBinding()]` accept standard common parameters; list them with
 `Get-Help <script> -Full`.
+
+Runnable SDK release bundles include the optional `portals::drawing` target and its font and vendor notices. The relocated SDK consumer verifies this target; ordinary source builds keep drawing disabled by default.

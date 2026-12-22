@@ -534,7 +534,7 @@ class RepairAdmissionTests(unittest.TestCase):
             consumer.mkdir(parents=True); directory.mkdir()
             policy = Path(__file__).resolve().parents[2] / "tools/release/msvc_debug_consumer.cmake"
             cache = {"CMAKE_BUILD_TYPE": "Debug", "CMAKE_GENERATOR": "Ninja", "CMAKE_MSVC_RUNTIME_LIBRARY": "MultiThreadedDebug",
-                     "PORTALS_BUILD_TESTS": "ON", "PORTALS_BUILD_EXAMPLES": "ON", "PORTALS_BUILD_TOOLS": "ON", "PORTALS_ENABLE_SIXEL": "ON",
+                     "PORTALS_BUILD_TESTS": "ON", "PORTALS_BUILD_EXAMPLES": "ON", "PORTALS_BUILD_TOOLS": "ON", "PORTALS_ENABLE_SIXEL": "ON", "PORTALS_ENABLE_DRAWING": "ON",
                      "CMAKE_CXX_FLAGS_DEBUG": "/Zi /Ob0 /Od /RTC1", "CMAKE_CXX_FLAGS": "/EHsc /bigobj"}
             def write_cache(path, values):
                 path.write_text(''.join(f'{key}:STRING={value}\n' for key, value in values.items()), encoding="utf-8")
@@ -556,6 +556,16 @@ class RepairAdmissionTests(unittest.TestCase):
                                    ("CMAKE_MSVC_RUNTIME_LIBRARY", "MultiThreaded"), ("CMAKE_TOOLCHAIN_FILE", str(policy))):
                     write_cache(build / "CMakeCache.txt", cache | {key: value})
                     with self.subTest(key=key), self.assertRaises(ValueError): qualification.record_debug_repair(*args)
+                # New releases require drawing; previously published tags remain repairable.
+                without_drawing = {key: value for key, value in cache.items() if key != "PORTALS_ENABLE_DRAWING"}
+                write_cache(build / "CMakeCache.txt", without_drawing)
+                newer = args[:4] + ("v0.12.0",) + args[5:]
+                with self.assertRaisesRegex(ValueError, "producer profile"):
+                    qualification.record_debug_repair(*newer)
+                older = args[:4] + ("v0.11.0",) + args[5:]
+                old_result = qualification.record_debug_repair(*older)
+                self.assertEqual(old_result["full_headless_tests"], 1)
+                (directory / "msvc-Debug-origin.json").unlink()
                 write_cache(build / "CMakeCache.txt", cache)
                 write_cache(consumer / "CMakeCache.txt", cache | {"CMAKE_PROJECT_NAME": "PortalsPackageConsumer", "CMAKE_EXE_LINKER_FLAGS_DEBUG": "/debug /INCREMENTAL"})
                 with self.assertRaisesRegex(ValueError, "consumer symbols"):

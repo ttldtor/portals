@@ -61,6 +61,7 @@ jobs:
           -DPORTALS_BUILD_EXAMPLES=ON
           -DPORTALS_ENABLE_GZIP=ON
           -DPORTALS_ENABLE_SIXEL=ON
+          -DPORTALS_ENABLE_DRAWING=ON
       - name: Check project names
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -160,7 +161,7 @@ jobs:
         run: |
           import os, subprocess
           subprocess.run(['cmake', '--preset', os.environ['BUILD_PRESET'],
-              '-DPORTALS_ENABLE_GZIP=ON', '-DPORTALS_ENABLE_SIXEL=ON',
+              '-DPORTALS_ENABLE_GZIP=ON', '-DPORTALS_ENABLE_SIXEL=ON', '-DPORTALS_ENABLE_DRAWING=ON',
               '-DPORTALS_PACKAGE_TEST_TIMEOUT=1200',
               '-DPORTALS_PACKAGE_CONSUMER_MINIMAL_DEBUG_INFO=' + os.environ['MINIMAL_CONSUMER_DEBUG_INFO'],
               '-DPORTALS_PACKAGE_CONSUMER_EMBEDDED_DEBUG_INFO=' + os.environ['EMBEDDED_CONSUMER_DEBUG_INFO'],

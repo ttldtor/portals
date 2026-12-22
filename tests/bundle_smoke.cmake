@@ -48,7 +48,10 @@ endif()
 
 foreach(required IN ITEMS docs/html/index.html GETTING-STARTED.md run.ps1 run.sh
     examples/external-consumer/CMakeLists.txt examples/external-consumer/main.cpp
-    themes/modern.pss themes/turbo.pss data/data.hpp docs/limitations.md)
+    themes/modern.pss themes/turbo.pss data/data.hpp docs/limitations.md
+    install/include/portals/drawing.hpp install/share/PortalsDrawing/licenses/LICENSE.txt
+    install/share/PortalsDrawing/licenses/LICENSE.stb install/share/PortalsDrawing/licenses/OFL.txt
+    install/share/PortalsDrawing/licenses/provenance.json)
   if(NOT EXISTS "${BUNDLE_DIR}/${required}")
     message(FATAL_ERROR "Required bundle payload missing: ${required}")
   endif()
@@ -120,7 +123,7 @@ if(NOT relocatedConfigCount EQUAL 1)
 endif()
 get_filename_component(relocatedConfigDir "${relocatedConfigs}" DIRECTORY)
 set(configureArgs -S "${consumerSource}" -B "${consumerBuild}" -G "${GENERATOR}"
-  -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=${prefix}" "-DPortals_DIR:PATH=${relocatedConfigDir}"
+  -DCMAKE_BUILD_TYPE=Release -DPORTALS_CONSUMER_REQUIRE_DRAWING=ON "-DCMAKE_PREFIX_PATH=${prefix}" "-DPortals_DIR:PATH=${relocatedConfigDir}"
   -DCMAKE_FIND_USE_PACKAGE_REGISTRY=OFF -DCMAKE_FIND_USE_SYSTEM_PACKAGE_REGISTRY=OFF
   -DCMAKE_FIND_USE_CMAKE_ENVIRONMENT_PATH=OFF)
 if(CMAKE_HOST_WIN32)
@@ -171,6 +174,16 @@ string(REGEX REPLACE "^[^=]*=" "" selectedPackage "${packageSelection}")
 bundlePathIsInside("${prefix}" "${selectedPackage}" selectedInside)
 if(NOT selectedInside)
   message(FATAL_ERROR "Consumer selected Portals outside relocated prefix")
+endif()
+file(STRINGS "${consumerBuild}/CMakeCache.txt" drawingSelection REGEX "^PortalsDrawing_DIR:PATH=" ENCODING UTF-8)
+list(LENGTH drawingSelection drawingCount)
+if(NOT drawingCount EQUAL 1)
+  message(FATAL_ERROR "Consumer must record one PortalsDrawing_DIR")
+endif()
+string(REGEX REPLACE "^[^=]*=" "" drawingPackage "${drawingSelection}")
+bundlePathIsInside("${prefix}" "${drawingPackage}" drawingInside)
+if(NOT drawingInside)
+  message(FATAL_ERROR "Consumer selected PortalsDrawing outside relocated prefix")
 endif()
 bundleRun("${CMAKE_COMMAND}" --build "${consumerBuild}" --config Release --parallel 2)
 bundleRun("${CMAKE_CTEST_COMMAND}" --test-dir "${consumerBuild}" -C Release
