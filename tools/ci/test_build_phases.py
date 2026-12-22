@@ -30,6 +30,10 @@ class BuildPhasesTests(unittest.TestCase):
         self.assertEqual(category("EXECUTABLE", "tests/support/no_dialogs.cpp"), "tests")
         self.assertEqual(category("STATIC_LIBRARY", "src/lib.cpp", "tests/support/no_dialogs.cpp"), "library")
         self.assertEqual(category("EXECUTABLE", "tests/no_dialogs.cpp", "tests/support/no_dialogs.cpp"), "tests")
+        self.assertEqual(category("EXECUTABLE", "libs/drawing/tests/contracts.cpp"), "tests")
+        self.assertEqual(category("EXECUTABLE", "libs/drawing/tests/allocation_failure.cpp"), "tests")
+        with self.assertRaises(ValueError):
+            category("EXECUTABLE", "libs/drawing/src/unknown.cpp")
         self.assertEqual(category("EXECUTABLE", "tests/package_consumer/a.cpp", "docs/examples/a.cpp"), "tests")
         self.assertEqual(category("EXECUTABLE", "tools/probe.cpp"), "tools")
         with self.assertRaises(ValueError):

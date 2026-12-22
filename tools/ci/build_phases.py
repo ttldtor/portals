@@ -43,7 +43,7 @@ def classify(target):
             categories.add("examples")
         elif parts[:2] == ["tests", "support"]:
             has_test_support = True
-        elif parts[:1] == ["tests"]:
+        elif parts[:1] == ["tests"] or parts[:3] == ["libs", "drawing", "tests"]:
             categories.add("tests")
         elif parts[:1] == ["tools"]:
             categories.add("tools")
