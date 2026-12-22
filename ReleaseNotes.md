@@ -5,6 +5,8 @@ planned work is not included. An **Unreleased** heading has no publication date.
 
 ## Unreleased
 
+## v0.12.0 (2026-12-22)
+
 ### Added
 
 - Optional `portals::drawing` component for bounded native drawing, measured
