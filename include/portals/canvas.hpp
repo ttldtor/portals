@@ -40,13 +40,16 @@ public:
    * @param destination Complete local placement; negative origins are allowed.
    * @param source Half-open selection inside the original image, independent of clipping.
    * @param z Ascending paint order; equal values preserve command order.
+   * @param transparentColor Optional exact source RGB key; requires a renderer with conservative cleanup.
+   * Near-key and antialiased pixels retain their RGB. The full clip occludes lower rasters;
+   * keyed pixels expose terminal cells, without alpha composition over underlying graphics.
    * @return Success for visible submission or an empty intersection; checked geometry,
    * unsupported sink, foreign domain, allocation or extension failure otherwise.
    * @note Uses only captured sink metrics. No decoding, encoding, scheduling or I/O.
    * Retained commands own their resource; this Canvas/context is never retained.
    */
   std::expected<void, RasterError> image(const RasterImage &image, CanvasPixelRect destination, ImagePixelRect source,
-                                         std::int32_t z = 0);
+                                         std::int32_t z = 0, std::optional<RgbColor> transparentColor = {});
 
   /** @brief Place the complete immutable source image.
    * @param image Owning RGB resource; an empty handle is invalid.

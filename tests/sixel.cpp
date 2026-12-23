@@ -1238,6 +1238,44 @@ void workLeaseBoundaries() {
   }
 }
 
+void colorKeyTransparency(std::size_t staging) {
+  Fixture fixture(staging);
+  auto writable = require(fixture.resources.makeBuffer({3, 7}));
+  for (int y = 0; y < 7; ++y) {
+    const std::array<std::uint8_t, 9> row{40, 44, 52, 41, 44, 52, 255, 0, 0};
+    std::copy(row.begin(), row.end(), writable.pixels().begin() + y * 9);
+  }
+  const auto image = require(std::move(writable).seal());
+  auto command = fixture.command(image, {0, 0, 6, 14}, {1, 1, 5, 13});
+  const auto opaque = fixture.encode(command);
+  command.transparent_color = RgbColor{40, 44, 52};
+  const SixelOracle decoded(fixture.encode(command).bytes());
+  for (int y = 0; y < decoded.height; ++y) {
+    for (int x = 0; x < decoded.width; ++x) {
+      const bool painted = y >= 1 && x >= 2;
+      check((decoded.pixels[static_cast<std::size_t>(y * decoded.width + x)] >= 0) == painted,
+            "color key preserves near-key foreground, scaling, clipping and partial bands");
+    }
+  }
+  command.transparent_color.reset();
+  check(std::ranges::equal(opaque.bytes(), fixture.encode(command).bytes()), "unkeyed encoding remains byte-identical");
+  auto allKey = fixture.command(fixture.image({3, 7}, true), {0, 0, 3, 7}, {0, 0, 3, 7});
+  allKey.transparent_color = RgbColor{255, 0, 0};
+  const SixelOracle empty(fixture.encode(allKey).bytes());
+  check(std::ranges::all_of(empty.pixels,
+                            [](int pixel) {
+                              return pixel == -1;
+                            }),
+        "all-key image is a valid transparent payload");
+  auto profile = PROFILE;
+  profile.opaque_raster_updates = true;
+  fixture.renderer = require(createSixelRenderer(profile));
+  RasterPreparation preparation;
+  const auto rejected = fixture.renderer->prepare(allKey, preparation, {});
+  check(!rejected && rejected.error().kind == SceneWriterErrorKind::UNSUPPORTED_PROFILE,
+        "keyed image rejects unsafe opaque-update profile");
+}
+
 void realMixedTransactions(bool opaqueUpdates, std::size_t reservation = 1, std::size_t staging = 0) {
   Fixture fixture;
   auto profile = PROFILE;
@@ -1274,10 +1312,11 @@ void realMixedTransactions(bool opaqueUpdates, std::size_t reservation = 1, std:
 
   SceneFrameWriter writer(output, options);
 
-  auto prepared = [&](RasterImage first, std::string_view overlay = "T") {
+  auto prepared = [&](RasterImage first, std::string_view overlay = "T", std::optional<RgbColor> key = {}) {
     auto scene = require(SceneFrame::from({12, 3}, {}, geometry, stamp));
 
-    require(scene.submit(RasterCommand{first, {0, 0, 6, 6}, {0, 0, 6, 6}, {0, 0, 6, 6}, viewport, geometry}));
+    require(
+      scene.submit(RasterCommand{first, {0, 0, 6, 6}, {0, 0, 6, 6}, {0, 0, 6, 6}, viewport, geometry, 0, 0, key}));
     // Its screen-origin DCS height is fifteen: a partial final band ends exactly at
     // the viewport bottom. Real host scrolling is a separate physical smoke.
     require(scene.submit(RasterCommand{black, {0, 0, 4, 7}, {14, 8, 4, 7}, {14, 8, 4, 7}, viewport, geometry}));
@@ -1348,6 +1387,30 @@ void realMixedTransactions(bool opaqueUpdates, std::size_t reservation = 1, std:
   static_cast<void>(writer.flush(TerminalDeadline::max()));
   compare(3);
 
+  if (!opaqueUpdates) {
+    const auto beforeKey = output.cell_writes;
+    require(writer.submit(prepared(blue, "T", RgbColor{0, 0, 255}), stamp));
+    static_cast<void>(writer.flush(TerminalDeadline::max()));
+    check(output.pixels[0] == -1 && output.cell_writes > beforeKey,
+          "key-only change erases the previous opaque pixels");
+    require(writer.submit(prepared(blue, "T", RgbColor{255, 0, 0}), stamp));
+    static_cast<void>(writer.flush(TerminalDeadline::max()));
+    check(output.pixels[0] == 3, "changing the key restores newly visible pixels on the same image");
+    require(writer.submit(prepared(blue), stamp));
+    static_cast<void>(writer.flush(TerminalDeadline::max()));
+    compare(3);
+    auto overlap = require(SceneFrame::from({12, 3}, {}, geometry, stamp));
+    require(overlap.submit(RasterCommand{blue, {0, 0, 6, 6}, {0, 0, 6, 6}, {0, 0, 6, 6}, viewport, geometry}));
+    require(overlap.submit(
+      RasterCommand{red, {0, 0, 6, 6}, {0, 0, 6, 6}, {0, 0, 6, 6}, viewport, geometry, 1, 0, RgbColor{255, 0, 0}}));
+    auto composed = require(prepareSceneFrame(overlap));
+    check(composed.rasters().size() == 1 && composed.rasters().front().image.id() == red.id(),
+          "keyed upper clip retains full-clip knockout occlusion of lower raster");
+    require(writer.submit(require(prepareSceneOutput(std::move(composed), fixture.renderer, domain)), stamp));
+    static_cast<void>(writer.flush(TerminalDeadline::max()));
+    check(output.pixels[0] == -1, "keyed upper raster exposes terminal cells rather than lower graphics");
+  }
+
   auto cells = require(CellBuffer::from({12, 3}, {}));
   const auto label = require(GraphemeText::from("L"));
 
@@ -1366,6 +1429,8 @@ void realMixedTransactions(bool opaqueUpdates, std::size_t reservation = 1, std:
 
 int main() {
   try {
+    colorKeyTransparency(0);
+    colorKeyTransparency(4096);
     exactPaletteAnchors();
     exactPaletteAnchors(4096);
     exactPaletteBoundsAndFailures();

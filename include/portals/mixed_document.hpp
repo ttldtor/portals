@@ -5,6 +5,7 @@
 #include <portals/document_source.hpp>
 #include <portals/model_position.hpp>
 #include <portals/raster.hpp>
+#include <portals/style.hpp>
 
 #include <array>
 #include <condition_variable>
@@ -166,6 +167,7 @@ struct MixedTextFragment {
 struct MixedImageFragment {
   RowId block;       ///< Stable image block identity.
   RasterImage image; ///< Full underlying storage remains charged, including when cropped later.
+  std::optional<RgbColor> transparent_color{}; ///< Exact source RGB key, preserved through projection.
 };
 
 /** @brief One raw source fragment, not a child widget or a rendered screen row. */
@@ -244,10 +246,14 @@ public:
                                                   bool blockEnd, std::span<const MixedTextSpan> spans, CellStyle style,
                                                   MixedParagraphFormat format,
                                                   const MixedParagraphStructure *structure);
-  /** @param block Stable image block ID. @param image Immutable fully accounted image handle.
+  /** @brief Append one image block with an optional exact source color key.
+   * @param block Stable image block ID. @param image Immutable fully accounted image handle.
+   * @param transparentColor Optional exact source RGB omitted by a qualified renderer with conservative cleanup.
+   * The full image clip occludes lower rasters; keyed pixels expose terminal cells, not underlying graphics.
    * @return Success or a sticky error; foreign/unbudgeted image roots are rejected.
    */
-  std::expected<void, SourceError> image(RowId block, const RasterImage &image);
+  std::expected<void, SourceError> image(RowId block, const RasterImage &image,
+                                         std::optional<RgbColor> transparentColor = {});
   /** @return Remaining copied-byte allowance, without allocating or invoking source code. */
   std::size_t remainingTextBytes() const noexcept;
   /** @return Remaining fragment slots. */

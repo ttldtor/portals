@@ -122,7 +122,8 @@ std::expected<void, TreeError> Canvas::line(CellPoint first, CellPoint last, Cel
 }
 
 std::expected<void, RasterError> Canvas::image(const RasterImage &image, CanvasPixelRect destination,
-                                               ImagePixelRect source, std::int32_t z) {
+                                               ImagePixelRect source, std::int32_t z,
+                                               std::optional<RgbColor> transparentColor) {
   const auto extent = image.extent();
   const auto resourceId = image.id();
   const auto fail = [resourceId](RasterErrorKind kind) {
@@ -166,7 +167,7 @@ std::expected<void, RasterError> Canvas::image(const RasterImage &image, CanvasP
   }
 
   try {
-    return sink->submit(RasterCommand{image, source, destination, visible, clip_, geometry, z});
+    return sink->submit(RasterCommand{image, source, destination, visible, clip_, geometry, z, 0, transparentColor});
   } catch (const std::bad_alloc &) {
     return fail(RasterErrorKind::ALLOCATION_FAILURE);
   } catch (...) {

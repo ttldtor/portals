@@ -285,7 +285,8 @@ std::expected<void, SourceError> MixedSliceBuilder::structuredText(RowId block, 
   }
 }
 
-std::expected<void, SourceError> MixedSliceBuilder::image(RowId block, const RasterImage &image) {
+std::expected<void, SourceError> MixedSliceBuilder::image(RowId block, const RasterImage &image,
+                                                          std::optional<RgbColor> transparentColor) {
   if (error_) {
     return std::unexpected(*error_);
   }
@@ -302,7 +303,7 @@ std::expected<void, SourceError> MixedSliceBuilder::image(RowId block, const Ras
     return fail(continuity.error());
   }
 
-  std::construct_at(data_.fragments + data_.count, MixedImageFragment{block, image});
+  std::construct_at(data_.fragments + data_.count, MixedImageFragment{block, image, transparentColor});
   ++data_.count;
 
   return {};

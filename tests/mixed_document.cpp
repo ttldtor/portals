@@ -647,7 +647,7 @@ TEST_CASE("mixed image pins charge full shared owner after context source and al
   auto image = take(std::move(mutableImage).seal());
 
   fixture.provider->readFunction = [image](const auto &command, auto &out, auto) {
-    const auto added = out.image({7, 1}, image);
+    const auto added = out.image({7, 1}, image, RgbColor{40, 44, 52});
 
     if (!added) {
       return std::expected<MixedReadResult, SourceError>(std::unexpected(added.error()));
@@ -658,6 +658,8 @@ TEST_CASE("mixed image pins charge full shared owner after context source and al
   };
 
   auto slice = fixture.load(take(fixture.source->begin(1)));
+  CHECK(std::get<MixedImageFragment>(slice.fragments().front()).transparent_color ==
+        std::optional<RgbColor>{RgbColor{40, 44, 52}});
   auto imageAlias = std::get<MixedImageFragment>(slice.fragments().front()).image;
 
   image = {};

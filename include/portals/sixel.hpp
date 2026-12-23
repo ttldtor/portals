@@ -68,7 +68,12 @@ struct SixelRendererOptions {
  * image content or preparation order never reassigns colors. Keep one renderer for retained images;
  * replacing its palette requires repainting all graphics that share terminal color registers.
  * Payloads contain DCS/SIXEL only. They preserve final clipping with a transparent
- * prefix from the screen origin and paint every visible pixel opaquely; no cursor or erase commands occur.
+ * prefix from the screen origin; ordinary commands paint every visible pixel opaquely.
+ * A command transparent_color omits only exact source RGB matches before palette quantization,
+ * leaving terminal cells visible. Such commands require opaque_raster_updates=false and conservative
+ * writer cleanup; an opaque-update profile is rejected during preparation. Near-key/antialiased pixels
+ * remain colored. The entire clip still occludes lower raster operations: keyed pixels expose
+ * terminal cells rather than compositing over underlying graphics. No cursor or erase commands occur in the payload.
  * The caller retains its immutable resource throughout preparation. No encoder cache or
  * mutable per-call state is retained by the provider; scratch/payload leases use the supplied
  * RasterPreparation ledger. This component does not make a presentation/FPS guarantee.

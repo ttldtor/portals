@@ -2,8 +2,10 @@
 // SPDX-License-Identifier: BSL-1.0
 #pragma once
 
+#include <optional>
 #include <portals/geometry.hpp>
 #include <portals/raster.hpp>
+#include <portals/style.hpp>
 
 #include <cstdint>
 #include <expected>
@@ -78,6 +80,11 @@ struct RasterCommand {
   RasterPaintGeometry geometry;    ///< Owning metric/domain revision used for clipping.
   std::int32_t z{};                ///< Ascending paint order; equal values retain emission order.
   std::uint64_t presentation_id{}; ///< Opaque host binding identity; zero for ordinary Canvas operations.
+  /** @brief Exact source RGB omitted before quantization; requires conservative cleanup.
+   * The full clip still occludes lower rasters. Keyed pixels expose terminal cells,
+   * not graphics beneath this operation; this is knockout transparency, not alpha composition.
+   */
+  std::optional<RgbColor> transparent_color{};
 };
 
 /** @brief Optional synchronous raster extension to PaintContext, with no terminal I/O.

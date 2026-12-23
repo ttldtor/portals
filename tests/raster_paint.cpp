@@ -84,6 +84,7 @@ struct ImageSink : CellSink, RasterPaintContext {
 void compatibilityAndOwnership() {
   static_assert(
     std::is_same_v<RenderCommand, std::variant<TextCommand, FillCommand, ShadowCommand, TexturedShadowCommand>>);
+  static_assert(requires(Canvas &canvas, const RasterImage &image) { canvas.image(image, CanvasPixelRect{}, {}); });
   static_assert(!std::is_convertible_v<CellRect, CanvasPixelRect>);
   static_assert(!std::is_convertible_v<ImagePixelRect, CanvasPixelRect>);
 
@@ -101,7 +102,7 @@ void compatibilityAndOwnership() {
   sink.metrics.resource_domain = context.domainId();
   {
     Canvas canvas(sink, clip);
-    take(canvas.image(image, {0, 0, 32, 64}, {0, 0, 2, 2}));
+    take(canvas.image(image, {0, 0, 32, 64}, {0, 0, 2, 2}, 0, RgbColor{40, 44, 52}));
   }
 
   const auto identity = image.id();
@@ -113,6 +114,8 @@ void compatibilityAndOwnership() {
   check(sink.retained && sink.retained->destination == CanvasPixelRect{0, 0, 32, 64},
         "clipping keeps original mapping");
   check(sink.retained && sink.retained->geometry.revision == 1, "geometry stamp owned");
+  check(sink.retained && sink.retained->transparent_color == std::optional<RgbColor>{RgbColor{40, 44, 52}},
+        "Canvas retains the exact color key by value");
 }
 
 void validationAndClipping() {

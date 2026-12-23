@@ -152,7 +152,8 @@ bool sameGeometry(RasterPaintGeometry left, RasterPaintGeometry right) noexcept 
 
 bool sameRasterLayout(const RasterCommand &left, const RasterCommand &right) noexcept {
   return left.source == right.source && left.destination == right.destination && left.clip == right.clip &&
-         left.cell_clip == right.cell_clip && sameGeometry(left.geometry, right.geometry);
+         left.cell_clip == right.cell_clip && sameGeometry(left.geometry, right.geometry) &&
+         left.transparent_color == right.transparent_color;
 }
 
 class TransactionWork {

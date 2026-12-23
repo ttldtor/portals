@@ -30,6 +30,7 @@ struct BookBlock {
   std::optional<std::pair<std::size_t, std::size_t>> styled;
   MixedParagraphFormat format;
   std::optional<MixedParagraphStructure> structure;
+  std::optional<RgbColor> transparentColor;
 };
 
 class Book final : public MixedDocumentProvider {
@@ -120,7 +121,7 @@ public:
       }
 
       if (block.image.valid()) {
-        auto appended = out.image(block.id, block.image);
+        auto appended = out.image(block.id, block.image, block.transparentColor);
 
         if (!appended) {
           return std::unexpected(appended.error());
@@ -431,6 +432,7 @@ void flowAndRowNavigation() {
 
   fixture.book->blocks.push_back({{1, 1}, "alpha bravo"});
   fixture.book->blocks.push_back({{2, 1}, {}, fixture.image(4, 3)});
+  fixture.book->blocks[1].transparentColor = RgbColor{40, 44, 52};
   fixture.book->blocks.push_back({{3, 1}, "omega"});
   fixture.book->blocks.push_back({{4, 1}, {}, fixture.image(4, 2)});
   fixture.mount();
@@ -444,6 +446,8 @@ void flowAndRowNavigation() {
   }
 
   const auto &rows = (*first.frame)->rows;
+  check(std::get<MixedProjectionImageRow>(rows[3]).transparent_color == std::optional<RgbColor>{RgbColor{40, 44, 52}},
+        "source color key survives projection into each image row");
 
   check(std::get<MixedProjectionTextRow>(rows[0]).text.bytes() == "alph" &&
           std::get<MixedProjectionTextRow>(rows[2]).text.bytes() == "avo" &&
