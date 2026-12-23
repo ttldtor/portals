@@ -514,7 +514,7 @@ private:
     }
   }
 
-  std::uint8_t sample(std::uint32_t x, std::uint32_t y) const noexcept {
+  std::optional<std::uint8_t> sample(std::uint32_t x, std::uint32_t y) const noexcept {
     const auto local_x = static_cast<std::int64_t>(command_.clip.x) + x - geometry_.left - command_.destination.x;
     const auto local_y = static_cast<std::int64_t>(command_.clip.y) + y - geometry_.top - command_.destination.y;
     const auto source_x =
@@ -523,7 +523,13 @@ private:
       command_.source.y + (unscaled_ ? local_y : local_y * command_.source.height / command_.destination.height);
     const auto offset = static_cast<std::size_t>(source_y) * stride_ + static_cast<std::size_t>(source_x) * 3;
 
-    return palette_.sample({pixels_[offset], pixels_[offset + 1], pixels_[offset + 2]});
+    const RgbColor pixel{pixels_[offset], pixels_[offset + 1], pixels_[offset + 2]};
+
+    if (command_.transparent_color == pixel) {
+      return std::nullopt;
+    }
+
+    return palette_.sample(pixel);
   }
 
   void build(std::uint32_t top) {
@@ -548,7 +554,13 @@ private:
       std::uint32_t used{};
 
       for (auto y = begin_y; y < end_y; ++y) {
-        const auto color = sample(x, y);
+        const auto sampled = sample(x, y);
+
+        if (!sampled) {
+          continue;
+        }
+
+        const auto color = *sampled;
         std::uint32_t index{};
 
         while (index < used && colors[index] != color) {
@@ -665,6 +677,10 @@ public:
       Work work(preparation, stop, options_.work_reservation_units);
 
       work.spend(0);
+
+      if (command.transparent_color && profile_.opaque_raster_updates) {
+        return std::unexpected(SceneWriterError{SceneWriterErrorKind::UNSUPPORTED_PROFILE, command.image.id()});
+      }
 
       const auto geometry = validate(command, options_);
       auto scratch = preparation.allocateScratch(geometry.node_capacity * NODE_BYTES, stop);

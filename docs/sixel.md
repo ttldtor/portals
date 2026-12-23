@@ -185,3 +185,19 @@ preparation policy for that workload.
 Allocation, argument, resource, work and cancellation failures publish no partial
 payload. Preparation performs no terminal I/O. Successful output flush confirms
 accepted bytes and does not establish physical presentation or video FPS.
+
+## Exact source-color transparency
+
+`RasterCommand::transparent_color` (also accepted by `Canvas::image` and
+`MixedSliceBuilder::image`) optionally leaves pixels matching that exact source
+RGB untouched. Selected source RGB is matched before palette quantization; nearby
+and antialiased colors stay colored. Ordinary images remain fully opaque.
+Use a writer/renderer profile with `opaque_raster_updates=false`: conservative
+cell-row cleanup removes old graphics before keyed replacements, key changes,
+scrolling or removal. SIXEL rejects keyed commands under an opaque-update profile.
+The caller must paint the desired cell background; this is color-key transparency,
+not general alpha composition. Palette registers remain immutable and unchanged.
+
+The complete image clip continues to occlude lower raster operations. Keyed
+pixels expose terminal cells; they do not reveal graphics beneath the image.
+This explicit knockout policy preserves existing scene occlusion semantics.

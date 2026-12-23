@@ -5,6 +5,26 @@ planned work is not included. An **Unreleased** heading has no publication date.
 
 ## Unreleased
 
+## v0.13.0 (2026-12-23)
+
+### Added
+
+- Opt-in source RGB color keys for SIXEL commands and mixed-document image blocks.
+  Keyed pixels reveal existing terminal cells before palette conversion, avoiding
+  integer-percent background tint. Other images retain their opaque defaults.
+
+### Rendering contract
+
+- Keyed images require conservative cell cleanup before replacement. Changing
+  only the color key invalidates retained image output and removes old pixels.
+- Keyed clips retain rectangular occlusion: transparent pixels expose terminal
+  cells, not lower images. This is knockout behavior, not alpha compositing.
+
+### Compatibility
+
+- Existing Canvas calls and default opaque output remain source-compatible.
+  Rebuild the static SDK and consumers together for the added image metadata.
+
 ## v0.12.0 (2026-12-22)
 
 ### Added

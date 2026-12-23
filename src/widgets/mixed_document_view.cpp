@@ -144,9 +144,13 @@ std::expected<void, TreeError> MixedDocumentView::paint(PaintContext &context) {
         }
 
         if (rowVisible) {
-          const RenderCommand command =
-            TextCommand{{left + run.column, y}, run.isolatedText ? *run.isolatedText : text->text, clip, style, 0,
-                        run.first, run.count};
+          const RenderCommand command = TextCommand{{left + run.column, y},
+                                                    run.isolatedText ? *run.isolatedText : text->text,
+                                                    clip,
+                                                    style,
+                                                    0,
+                                                    run.first,
+                                                    run.count};
 
           painted = context.submit(std::span(&command, 1));
 
@@ -210,9 +214,11 @@ std::expected<void, TreeError> MixedDocumentView::paint(PaintContext &context) {
       const auto imageArea = CellRect::from({left, y}, {columnWidth, static_cast<std::int32_t>(end - index)});
       const auto imageClip = imageArea->intersection(clip);
       Canvas canvas(context, imageClip);
-      const auto submitted =
-        canvas.image(image.image, {static_cast<std::int32_t>(originX), static_cast<std::int32_t>(originY),
-                                   image.destination.width, image.destination.height});
+      const auto extent = image.image.extent();
+      const auto submitted = canvas.image(image.image,
+                                          {static_cast<std::int32_t>(originX), static_cast<std::int32_t>(originY),
+                                           image.destination.width, image.destination.height},
+                                          {0, 0, extent.width, extent.height}, 0, image.transparent_color);
 
       if (!submitted) {
         return std::unexpected(submitted.error().kind == RasterErrorKind::ALLOCATION_FAILURE

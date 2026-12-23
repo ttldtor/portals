@@ -1602,9 +1602,13 @@ struct MixedProjectionWork::State {
     const auto rows =
       (height + static_cast<std::uint64_t>(metrics.height) - 1) / static_cast<std::uint64_t>(metrics.height);
 
-    image = MixedProjectionImageRow{
-      value.block, value.image, {static_cast<std::int32_t>(width), static_cast<std::int32_t>(height)},
-      0,           rows,        static_cast<std::int32_t>(left)};
+    image = MixedProjectionImageRow{value.block,
+                                    value.image,
+                                    value.transparent_color,
+                                    {static_cast<std::int32_t>(width), static_cast<std::int32_t>(height)},
+                                    0,
+                                    rows,
+                                    static_cast<std::int32_t>(left)};
   }
 
   void imageRow() {

@@ -85,6 +85,7 @@ struct MixedProjectionTextRow {
 struct MixedProjectionImageRow {
   RowId block;
   RasterImage image;
+  std::optional<RgbColor> transparent_color{};
   CanvasPixelSize destination;
   std::uint64_t rowWithinImage{};
   std::uint64_t totalRows{};
