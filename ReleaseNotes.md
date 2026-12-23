@@ -5,6 +5,8 @@ planned work is not included. An **Unreleased** heading has no publication date.
 
 ## Unreleased
 
+## v0.13.0 (2026-12-23)
+
 ### Added
 
 - Opt-in source RGB color keys for SIXEL commands and mixed-document image blocks.
