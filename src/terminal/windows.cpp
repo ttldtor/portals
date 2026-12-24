@@ -115,6 +115,12 @@ struct TerminalSession::Impl {
   TerminalOptions options;
   InputDecoder decoder;
   CellSize last_size{};
+  // A fixed owning batch bounds storage; the queue snapshot keeps its observation
+  // time across batches and caller work limits, regardless of scheduler pauses.
+  static constexpr std::size_t INPUT_RECORD_BATCH_SIZE = 64;
+  std::array<INPUT_RECORD, INPUT_RECORD_BATCH_SIZE> input_records{};
+  DWORD input_record_count{}, input_record_offset{}, queued_records{};
+  InputTime queued_time{};
   std::optional<KEY_EVENT_RECORD> repeated;
   WORD repeat_index{};
 
@@ -576,7 +582,47 @@ TerminalRead TerminalSession::read(TerminalDeadline deadline, std::stop_token st
       }
     }
 
-    auto decoded = state.decoder.next(std::string_view(state.input_bytes).substr(state.input_offset), inputTime());
+    if (state.input_bytes.empty() && !state.repeated && state.mouse_offset == state.mouse_count &&
+        state.input_record_offset == state.input_record_count) {
+      if (state.queued_records == 0) {
+        if (!GetNumberOfConsoleInputEvents(state.input, &state.queued_records)) {
+          return fail(systemError());
+        }
+
+        state.queued_time = inputTime();
+      }
+
+      if (state.queued_records != 0) {
+        if (records >= state.options.max_input_events) {
+          return result;
+        }
+
+        const auto remaining = state.options.max_input_events - records;
+        const auto requested = static_cast<DWORD>(
+          std::min({state.input_records.size(), remaining, static_cast<std::size_t>(state.queued_records)}));
+
+        state.input_record_offset = state.input_record_count = 0;
+
+        if (!ReadConsoleInputW(state.input, state.input_records.data(), requested, &state.input_record_count)) {
+          return fail(systemError());
+        }
+
+        state.queued_records -= state.input_record_count;
+
+        if (state.input_record_count == 0) {
+          state.queued_records = 0;
+        }
+
+        // Recheck caller deadline and cancellation after a native call before
+        // interpreting its owned records; decoding retains the sampled time.
+        continue;
+      }
+    }
+
+    const bool queued = !state.input_bytes.empty() || state.repeated || state.mouse_offset < state.mouse_count ||
+                        state.input_record_offset < state.input_record_count || state.queued_records != 0;
+    auto decoded = state.decoder.next(std::string_view(state.input_bytes).substr(state.input_offset),
+                                      queued ? state.queued_time : inputTime());
 
     if (!decoded || decoded->status == InputStatus::FAILED) {
       state.input_failed = true;
@@ -655,13 +701,7 @@ TerminalRead TerminalSession::read(TerminalDeadline deadline, std::stop_token st
       continue;
     }
 
-    DWORD available = 0;
-
-    if (!GetNumberOfConsoleInputEvents(state.input, &available)) {
-      return fail(systemError());
-    }
-
-    if (!available) {
+    if (state.input_record_offset == state.input_record_count) {
       if (!result.events.empty() || result.resized) {
         return result;
       }
@@ -681,16 +721,7 @@ TerminalRead TerminalSession::read(TerminalDeadline deadline, std::stop_token st
       return result;
     }
 
-    INPUT_RECORD record{};
-    DWORD count = 0;
-
-    if (!ReadConsoleInputW(state.input, &record, 1, &count)) {
-      return fail(systemError());
-    }
-
-    if (!count) {
-      continue;
-    }
+    const auto &record = state.input_records[state.input_record_offset++];
 
     if (record.EventType == KEY_EVENT && carriesInput(record.Event.KeyEvent) && record.Event.KeyEvent.wRepeatCount) {
       state.repeated = record.Event.KeyEvent;
