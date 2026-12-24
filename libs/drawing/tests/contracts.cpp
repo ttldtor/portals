@@ -1,10 +1,12 @@
 // Copyright (c) 2026 ttldtor.
 // SPDX-License-Identifier: BSL-1.0
+#include <array>
 #include <cmath>
 #include <iostream>
 #include <limits>
 #include <portals/drawing.hpp>
 #include <stdexcept>
+#include <vector>
 using namespace portals;
 using namespace portals::drawing;
 
@@ -13,10 +15,59 @@ void require(bool ok, const char *why) {
     throw std::runtime_error(why);
 }
 
+void bundledFonts(const std::shared_ptr<SourceBudget> &root) {
+  const auto initial = root->usage().bytes;
+  using Factory = std::expected<Font, Error> (*)(std::shared_ptr<SourceBudget>);
+  const std::array<Factory, 3> factories{Font::builtinSerif, Font::builtinSans, Font::builtinMono};
+  std::array<std::vector<unsigned char>, 3> rasters;
+
+  for (std::size_t index = 0; index < factories.size(); ++index) {
+    require(!factories[index]({}), "font rejects empty budget");
+    auto font = factories[index](root);
+
+    require(bool(font), "bundled font admitted");
+    require(bool(font->measure("Label π x² Документ", 24)), "bundled basic math and label coverage");
+
+    const auto unsupported = font->measure("∫", 24);
+
+    require(!unsupported && unsupported.error() == Error::UNSUPPORTED_GLYPH,
+            "missing glyph is explicit, without substitution");
+
+    const auto narrow = font->measure("iii", 24);
+    const auto wide = font->measure("WWW", 24);
+
+    require(bool(narrow) && bool(wide), "width comparison metrics");
+    require(index == 2 ? std::abs(narrow->advance - wide->advance) < 0.001 : wide->advance > narrow->advance,
+            "Mono is fixed-pitch and Serif/Sans proportional");
+
+    auto builder = Builder::create(root);
+
+    require(bool(builder), "font comparison builder");
+    require(bool(builder->text(*font, "Label π x²", {4, 30}, 24, {0, 0, 0})), "font comparison text");
+
+    auto scene = std::move(*builder).finish();
+    auto context = RasterContext::create({.budget = root});
+
+    require(bool(scene) && bool(context), "font comparison owners");
+    font = std::unexpected(Error::INVALID_ARGUMENT);
+
+    auto image = scene->render(*context, {220, 44}, {255, 255, 255});
+
+    require(bool(image), "each scene retains its selected face");
+    rasters[index].assign(image->pixels().begin(), image->pixels().end());
+  }
+
+  require(rasters[0] != rasters[1] && rasters[1] != rasters[2] && rasters[0] != rasters[2],
+          "each selected font produces distinct glyph pixels");
+  require(root->usage().bytes == initial, "all font and scene credits released");
+}
+
 int main() {
   try {
     auto root = SourceBudget::create({.maxBytes = 16 * 1024 * 1024});
     require(bool(root), "root");
+    bundledFonts(*root);
+
     const auto initial = (*root)->usage().bytes;
     RasterImage escaped;
     {

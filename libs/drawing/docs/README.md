@@ -1,6 +1,6 @@
 # Native drawing slice
 
-The optional `portals::drawing` C++23 component provides owning font leases and display lists for measured UTF-8 text, lines and filled rectangles. Output is RGB24 admitted by an existing RasterContext, without a PNG round trip. The first font backend uses only the hash-verified embedded Noto Serif asset (SIL OFL1.1). It does not accept fonts from documents or arbitrary files.
+The optional `portals::drawing` C++23 component provides owning font leases and display lists for measured UTF-8 text, lines and filled rectangles. Output is RGB24 admitted by an existing RasterContext, without a PNG round trip. The font backend accepts hash-verified embedded Noto Serif Regular, Noto Sans Regular and Noto Sans Mono Regular (SIL OFL1.1). Select them with `Font::builtinSerif`, `Font::builtinSans` and `Font::builtinMono`. Missing glyphs return `UNSUPPORTED_GLYPH`; no font substitution occurs. It does not accept fonts from documents or arbitrary files.
 
 Commands/text are preallocated after SourceBudget admission; Font/Scene aliases retain their final credits. Glyph scratch allocations use the same root and a per-call cap. RasterContext controls output allocation separately; use the same root for aggregate accounting. Cancellation is cooperative between bounded glyphs and scanlines, not interruption inside every native operation. Limits describe admitted/requested capacities and examined pixels, not process RSS or every allocator overhead.
 

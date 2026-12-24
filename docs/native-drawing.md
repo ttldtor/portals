@@ -13,8 +13,13 @@ the drawing component through find_package(Portals CONFIG REQUIRED COMPONENTS dr
 and the portals::drawing target. The standalone libs/drawing build also installs
 a PortalsDrawing package for development against a coherent base SDK.
 
-The first backend accepts only the hash-verified embedded Noto Serif face under
-the SIL Open Font License. It never parses document-supplied fonts or launches
+The backend accepts only hash-verified embedded Noto Serif Regular, Noto Sans
+Regular and Noto Sans Mono Regular faces under the SIL Open Font License.
+Choose `Font::builtinSerif`, `Font::builtinSans` or `Font::builtinMono`; the existing
+Serif factory is unchanged. Mono has fixed-pitch advances, while Serif and Sans are
+proportional. Each face is measured and rasterized using its own metrics.
+Missing glyphs return `UNSUPPORTED_GLYPH` without selecting another face.
+This selects graphics fonts only; it does not change or detect a terminal font. It never parses document-supplied fonts or launches
 external tools. Complex shaping is outside this initial slice.
 
 Font and Scene copies retain their admitted owners. Builder copies borrowed text
