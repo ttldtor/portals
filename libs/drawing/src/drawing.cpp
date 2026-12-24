@@ -91,6 +91,8 @@ void freeGlyph(void *p, void *) noexcept {
 #define STBTT_malloc(n, u) allocateGlyph(n, u)
 #define STBTT_free(p, u) freeGlyph(p, u)
 #include "builtin_font.inc"
+#include "builtin_mono_font.inc"
+#include "builtin_sans_font.inc"
 #ifdef _MSC_VER
 #  pragma warning(push)
 #  pragma warning(disable : 4505 4244 4267)
@@ -205,17 +207,34 @@ bool Font::valid() const noexcept {
 }
 
 std::expected<Font, Error> Font::builtinSerif(std::shared_ptr<SourceBudget> root) {
+  return fromBuiltin(builtinFont, std::move(root));
+}
+
+std::expected<Font, Error> Font::builtinSans(std::shared_ptr<SourceBudget> root) {
+  return fromBuiltin(builtinSansFont, std::move(root));
+}
+
+std::expected<Font, Error> Font::builtinMono(std::shared_ptr<SourceBudget> root) {
+  return fromBuiltin(builtinMonoFont, std::move(root));
+}
+
+std::expected<Font, Error> Font::fromBuiltin(const unsigned char *bytes, std::shared_ptr<SourceBudget> root) {
   if (!root)
     return std::unexpected(Error::INVALID_ARGUMENT);
+
   auto credit = root->reserve({.bytes = sizeof(detail::FontState) + OWNER_ALLOWANCE});
   if (!credit)
     return std::unexpected(admission(credit.error()));
+
   try {
     auto state = std::make_shared<detail::FontState>();
+
     state->credit = std::move(*credit);
     state->root = std::move(root);
-    if (!stbtt_InitFont(&state->info, builtinFont, 0))
+
+    if (!stbtt_InitFont(&state->info, bytes, 0))
       return std::unexpected(Error::INVALID_ARGUMENT);
+
     return Font(std::move(state));
   } catch (const std::bad_alloc &) {
     return std::unexpected(Error::ALLOCATION_FAILURE);

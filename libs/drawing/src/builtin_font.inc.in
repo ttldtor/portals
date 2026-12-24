@@ -1,1 +1,1 @@
-static const unsigned char builtinFont[] = {@font_bytes@};
+static const unsigned char @symbol@[] = {@font_bytes@};

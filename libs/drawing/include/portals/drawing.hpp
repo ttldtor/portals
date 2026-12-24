@@ -67,8 +67,9 @@ struct SceneState;
 } // namespace detail
 
 /** @brief Immutable font lease; copies retain state and its source-budget credit.
- * Only the verified embedded Noto Serif asset is accepted. This API is not an
- * untrusted TrueType parser. Metrics may be read concurrently from distinct handles.
+ * Only verified embedded Noto Serif, Noto Sans and Noto Sans Mono assets are accepted.
+ * This API is not an untrusted TrueType parser. Metrics may be read concurrently
+ * from distinct handles.
  */
 class Font {
 public:
@@ -81,6 +82,16 @@ public:
    * @return Font or a typed admission/allocation failure; no filesystem access.
    */
   static std::expected<Font, Error> builtinSerif(std::shared_ptr<SourceBudget> budget);
+  /** @brief Admit the immutable embedded Noto Sans Regular face.
+   * @param budget Root charging face state until the last lease is destroyed.
+   * @return Font or a typed admission/allocation failure; no filesystem access.
+   */
+  static std::expected<Font, Error> builtinSans(std::shared_ptr<SourceBudget> budget);
+  /** @brief Admit the immutable embedded Noto Sans Mono Regular face.
+   * @param budget Root charging face state until the last lease is destroyed.
+   * @return Font or a typed admission/allocation failure; no filesystem access.
+   */
+  static std::expected<Font, Error> builtinMono(std::shared_ptr<SourceBudget> budget);
   /** @brief Measure validated UTF-8 using the same advances and kerning as rasterization.
    *
    * @param text Single-line UTF-8; at most 16384 bytes, without controls or missing glyphs.
@@ -97,6 +108,12 @@ public:
 private:
   friend class Builder;
   friend class Scene;
+  /** @brief Admit one of this translation unit's verified static font arrays.
+   * @param bytes Valid built-in bytes with process lifetime; never caller-controlled.
+   * @param budget Root charging state until the last owning lease is destroyed.
+   * @return Immutable lease or a typed validation/admission/allocation failure.
+   */
+  static std::expected<Font, Error> fromBuiltin(const unsigned char *bytes, std::shared_ptr<SourceBudget> budget);
   explicit Font(std::shared_ptr<const detail::FontState> state);
   std::shared_ptr<const detail::FontState> state_;
 };
