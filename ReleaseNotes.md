@@ -5,6 +5,15 @@ planned work is not included. An **Unreleased** heading has no publication date.
 
 ## Unreleased
 
+## v0.14.0 (2026-12-24)
+
+### Added
+
+- Bundled Sans and Mono fonts alongside Serif in the optional drawing component.
+  Callers can choose an immutable font without external font files.
+- Pinned font provenance, integrity checks and packaged license notices for all
+  three faces. Existing Serif defaults and font ownership contracts are preserved.
+
 ## v0.13.0 (2026-12-23)
 
 ### Added
