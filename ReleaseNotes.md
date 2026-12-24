@@ -5,6 +5,8 @@ planned work is not included. An **Unreleased** heading has no publication date.
 
 ## Unreleased
 
+## v0.14.1 (2026-12-24)
+
 ### Fixed
 
 - Windows VT input keeps a single observation time for records already queued in the same bounded batch. Processing pauses no longer turn a queued mouse-release report into an Escape that can close a newly opened dialog. Standalone Escape timeouts and input work limits remain unchanged.
