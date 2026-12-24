@@ -20,6 +20,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -144,6 +145,99 @@ private:
 
   ULONG_PTR *slot_{};
   ULONG_PTR original_{};
+};
+
+// Pause only this test process after an already queued record prefix was read.
+// Counting records rather than calls also exercises adapters using bounded batches.
+class DelayedConsoleInput {
+public:
+  DelayedConsoleInput(DWORD prefix, DWORD pause) : prefix_(prefix), pause_(pause) {
+    require(active_ == nullptr, "single delayed input fixture");
+
+    const auto image = reinterpret_cast<unsigned char *>(GetModuleHandleW(nullptr));
+    const auto dos = reinterpret_cast<IMAGE_DOS_HEADER *>(image);
+    const auto headers = reinterpret_cast<IMAGE_NT_HEADERS *>(image + dos->e_lfanew);
+    auto imports = reinterpret_cast<IMAGE_IMPORT_DESCRIPTOR *>(
+      image + headers->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT].VirtualAddress);
+
+    original_ = std::bit_cast<ULONG_PTR>(native_);
+
+    for (; imports->Name != 0 && !slot_; ++imports) {
+      auto entries = reinterpret_cast<IMAGE_THUNK_DATA *>(image + imports->FirstThunk);
+
+      for (; entries->u1.Function != 0; ++entries) {
+        if (entries->u1.Function == original_) {
+          slot_ = reinterpret_cast<ULONG_PTR *>(&entries->u1.Function);
+
+          break;
+        }
+      }
+    }
+
+    require(slot_ != nullptr, "fixture console input import");
+
+    DWORD protection{};
+
+    require(VirtualProtect(slot_, sizeof(*slot_), PAGE_READWRITE, &protection), "console input import writable");
+    active_ = this;
+    *slot_ = std::bit_cast<ULONG_PTR>(&readDelayed);
+
+    DWORD ignored{};
+
+    if (!VirtualProtect(slot_, sizeof(*slot_), protection, &ignored)) {
+      *slot_ = original_;
+      active_ = nullptr;
+      require(false, "console input protection restored");
+    }
+  }
+
+  DelayedConsoleInput(const DelayedConsoleInput &) = delete;
+  DelayedConsoleInput &operator=(const DelayedConsoleInput &) = delete;
+
+  ~DelayedConsoleInput() {
+    DWORD protection{};
+
+    if (!VirtualProtect(slot_, sizeof(*slot_), PAGE_READWRITE, &protection)) {
+      // The fixture cannot leave a callback borrowing a destroyed owner.
+      std::abort();
+    }
+
+    *slot_ = original_;
+
+    DWORD ignored{};
+
+    VirtualProtect(slot_, sizeof(*slot_), protection, &ignored);
+    active_ = nullptr;
+  }
+
+  bool paused() const {
+    return paused_;
+  }
+
+private:
+  static BOOL WINAPI readDelayed(HANDLE input, PINPUT_RECORD records, DWORD requested, LPDWORD count) {
+    auto &self = *active_;
+    const auto success = self.native_(input, records, requested, count);
+
+    if (success) {
+      self.observed_ += *count;
+
+      if (!self.paused_ && self.observed_ >= self.prefix_) {
+        self.paused_ = true;
+        Sleep(self.pause_);
+      }
+    }
+
+    return success;
+  }
+
+  using Read = BOOL(WINAPI *)(HANDLE, PINPUT_RECORD, DWORD, LPDWORD);
+  inline static DelayedConsoleInput *active_{};
+  Read native_{&ReadConsoleInputW};
+  ULONG_PTR *slot_{};
+  ULONG_PTR original_{};
+  DWORD prefix_{}, pause_{}, observed_{};
+  bool paused_{};
 };
 
 enum Stage : DWORD {
@@ -306,7 +400,7 @@ struct NativeConsole {
   }
 };
 
-std::vector<InputEvent> collect(TerminalSession &session, std::size_t desired) {
+std::vector<InputEvent> collect(TerminalSession &session, std::size_t desired, std::size_t maximumBatch = 2) {
   std::vector<InputEvent> events;
   const auto deadline = std::chrono::steady_clock::now() + 2s;
 
@@ -314,7 +408,7 @@ std::vector<InputEvent> collect(TerminalSession &session, std::size_t desired) {
     auto batch = session.read(deadline);
 
     require(batch.status != TerminalStatus::FAILED, "semantic read");
-    require(batch.events.size() <= 2 && batch.bytes.empty(), "bounded events-only batch");
+    require(batch.events.size() <= maximumBatch && batch.bytes.empty(), "bounded events-only batch");
 
     for (auto &event : batch.events) {
       events.push_back(std::move(event));
@@ -338,8 +432,81 @@ std::vector<InputEvent> collect(TerminalSession &session, std::size_t desired) {
   return events;
 }
 
+void queuedVtTiming(const NativeConsole &native, TerminalSession &session, DWORD ignoredPrefix) {
+  constexpr DWORD QUEUED_PREFIX_RECORDS = 12;
+  constexpr DWORD PAUSE_MS = 50;
+  constexpr std::wstring_view MOUSE_PAIR = L"\x1b[<0;7;16M\x1b[<0;7;16m";
+  std::vector<INPUT_RECORD> records(ignoredPrefix);
+
+  for (auto &record : records) {
+    record.EventType = FOCUS_EVENT;
+  }
+
+  for (const auto character : MOUSE_PAIR) {
+    records.push_back(key(character));
+  }
+
+  native.inject(records);
+
+  {
+    DelayedConsoleInput delayed(ignoredPrefix + QUEUED_PREFIX_RECORDS, PAUSE_MS);
+    const auto events = collect(session, 2);
+
+    require(delayed.paused(), "queued VT fixture injected scheduler pause");
+    require(std::get<MouseInputEvent>(events[0]) == MouseInputEvent{6, 15, MouseButton::LEFT, MouseAction::PRESS, {}} &&
+              std::get<MouseInputEvent>(events[1]) ==
+                MouseInputEvent{6, 15, MouseButton::LEFT, MouseAction::RELEASE, {}},
+            "queued SGR press and release survive scheduler pause across read limits");
+  }
+
+  // A genuinely later continuation must not inherit the previous queue's time.
+  native.inject({key(L'\x1b')});
+
+  const auto incomplete = session.read(std::chrono::steady_clock::now() + 10ms);
+
+  require(incomplete.status == TerminalStatus::DEADLINE && incomplete.events.empty(), "fragmented ESC waits briefly");
+  Sleep(PAUSE_MS);
+  native.inject({key(L'['), key(L'A')});
+
+  const auto expired = collect(session, 3, 3);
+
+  require(std::get<KeyEvent>(expired[0]).key == InputKey::ESCAPE &&
+            std::get<TextInputEvent>(expired[1]).scalar == U'[' && std::get<TextInputEvent>(expired[2]).scalar == U'A',
+          "late fragmented VT still expires to Escape and literal continuation");
+}
+
+void queuedVtCases(const NativeConsole &native) {
+  constexpr DWORD CROSS_BATCH_PREFIX_RECORDS = 63;
+
+  for (const auto maximumEvents : {std::size_t{2}, TerminalOptions{}.max_input_events}) {
+    TerminalOptions options;
+
+    options.max_input_events = maximumEvents;
+    options.high_resolution_input_wait = true;
+
+    auto opened = TerminalSession::open(native.handles(), options);
+
+    require(opened.has_value(), "queued VT session open");
+    require(FlushConsoleInputBuffer(native.input.value), "clear queued VT startup records");
+    queuedVtTiming(native, *opened, maximumEvents == 2 ? 0 : CROSS_BATCH_PREFIX_RECORDS);
+    require(opened->close().has_value(), "queued VT session close");
+    native.checkRestored();
+  }
+}
+
+DWORD queuedVtCase(HANDLE resultPipe) {
+  NativeConsole native;
+
+  queuedVtCases(native);
+  report(resultPipe, INPUT_DONE, 0, RESTORED);
+
+  return 0;
+}
+
 DWORD inputCase(HANDLE resultPipe) {
   NativeConsole native;
+
+  queuedVtCases(native);
 
   require(!IsWindowVisible(GetConsoleWindow()), "headless console");
 
@@ -2417,6 +2584,10 @@ int wmain(int argc, wchar_t **argv) {
         return outputProgressCase(result, argv[2]);
       }
 
+      if (wcscmp(argv[2], L"queued-vt") == 0) {
+        return queuedVtCase(result);
+      }
+
       return wcscmp(argv[2], L"input") == 0 ? inputCase(result) : pressureCase(result, argv[2]);
     } catch (const std::exception &error) {
       report(result, CHILD_FAILURE, GetLastError(), 0, 0, 0, error.what());
@@ -2440,6 +2611,10 @@ int wmain(int argc, wchar_t **argv) {
       const bool joined = hostCase(L"progress-close");
 
       return resumed && expired && stopped && joined ? 0 : 1;
+    }
+
+    if (argc == 2 && wcscmp(argv[1], L"--queued-vt") == 0) {
+      return hostCase(L"queued-vt") ? 0 : 1;
     }
 
     if (argc == 2 && wcscmp(argv[1], L"--input-only") == 0) {
