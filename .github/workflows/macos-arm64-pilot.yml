@@ -18,6 +18,7 @@ jobs:
     timeout-minutes: 90
     env:
       CMAKE_BUILD_PARALLEL_LEVEL: '2'
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
       READER_REF: d2dbdcdf350ac26cea609e245137631a7ad30bd9
     steps:
       - uses: actions/checkout@v7
@@ -31,16 +32,38 @@ jobs:
           { uname -a; sw_vers; xcrun --show-sdk-path; xcrun --show-sdk-version; xcrun clang++ --version; cmake --version; ninja --version; } | tee pilot-evidence/toolchain.txt
           test "$(uname -m)" = arm64
           cat > "$RUNNER_TEMP/expected.cpp" <<'CPP'
+          #include <condition_variable>
           #include <expected>
+          #include <mutex>
+          #include <stop_token>
+          #include <thread>
           #if !defined(__cpp_lib_expected) || __cpp_lib_expected < 202202L
           #error C++23 expected support is required
           #endif
+          #if !defined(__cpp_lib_jthread) || __cpp_lib_jthread < 201911L
+          #error C++20 cooperative cancellation support is required
+          #endif
           int main() {
             std::expected<int, int> value = 7;
-            return value.value_or(0) == 7 ? 0 : 1;
+            std::stop_source source;
+            bool called = false;
+            std::stop_callback callback(source.get_token(), [&] { called = true; });
+
+            source.request_stop();
+
+            std::jthread worker([](std::stop_token) {});
+
+            worker.join();
+
+            std::mutex mutex;
+            std::condition_variable_any changed;
+            std::unique_lock lock(mutex);
+            const bool ready = changed.wait(lock, source.get_token(), [] { return false; });
+
+            return value.value_or(0) == 7 && called && !ready ? 0 : 1;
           }
           CPP
-          xcrun clang++ -std=c++23 "$RUNNER_TEMP/expected.cpp" -o "$RUNNER_TEMP/expected-probe"
+          xcrun clang++ -std=c++23 -mmacosx-version-min=15.0 "$RUNNER_TEMP/expected.cpp" -o "$RUNNER_TEMP/expected-probe"
           "$RUNNER_TEMP/expected-probe"
           python3 - <<'PY'
           import json, os, platform
@@ -48,7 +71,7 @@ jobs:
           Path('pilot-evidence/preflight.json').write_text(json.dumps({
               'source_commit': os.environ['GITHUB_SHA'], 'architecture': platform.machine(),
               'system': platform.system(), 'cpp_standard': 23, 'expected_probe': 'passed',
-              'project_builds': 0}, indent=2) + '\n')
+              'stop_token_jthread_probe': 'passed', 'project_builds': 0}, indent=2) + '\n')
           PY
       - name: Check out the exact Reader pilot
         uses: actions/checkout@v7
@@ -64,7 +87,8 @@ jobs:
         run: |
           set -euo pipefail
           cmake -S . -B build/macos-arm64-pilot -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_C_COMPILER="$(xcrun --find clang)" -DCMAKE_CXX_COMPILER="$(xcrun --find clang++)" \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 \
             -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/portals-sdk" \
             -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
             -DPORTALS_BUILD_TESTS=ON -DPORTALS_BUILD_EXAMPLES=OFF \
@@ -107,15 +131,24 @@ jobs:
           #include <portals/terminal.hpp>
           #include <portals/drawing.hpp>
           int main() {
-            if (portals::TerminalSession::open({-1, -1})) return 1;
+            if (portals::TerminalSession::open({-1, -1})) {
+              return 1;
+            }
+
             auto budget = portals::SourceBudget::create();
-            if (!budget) return 2;
+
+            if (!budget) {
+              return 2;
+            }
+
             auto font = portals::drawing::Font::builtinSans(*budget);
+
             return font ? 0 : 3;
           }
           CPP
           cmake -S "$RUNNER_TEMP/sdk-consumer" -B build/sdk-consumer -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_CXX_COMPILER="$(xcrun --find clang++)" \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 \
             -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/portals-sdk" \
             2>&1 | tee pilot-evidence/consumer-configure.log
           cmake --build build/sdk-consumer --parallel 2 2>&1 | tee pilot-evidence/consumer-build.log
@@ -147,7 +180,8 @@ jobs:
         run: |
           set -euo pipefail
           cmake -S reader-source -B build/reader-macos-arm64 -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_C_COMPILER="$(xcrun --find clang)" -DCMAKE_CXX_COMPILER="$(xcrun --find clang++)" \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 \
             -DREADER_BUILD_TESTS=OFF -DREADER_BUILD_DOCS=OFF \
             -DREADER_PORTALS_PROVIDER=PACKAGE -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/portals-sdk" \
             -DREADER_ENABLE_NATIVE_MATH=ON -DREADER_ENABLE_NATIVE_DIAGRAMS=ON \
