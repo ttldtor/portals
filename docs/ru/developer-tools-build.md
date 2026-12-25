@@ -241,6 +241,7 @@ selector/gate fixtures; `portals.check-plan` — этот driver.
 
 | Задача | Команда или цель | Что изменяет |
 |---|---|---|
+| Windows naming терминала | `python tools/ci/windows_naming.py --build-dir <build> --clang-tidy clang-tidy` | Windows-контроли и обе TU; сохраняет доказательства |
 | Проверить имена в C++ | `python tools/check_naming.py <build>` | Запускает clang-tidy без запроса исправлений |
 | Измерить категории сборки | `python tools/ci/build_phases.py --build-dir <build> --output-dir <new-output>` | Собирает цели; записывает receipt и снимки лога Ninja |
 | Определить проверки PR | `python tools/ci/checks.py select --base <base> --head <head>` | Читает Git; при заданных переменных дописывает файлы вывода CI |
@@ -545,7 +546,7 @@ try {
 | `changes.outputs.mode` | `docs`, `tooling`, `release-metadata` или `full` |
 | `changes.outputs.native_profile` в режиме `full` | `full` или допустимый профиль из hosted registry |
 | `docs.result` | `success` во всех режимах |
-| `naming.result`, `smoke.result` в режиме `full` | Оба `success` |
+| `naming.result`, `smoke.result` в режиме `full` | Оба `success`; в Windows-terminal naming обязателен внутри Windows smoke |
 | `naming.result`, `smoke.result` в `docs`, `tooling`, `release-metadata` | Каждое — `success` или `skipped` |
 
 Отсутствующий результат, ошибка, отмена или пропуск обязательной проверки
@@ -851,3 +852,50 @@ Workflow до сборки проверяет действующее свойс�
 `TIMEOUT=30`; Linux, другие конфигурации и остальные тесты сохраняют свои свойства.
 Предыдущие неудачные прогоны не переобозначаются успешными и не перезапускаются
 вслепую. Подробности: [релизная квалификация](development.md).
+
+
+### Профиль PR для Windows-терминала
+
+Diff только с модификациями `src/terminal/windows.cpp` и/или
+`tests/terminal_windows.cpp` выбирает `windows-terminal`. Допустима сопутствующая
+документация из распознаваемого набора. В native-матрице остаётся Windows MSVC
+Debug: собираются `portals_core` и `portals_terminal_windows`, выполняются полные
+тесты `portals.terminal.windows` и `portals.terminal.windows.raster-probe`.
+Примеры, package/standalone consumers, Linux и WASM для этого профиля не
+запускаются. Проверка документации сохраняется при её изменении. Смешивание
+с другими native-профилями запрещено. Общие заголовки, CMake, неизвестные пути,
+добавление, удаление, переименование и отсутствие файлов возвращают прежнюю
+расширенную политику. Общие изменения и релиз сохраняют полный набор платформ,
+сборок и проверок.
+
+Windows naming — обязательный шаг Windows native job для этого профиля и полных
+native-изменений. Отдельный Linux naming пропускается только для
+`windows-terminal`. Проверяются обе Windows translation units, даже если
+изменился только тест. Сначала checker доказывает, что неправильное имя под
+`_WIN32` с использованием `windows.h` отклоняется, а исправленное проходит.
+Ошибки разбора не подавляются. Отсутствие нужной TU или неполный receipt — ошибка.
+Аудит полного реестра на Linux исключает Windows-only профиль; на Windows
+проверяет и его.
+
+```powershell
+python tools/ci/windows_naming.py --help
+python tools/ci/windows_naming.py --build-dir build/windows-msvc-debug --clang-tidy clang-tidy
+python tools/check_naming.py build/windows-msvc-debug --source src/terminal/windows.cpp --source tests/terminal_windows.cpp --jobs 2
+```
+
+`windows_naming.py` требует Windows, настроенное MSVC x64 окружение, clang-tidy
+и настроенную базу компиляции. Оба именованных параметра обязательны; сборка
+и инструмент по умолчанию не выбираются. Скрипт не исправляет исходники и не
+собирает проект; временные контрольные исходники удаляет, журналы и timings
+перезаписывает в `BUILD/windows-naming`. Код 0 означает успех контролей и обеих
+TU; неверные CLI/platform-входы дают 2, ошибки инструмента, I/O или покрытия —
+ненулевой код. Справка не требует сборки, компилятора или Windows. CI хранит
+доказательства в native-артефакте 14 дней. Повторяемый `check_naming.py --source`
+требует существующие допустимые TU базы и несовместим с `--base/--head`.
+Обычный и affected-режимы не изменены.
+
+Селектор также выдаёт JSON `native_matrix`. Финальный gate требует точную Windows
+матрицу и набор целей/тестов для `windows-terminal`, а Windows job обязан пройти.
+Правка общего CI workflow запускает полный CI: собственная реализация профиля
+не получает освобождение от квалификации. Ускорение не заявляется до измерения
+реального подходящего PR.

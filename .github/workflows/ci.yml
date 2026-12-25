@@ -16,6 +16,7 @@ jobs:
     outputs:
       mode: ${{ steps.select.outputs.mode }}
       native_profile: ${{ steps.select.outputs.native_profile }}
+      native_matrix: ${{ steps.select.outputs.native_matrix }}
       targets: ${{ steps.select.outputs.targets }}
       tests: ${{ steps.select.outputs.tests }}
       ctest_regex: ${{ steps.select.outputs.ctest_regex }}
@@ -37,7 +38,7 @@ jobs:
 
   naming:
     needs: changes
-    if: needs.changes.outputs.mode == 'full'
+    if: needs.changes.outputs.mode == 'full' && needs.changes.outputs.native_profile != 'windows-terminal'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -86,16 +87,7 @@ jobs:
     if: needs.changes.outputs.mode == 'full'
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - os: windows-2022
-            preset: windows-msvc-debug
-            minimal_consumer_debug_info: 'OFF'
-            embedded_consumer_debug_info: 'ON'
-          - os: ubuntu-24.04
-            preset: linux-gcc-debug
-            minimal_consumer_debug_info: 'ON'
-            embedded_consumer_debug_info: 'OFF'
+      matrix: ${{ fromJSON(needs.changes.outputs.native_matrix) }}
     runs-on: ${{ matrix.os }}
     env:
       CMAKE_BUILD_PARALLEL_LEVEL: '2'
@@ -183,6 +175,15 @@ jobs:
           if timeout != [expected]:
               raise SystemExit(f'Unexpected file-dialog timeout: {timeout!r}')
           print(f'Windows Debug portals.ui-file-dialog TIMEOUT={expected}; all cases remain enabled')
+      - name: Check Windows terminal names with the Windows toolchain
+        if: runner.os == 'Windows' && (needs.changes.outputs.native_profile == 'full' || needs.changes.outputs.native_profile == 'windows-terminal')
+        shell: pwsh
+        run: |
+          $tidy = (Get-Command clang-tidy.exe -ErrorAction Stop).Source
+          & $tidy --version
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot execute Windows clang-tidy' }
+          python tools/ci/windows_naming.py --build-dir 'build/${{ matrix.preset }}' --clang-tidy $tidy
+          if ($LASTEXITCODE -ne 0) { throw 'Windows terminal naming failed' }
       - name: Verify the configured native plan
         shell: python
         env:
@@ -384,6 +385,7 @@ jobs:
             build/**/compile_commands.json
             build/**/.ninja_log
             build/**/build-timings/**
+            build/**/windows-naming/**
           include-hidden-files: true
           if-no-files-found: warn
           retention-days: 14

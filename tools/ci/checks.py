@@ -32,7 +32,7 @@ def hosted_profiles():
     """Read the explicit hosted policy, independently of local planner contracts."""
     matrix = json.loads(Path(__file__).with_name("check_contracts.json").read_text(encoding="utf-8"))
     profiles = matrix.get("hosted_profiles")
-    if matrix.get("schema") != 1 or not isinstance(profiles, dict) or set(profiles) != {"file-dialog", "sixel-tests"}:
+    if matrix.get("schema") != 1 or not isinstance(profiles, dict) or set(profiles) != {"file-dialog", "sixel-tests", "windows-terminal"}:
         raise ValueError("Invalid hosted profile registry")
     for profile in profiles.values():
         if not isinstance(profile, dict):
@@ -177,6 +177,8 @@ def wasm_required(changes, root, base, head, head_ref):
                     "tools/release/msvc_debug_consumer.cmake", "tools/package/verify_prepared.cmake",
                     "tools/ci/test_release_qualification.py", "tools/ci/checks.py",
                     "tools/ci/check_contracts.json", "tools/ci/test_checks.py", "tests/bundle_script_test.cmake"}
+    if selected_profiles(changes, root) == ["windows-terminal"]:
+        return False
     return mode != "tooling" or any(change["path"] not in release_only
                                      and select_mode([change["path"]]) != "docs" for change in changes)
 
@@ -237,6 +239,9 @@ def selected_profiles(changes, root):
                 selected.append(matches[0])
         elif select_mode([path]) != "docs":
             return []
+    # A platform-only profile cannot be combined with portable scopes.
+    if "windows-terminal" in selected and len(selected) != 1:
+        return []
     referenced, uncertainties = standalone_qualification(Path(root))
     if uncertainties or any(PurePosixPath(path).name.casefold() in referenced
                             for name in selected for path in profiles[name]["paths"]):
@@ -273,6 +278,15 @@ def profile_outputs(name, related_profiles=None):
             "ctest_regex": "^(" + "|".join(re.escape(test) for test in tests) + ")$"}
 
 
+def native_matrix(profile):
+    """Select Windows only for the exact platform profile; otherwise retain both."""
+    windows = {"os": "windows-2022", "preset": "windows-msvc-debug",
+               "minimal_consumer_debug_info": "OFF", "embedded_consumer_debug_info": "ON"}
+    linux = {"os": "ubuntu-24.04", "preset": "linux-gcc-debug",
+             "minimal_consumer_debug_info": "ON", "embedded_consumer_debug_info": "OFF"}
+    return {"include": [windows] if profile == "windows-terminal" else [windows, linux]}
+
+
 def validate_results(needs):
     """Fail closed when selection or any selected check did not succeed."""
     changes = needs.get("changes", {})
@@ -284,6 +298,15 @@ def validate_results(needs):
     if mode == "full":
         if not isinstance(profile, str) or profile not in {"full", "related", *hosted_profiles()}:
             raise ValueError("Check selection returned a missing or invalid native profile")
+        if profile == "windows-terminal":
+            expected = profile_outputs(profile)
+            for key in ("targets", "tests"):
+                if json.loads(outputs.get(key, "null")) != expected[key]:
+                    raise ValueError("Windows terminal outputs do not match registry")
+            if (outputs.get("ctest_regex") != expected["ctest_regex"]
+                    or json.loads(outputs.get("related_profiles", "null")) != [profile]
+                    or json.loads(outputs.get("native_matrix", "null")) != native_matrix(profile)):
+                raise ValueError("Windows terminal matrix or scope is invalid")
         if profile == "related":
             try:
                 selected = json.loads(outputs["related_profiles"])
@@ -302,7 +325,9 @@ def validate_results(needs):
     if docs_required == "false" and (mode != "full" or profile == "full"):
         raise ValueError("Only focused full-mode checks can skip documentation")
     for job in ("docs", "naming", "smoke"):
-        required = (job == "docs" and docs_required == "true") or (job != "docs" and mode == "full")
+        required = ((job == "docs" and docs_required == "true")
+                    or (mode == "full" and job == "smoke")
+                    or (mode == "full" and job == "naming" and profile != "windows-terminal"))
         result = needs.get(job, {}).get("result")
         if result != "success" and (required or result != "skipped"):
             raise ValueError(f"Invalid result for {job}: {result!r}")
@@ -358,13 +383,14 @@ def main():
     selection = {"mode": mode, "reason": reason, "paths": paths, **native,
                  "wasm_required": wasm_required(changes, Path.cwd(), args.base, args.head, args.head_ref),
                  "related_profiles": selected if name not in {"full", "none"} else [],
-                 "docs_required": docs_required(mode, name, paths)}
+                 "docs_required": docs_required(mode, name, paths),
+                 "native_matrix": native_matrix(name)}
     print(json.dumps(selection))
     if os.environ.get("GITHUB_OUTPUT"):
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
-            for key in ("mode", "native_profile", "targets", "tests", "ctest_regex", "wasm_required", "related_profiles", "docs_required"):
+            for key in ("mode", "native_profile", "targets", "tests", "ctest_regex", "wasm_required", "related_profiles", "docs_required", "native_matrix"):
                 value = selection[key]
-                if isinstance(value, list):
+                if isinstance(value, (list, dict)):
                     value = json.dumps(value, separators=(",", ":"))
                 elif type(value) is bool:
                     value = str(value).lower()

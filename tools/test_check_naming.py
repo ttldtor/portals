@@ -69,6 +69,27 @@ class NamingRunnerTests(unittest.TestCase):
     def records(self):
         return [json.loads(path.read_text()) for path in self.events.glob("*.json")]
 
+    def test_explicit_sources_are_strict_and_exact(self):
+        self.database(["src/a.cpp", "tests/b.cpp"])
+        report = self.base / "explicit.json"
+        result = self.run_checker("--source", "tests/b.cpp", "--timings", str(report))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([record["source"] for record in json.loads(report.read_text())["translation_units"]],
+                         ["tests/b.cpp"])
+        self.assertEqual(len(self.records()), 1)
+
+    def test_explicit_sources_reject_missing_invalid_and_ambiguous_inputs(self):
+        self.database(["src/a.cpp"])
+        (self.root / "src/not_in_database.cpp").write_text(DRIVER)
+        for arguments in (("--source", ""), ("--source", "src/missing.cpp"),
+                          ("--source", "src/not_in_database.cpp"),
+                          ("--source", "../outside.cpp"),
+                          ("--source", "src/a.cpp", "--base", "base", "--head", "HEAD")):
+            with self.subTest(arguments=arguments):
+                result = self.run_checker(*arguments)
+                self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertFalse(self.records())
+
     def test_affected_mode_falls_back_to_full_without_git_history(self):
         self.database(["src/a.cpp", "tests/b.cpp"])
         report = self.base / "timings.json"

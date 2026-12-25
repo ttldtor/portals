@@ -111,6 +111,18 @@ class ConfiguredSelectionTests(unittest.TestCase):
             with self.subTest(step=name):
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_windows_registry_is_required_only_on_windows(self):
+        registry = dict(self.registry, **{"windows-terminal": {
+            "paths": ["tests/windows.cpp"], "required_targets": ["windows-only"],
+            "test_targets": {"portals.windows": "windows-only"}}})
+        with patch('tools.ci.native_selection.hosted_profiles', return_value=registry), \
+                patch('tools.ci.native_selection.leaf_profiles', return_value={}):
+            with patch('tools.ci.native_selection.sys.platform', 'linux'):
+                self.assertEqual(verify_registry(self.build, self.inventory, self.source)['profiles_verified'], 1)
+            with patch('tools.ci.native_selection.sys.platform', 'win32'):
+                with self.assertRaisesRegex(ValueError, 'windows-terminal'):
+                    verify_registry(self.build, self.inventory, self.source)
+
     def test_full_registry_continues_when_standalone_qualification_is_unproven(self):
         path = self.source / "tests/wrapper.cpp"
         path.parent.mkdir()
