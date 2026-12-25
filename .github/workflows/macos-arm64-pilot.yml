@@ -13,9 +13,12 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  preflight:
+  pilot:
     runs-on: macos-15
-    timeout-minutes: 5
+    timeout-minutes: 90
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: '2'
+      READER_REF: d2dbdcdf350ac26cea609e245137631a7ad30bd9
     steps:
       - uses: actions/checkout@v7
         with:
@@ -25,7 +28,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p pilot-evidence
-          { uname -a; sw_vers; xcrun clang++ --version; cmake --version; ninja --version; } | tee pilot-evidence/toolchain.txt
+          { uname -a; sw_vers; xcrun --show-sdk-path; xcrun --show-sdk-version; xcrun clang++ --version; cmake --version; ninja --version; } | tee pilot-evidence/toolchain.txt
           test "$(uname -m)" = arm64
           cat > "$RUNNER_TEMP/expected.cpp" <<'CPP'
           #include <expected>
@@ -47,11 +50,171 @@ jobs:
               'system': platform.system(), 'cpp_standard': 23, 'expected_probe': 'passed',
               'project_builds': 0}, indent=2) + '\n')
           PY
-      - name: Save preflight evidence
+      - name: Check out the exact Reader pilot
+        uses: actions/checkout@v7
+        with:
+          repository: ttldtor/reader
+          ref: ${{ env.READER_REF }}
+          path: reader-source
+          persist-credentials: false
+      - name: Check PDFium platform selection without compiling
+        run: python3 reader-source/tests/pdfium_platforms_test.py -v
+      - name: Configure only the required Portals targets
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -S . -B build/macos-arm64-pilot -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/portals-sdk" \
+            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+            -DPORTALS_BUILD_TESTS=ON -DPORTALS_BUILD_EXAMPLES=OFF \
+            -DPORTALS_BUILD_TOOLS=OFF -DPORTALS_BUILD_DOCS=OFF \
+            -DPORTALS_ENABLE_GZIP=OFF -DPORTALS_ENABLE_SIXEL=ON -DPORTALS_ENABLE_DRAWING=ON \
+            2>&1 | tee pilot-evidence/portals-configure.log
+      - name: Compile the affected POSIX units first
+        # Later library/test targets reuse these exact objects in the same tree.
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake --build build/macos-arm64-pilot --parallel 2 --target \
+            CMakeFiles/portals_core.dir/src/terminal/posix.cpp.o \
+            CMakeFiles/portals_core.dir/src/terminal/posix_io.cpp.o \
+            CMakeFiles/portals_terminal_posix.dir/tests/terminal_posix.cpp.o \
+            2>&1 | tee pilot-evidence/posix-compile.log
+      - name: Build one SDK and the selected terminal executable
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake --build build/macos-arm64-pilot --parallel 2 \
+            --target portals_core portals_sixel portals_drawing portals_terminal_posix \
+            2>&1 | tee pilot-evidence/portals-build.log
+          build/macos-arm64-pilot/portals_terminal_posix --darwin-signals-only \
+            2>&1 | tee pilot-evidence/darwin-signals.log
+          cmake --install build/macos-arm64-pilot 2>&1 | tee pilot-evidence/portals-install.log
+      - name: Qualify the installed public SDK with a small consumer
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/sdk-consumer"
+          cat > "$RUNNER_TEMP/sdk-consumer/CMakeLists.txt" <<'CMAKE'
+          cmake_minimum_required(VERSION 3.25)
+          project(MacArm64SdkConsumer LANGUAGES CXX)
+          find_package(Portals 0.14.1 CONFIG REQUIRED COMPONENTS sixel drawing)
+          add_executable(sdk_consumer main.cpp)
+          target_link_libraries(sdk_consumer PRIVATE portals::core portals::sixel portals::drawing)
+          CMAKE
+          cat > "$RUNNER_TEMP/sdk-consumer/main.cpp" <<'CPP'
+          #include <portals/terminal.hpp>
+          #include <portals/drawing.hpp>
+          int main() {
+            if (portals::TerminalSession::open({-1, -1})) return 1;
+            auto budget = portals::SourceBudget::create();
+            if (!budget) return 2;
+            auto font = portals::drawing::Font::builtinSans(*budget);
+            return font ? 0 : 3;
+          }
+          CPP
+          cmake -S "$RUNNER_TEMP/sdk-consumer" -B build/sdk-consumer -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/portals-sdk" \
+            2>&1 | tee pilot-evidence/consumer-configure.log
+          cmake --build build/sdk-consumer --parallel 2 2>&1 | tee pilot-evidence/consumer-build.log
+          build/sdk-consumer/sdk_consumer
+          test "$(lipo -archs build/sdk-consumer/sdk_consumer)" = arm64
+          tar -C "$RUNNER_TEMP/portals-sdk" -czf pilot-evidence/portals-macos-arm64-pilot-sdk.tar.gz .
+          shasum -a 256 pilot-evidence/portals-macos-arm64-pilot-sdk.tar.gz > pilot-evidence/sdk-sha256.txt
+          python3 - <<'PY'
+          import json, os, platform
+          from pathlib import Path
+          Path('pilot-evidence/sdk-receipt.json').write_text(json.dumps({
+              'source_commit': os.environ['GITHUB_SHA'], 'architecture': platform.machine(),
+              'configuration': 'Release', 'sixel': True, 'drawing': True, 'gzip': False,
+              'darwin_signal_tests': 'passed', 'installed_consumer': 'passed',
+              'qualification': 'pilot-only'}, indent=2) + '\n')
+          PY
+      - name: Preserve the qualified pilot SDK
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: macos-arm64-pilot-sdk
+          path: |
+            pilot-evidence/portals-macos-arm64-pilot-sdk.tar.gz
+            pilot-evidence/sdk-sha256.txt
+            pilot-evidence/sdk-receipt.json
+          if-no-files-found: error
+          retention-days: 14
+      - name: Configure Reader against that installed SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -S reader-source -B build/reader-macos-arm64 -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DREADER_BUILD_TESTS=OFF -DREADER_BUILD_DOCS=OFF \
+            -DREADER_PORTALS_PROVIDER=PACKAGE -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/portals-sdk" \
+            -DREADER_ENABLE_NATIVE_MATH=ON -DREADER_ENABLE_NATIVE_DIAGRAMS=ON \
+            -DREADER_ENABLE_NATIVE_PLOTS=ON \
+            2>&1 | tee pilot-evidence/reader-configure.log
+      - name: Build Reader once and exercise original samples
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake --build build/reader-macos-arm64 --target reader --parallel 2 \
+            2>&1 | tee pilot-evidence/reader-build.log
+          reader="$PWD/build/reader-macos-arm64/reader"
+          test "$(lipo -archs "$reader")" = arm64
+          test "$(lipo -archs "$(dirname "$reader")/libpdfium.dylib")" = arm64
+          test "$(shasum -a 256 "$(dirname "$reader")/libpdfium.dylib" | cut -d ' ' -f 1)" = fa68216ccec6dbdd3b9f46d7a8c921ebfdf942dd542c8f816738b87fcd0018b8
+          otool -L "$reader" | tee pilot-evidence/reader-dependencies.txt
+          otool -l "$reader" > pilot-evidence/reader-load-commands.txt
+          grep -F '@rpath/libpdfium.dylib' pilot-evidence/reader-dependencies.txt
+          grep -F '@loader_path' pilot-evidence/reader-load-commands.txt
+          runtime="$RUNNER_TEMP/reader-pilot"
+          mkdir -p "$runtime"
+          cp "$reader" "$runtime/reader"
+          cp "$(dirname "$reader")/libpdfium.dylib" "$runtime/libpdfium.dylib"
+          cp -R reader-source/licenses "$runtime/licenses"
+          cp -R "$RUNNER_TEMP/portals-sdk/share" "$runtime/licenses/portals-sdk"
+          cp reader-source/LICENSE.txt "$runtime/LICENSE.txt"
+          cp reader-source/THIRD_PARTY_NOTICES.md "$runtime/THIRD_PARTY_NOTICES.md"
+          cp -R reader-source/samples "$runtime/samples"
+          reader="$runtime/reader"
+          unset DYLD_LIBRARY_PATH DYLD_FALLBACK_LIBRARY_PATH
+          "$reader" --help > pilot-evidence/reader-help.txt
+          "$reader" --state-dir "$RUNNER_TEMP/reader-state" --inspect "$runtime/samples/demo.fb2" > pilot-evidence/inspect-fb2.txt
+          "$reader" --state-dir "$RUNNER_TEMP/reader-state" --inspect "$runtime/samples/format-original.pdf" > pilot-evidence/inspect-pdf.txt
+          "$reader" --state-dir "$RUNNER_TEMP/reader-state" --inspect "$runtime/samples/integral-area.md" > pilot-evidence/inspect-markdown.txt
+          python3 - <<'PY'
+          import hashlib, json, os, platform
+          from pathlib import Path
+          binary = Path(os.environ['RUNNER_TEMP']) / 'reader-pilot/reader'
+          Path('pilot-evidence/reader-receipt.json').write_text(json.dumps({
+              'source_commit': os.environ['READER_REF'], 'sdk_source_commit': os.environ['GITHUB_SHA'],
+              'architecture': platform.machine(), 'configuration': 'Release',
+              'binary_sha256': hashlib.sha256(binary.read_bytes()).hexdigest(),
+              'help': 'passed', 'samples': ['demo.fb2', 'format-original.pdf', 'integral-area.md'],
+              'qualification': 'CLI pilot; terminal UI and release packaging are not qualified'}, indent=2) + '\n')
+          PY
+          cp pilot-evidence/reader-receipt.json "$runtime/reader-receipt.json"
+          cp pilot-evidence/sdk-receipt.json "$runtime/sdk-receipt.json"
+          printf '%s\n' 'macOS ARM64 CLI pilot build. Source and binary identities are in the receipts.' 'Terminal UI, signing and release packaging remain separate qualification stages.' > "$runtime/PILOT.md"
+          tar -C "$runtime" -czf pilot-evidence/reader-macos-arm64-pilot-runtime.tar.gz .
+          shasum -a 256 pilot-evidence/reader-macos-arm64-pilot-runtime.tar.gz > pilot-evidence/reader-runtime-sha256.txt
+      - name: Preserve the checked Reader runtime
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: reader-macos-arm64-pilot-runtime
+          path: |
+            pilot-evidence/reader-macos-arm64-pilot-runtime.tar.gz
+            pilot-evidence/reader-runtime-sha256.txt
+          if-no-files-found: error
+          retention-days: 14
+      - name: Save pilot evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: macos-arm64-preflight
-          path: pilot-evidence/
+          name: macos-arm64-pilot-evidence
+          path: |
+            pilot-evidence/
+            !pilot-evidence/portals-macos-arm64-pilot-sdk.tar.gz
+            !pilot-evidence/reader-macos-arm64-pilot-runtime.tar.gz
           if-no-files-found: error
           retention-days: 14

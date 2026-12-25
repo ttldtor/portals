@@ -2293,8 +2293,30 @@ void terminalEof() {
 }
 
 #ifdef __APPLE__
+enum class DarwinFaultPoint {
+  NONE,
+  SNAPSHOT_SIGNAL_FLAG,
+  ENABLE_SIGNAL_FLAG,
+  CONFIGURE_INPUT_MODES,
+  QUERY_DIMENSIONS,
+  RESTORE_SIGNAL_FLAG,
+  RESTORE_OUTPUT_MODES,
+};
+
+enum class DarwinDescriptorArrangement {
+  SAME_DESCRIPTOR,
+  DUPLICATE_ALIAS,
+  DISTINCT_TERMINAL,
+};
+
+struct DarwinFailureCase {
+  DarwinFaultPoint point;
+  int expected_native;
+  int expected_restore;
+};
+
 struct DarwinFaults {
-  int stage{};
+  DarwinFaultPoint point{DarwinFaultPoint::NONE};
   int mode_calls{};
   int enable_calls{};
   std::array<int, 2> duplicates{-1, -1};
@@ -2306,7 +2328,7 @@ thread_local DarwinFaults *darwin_faults{};
 int faultControl(int descriptor, int command, int value) {
   auto &faults = *darwin_faults;
 
-  if (command == F_GETNOSIGPIPE && faults.stage == 1) {
+  if (command == F_GETNOSIGPIPE && faults.point == DarwinFaultPoint::SNAPSHOT_SIGNAL_FLAG) {
     errno = EACCES;
 
     return -1;
@@ -2321,14 +2343,14 @@ int faultControl(int descriptor, int command, int value) {
   if (command == F_SETNOSIGPIPE && value == 1) {
     ++faults.enable_calls;
 
-    if (faults.stage == 2) {
+    if (faults.point == DarwinFaultPoint::ENABLE_SIGNAL_FLAG) {
       errno = EPERM;
 
       return -1; // Simulate a syscall that mutated state before reporting failure.
     }
   }
 
-  if (command == F_SETNOSIGPIPE && value == 0 && faults.stage == 5) {
+  if (command == F_SETNOSIGPIPE && value == 0 && faults.point == DarwinFaultPoint::RESTORE_SIGNAL_FLAG) {
     errno = EROFS;
 
     return -1;
@@ -2346,7 +2368,13 @@ int faultModes(int descriptor, int action, const termios *modes) {
   auto &faults = *darwin_faults;
   const int call = ++faults.mode_calls;
 
-  if ((faults.stage == 3 && call == 2) || (faults.stage == 6 && call == 1)) {
+  constexpr int OUTPUT_CONFIGURATION_CALL = 1;
+  constexpr int INPUT_CONFIGURATION_CALL = 2;
+  constexpr int EARLY_OUTPUT_RESTORE_CALL = 2;
+  const bool fail_input = faults.point == DarwinFaultPoint::CONFIGURE_INPUT_MODES && call == INPUT_CONFIGURATION_CALL;
+  const bool fail_output = faults.point == DarwinFaultPoint::RESTORE_OUTPUT_MODES && call == OUTPUT_CONFIGURATION_CALL;
+
+  if (fail_input || fail_output) {
     errno = EACCES;
 
     return -1;
@@ -2354,7 +2382,7 @@ int faultModes(int descriptor, int action, const termios *modes) {
 
   const int result = tcsetattr(descriptor, action, modes);
 
-  if (faults.stage == 6 && call == 2) {
+  if (faults.point == DarwinFaultPoint::RESTORE_OUTPUT_MODES && call == EARLY_OUTPUT_RESTORE_CALL) {
     errno = EBUSY;
 
     return -1;
@@ -2364,7 +2392,8 @@ int faultModes(int descriptor, int action, const termios *modes) {
 }
 
 int faultSize(int descriptor, void *size) {
-  if (darwin_faults->stage == 4 || darwin_faults->stage == 5) {
+  if (darwin_faults->point == DarwinFaultPoint::QUERY_DIMENSIONS ||
+      darwin_faults->point == DarwinFaultPoint::RESTORE_SIGNAL_FLAG) {
     errno = EIO;
 
     return -1;
@@ -2391,16 +2420,19 @@ struct DarwinFaultScope {
 
 void darwinSessionSignals() {
   for (const int initial : {0, 1}) {
-    for (const int arrangement : {0, 1, 2}) {
+    for (const auto arrangement :
+         {DarwinDescriptorArrangement::SAME_DESCRIPTOR, DarwinDescriptorArrangement::DUPLICATE_ALIAS,
+          DarwinDescriptorArrangement::DISTINCT_TERMINAL}) {
       Pty input;
       Pty output;
-      Pty &target = arrangement == 2 ? output : input;
+      Pty &target = arrangement == DarwinDescriptorArrangement::DISTINCT_TERMINAL ? output : input;
       Descriptor alias(dup(target.slave.get()));
 
       check(fcntl(target.slave.get(), F_SETNOSIGPIPE, initial) == 0, "set initial Darwin flag");
       target.no_sigpipe = initial;
 
-      const int output_fd = arrangement == 1 ? alias.get() : target.slave.get();
+      const int output_fd =
+        arrangement == DarwinDescriptorArrangement::DUPLICATE_ALIAS ? alias.get() : target.slave.get();
       auto session = TerminalSession::open({input.slave.get(), output_fd});
 
       check(session.has_value(), "Darwin session accepts TTY aliases and independent TTYs");
@@ -2427,23 +2459,32 @@ void darwinSessionSignals() {
     }
   }
 
-  for (const int stage : {1, 2, 3, 4, 5, 6}) {
+  constexpr std::array CASES{
+    DarwinFailureCase{DarwinFaultPoint::SNAPSHOT_SIGNAL_FLAG, EACCES, 0},
+    DarwinFailureCase{DarwinFaultPoint::ENABLE_SIGNAL_FLAG, EPERM, 0},
+    DarwinFailureCase{DarwinFaultPoint::CONFIGURE_INPUT_MODES, EACCES, 0},
+    DarwinFailureCase{DarwinFaultPoint::QUERY_DIMENSIONS, EIO, 0},
+    DarwinFailureCase{DarwinFaultPoint::RESTORE_SIGNAL_FLAG, EIO, EROFS},
+    DarwinFailureCase{DarwinFaultPoint::RESTORE_OUTPUT_MODES, EACCES, EBUSY},
+  };
+
+  for (const auto &test : CASES) {
     Pty pty;
+
     check(fcntl(pty.slave.get(), F_SETNOSIGPIPE, 0) == 0, "clear Darwin failure fixture flag");
     pty.no_sigpipe = 0;
 
-    DarwinFaults faults{stage};
+    DarwinFaults faults{test.point};
     DarwinFaultScope scope(faults);
     auto rejected = TerminalSession::open(pty.handles());
-    const int expected = stage == 1 || stage == 3 || stage == 6 ? EACCES : stage == 2 ? EPERM : EIO;
 
-    check(!rejected && rejected.error().native_code == expected, "Darwin acquisition preserves original failure");
-    check(!rejected && rejected.error().restoration_code == (stage == 5   ? EROFS
-                                                             : stage == 6 ? EBUSY
-                                                                          : 0),
+    check(!rejected && rejected.error().native_code == test.expected_native,
+          "Darwin acquisition preserves original failure");
+    check(!rejected && rejected.error().restoration_code == test.expected_restore,
           "Darwin acquisition reports first rollback failure separately");
     check(pty.restored(), "Darwin failed acquisition attempts every restoration");
-    check(stage != 1 || faults.enable_calls == 0, "failed Darwin snapshot performs no flag mutation");
+    check(test.point != DarwinFaultPoint::SNAPSHOT_SIGNAL_FLAG || faults.enable_calls == 0,
+          "failed Darwin snapshot performs no flag mutation");
 
     for (std::size_t index = 0; index < faults.duplicate_count; ++index) {
       check(fcntl(faults.duplicates[index], F_GETFD) == -1 && errno == EBADF,
