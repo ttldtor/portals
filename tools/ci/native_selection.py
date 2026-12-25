@@ -8,6 +8,7 @@ stops CI. These internal helpers do not compile or execute tests.
 """
 
 import json
+import sys
 from pathlib import Path
 
 from tools.ci.checks import hosted_profiles, leaf_profiles, standalone_qualification
@@ -125,6 +126,8 @@ def verify_registry(build_dir, inventory, source_dir, require_executables=True):
                 notes.append(f"{name}: source included by another translation unit: {path}")
     errors = {}
     for name, profile in registry.items():
+        if name == "windows-terminal" and sys.platform != "win32":
+            continue
         selection = {"related_profiles": [name],
                      "targets": list(set(profile["required_targets"]) | set(profile["test_targets"].values())),
                      "tests": list(profile["test_targets"])}
@@ -135,5 +138,5 @@ def verify_registry(build_dir, inventory, source_dir, require_executables=True):
             errors[name] = str(error)
     if errors:
         raise ValueError("Invalid configured profiles: " + json.dumps(errors, sort_keys=True))
-    return {"profiles_verified": len(registry), "executable_commands_verified": require_executables,
+    return {"profiles_verified": len(registry) - int("windows-terminal" in registry and sys.platform != "win32"), "executable_commands_verified": require_executables,
             "standalone_qualification_notes": notes}

@@ -242,6 +242,7 @@ existing selector/gate fixtures; `portals.check-plan` registers this driver.
 
 | Task | Command or target | Changes |
 |---|---|---|
+| Check Windows terminal names | `python tools/ci/windows_naming.py --build-dir <build> --clang-tidy clang-tidy` | Windows controls and both required TU; writes evidence |
 | Check C++ names | `python tools/check_naming.py <build>` | Runs clang-tidy; does not request fixes |
 | Measure sequential build categories | `python tools/ci/build_phases.py --build-dir <build> --output-dir <new-output>` | Builds targets; writes receipt and Ninja log snapshots |
 | Determine required PR checks | `python tools/ci/checks.py select --base <base> --head <head>` | Reads Git; optionally appends CI output files |
@@ -428,7 +429,7 @@ A C++ example under `docs/` and a documentation processing script require
 | `GITHUB_STEP_SUMMARY` | Unset or empty | If nonempty, append a Markdown heading, selection reason and changed-path count to this UTF-8 file |
 
 Standard output is one JSON object with `mode`, `reason`, `paths`,
-`native_profile`, `targets`, `tests` and the anchored exact-name `ctest_regex`. The files
+`native_profile`, `native_matrix`, `targets`, `tests` and the anchored exact-name `ctest_regex`. The files
 above are opened in append mode, so repeated calls append repeated entries.
 Without these variables, no output files are written. A valid selection exits
 `0`, including `full`. Argument errors exit `2`; Git or file-access errors
@@ -588,7 +589,7 @@ sets the variable for its gate step from `toJSON(needs)`.
 | `changes.outputs.mode` | `docs`, `tooling`, `release-metadata` or `full` |
 | `changes.outputs.native_profile` in `full` mode | `full` or a qualified profile in the hosted registry |
 | `docs.result` | `success`, or `skipped` only for a qualified focused native plan with `docs_required=false` |
-| `naming.result`, `smoke.result` in `full` mode | Both `success` |
+| `naming.result`, `smoke.result` in `full` mode | Both `success`; Windows-terminal naming is mandatory inside Windows smoke instead |
 | `naming.result`, `smoke.result` in `docs`, `tooling`, `release-metadata` | Each `success` or `skipped` |
 
 Missing results, failure, cancellation or a skipped required job reject the
@@ -836,3 +837,51 @@ success/help, 1 means validation or I/O failure, and 2 means invalid arguments.
 Validation precedes output creation; a write failure may leave a partial new
 output directory. Existing output is never replaced. See the [vendor contract,
 modifications and licenses](../vendor/lexilla/README.md).
+
+
+### Windows terminal PR profile
+
+An exact modification-only diff containing `src/terminal/windows.cpp` and/or
+`tests/terminal_windows.cpp` selects `windows-terminal`. Recognized documentation
+may accompany it. The native matrix contains Windows MSVC Debug only: build
+`portals_core` and `portals_terminal_windows`, then run the complete
+`portals.terminal.windows` and `portals.terminal.windows.raster-probe` suites.
+No examples, package consumers, standalone consumers, Linux or WASM builds are
+scheduled for that profile. Documentation is still checked when documentation
+changes. Other native profiles cannot be mixed into this platform-only profile.
+Shared headers, build files, unknown paths, additions, deletions, renames and
+missing files fall back to the existing broader policy. General changes and
+release qualification retain their full platform/build/test requirements.
+
+Windows naming runs inside the Windows native job for this profile and for full
+native changes. The separate Linux naming job is skipped only for
+`windows-terminal`; a successful native job includes a mandatory Windows naming
+step. It checks both Windows translation units even for a test-only diff.
+The checker first proves that an invalid identifier under `_WIN32`, using
+`windows.h`, is rejected and its corrected form passes. Parse errors remain
+failures. A missing required translation unit or incomplete receipt fails.
+The Linux full-profile registry audit explicitly excludes this Windows-only
+profile; the Windows audit includes it.
+
+```powershell
+python tools/ci/windows_naming.py --help
+python tools/ci/windows_naming.py --build-dir build/windows-msvc-debug --clang-tidy clang-tidy
+python tools/check_naming.py build/windows-msvc-debug --source src/terminal/windows.cpp --source tests/terminal_windows.cpp --jobs 2
+```
+
+`windows_naming.py` requires Windows, an initialized MSVC x64 environment,
+clang-tidy and a configured compilation database. Both named options are required;
+there is no default build or tool. It runs checks without fixes or project builds,
+removes temporary control sources and overwrites logs/timings beneath
+`BUILD/windows-naming`. Exit 0 means the controls and both sources passed;
+invalid CLI/platform input exits 2; tool, I/O or coverage failures exit nonzero.
+Help needs no build, compiler or Windows host. CI retains the evidence in the
+native artifact for 14 days. `check_naming.py --source` is repeatable, requires
+present eligible database entries and cannot be combined with `--base/--head`.
+The default and affected-selection modes remain unchanged.
+
+The selector also emits `native_matrix` JSON. The final gate requires its exact
+Windows matrix and exact target/test scope for `windows-terminal`; the mandatory
+Windows job must succeed. Changes to the shared CI workflow itself use full CI,
+so the profile does not exempt its own implementation from qualification.
+No timing reduction is claimed until an actual eligible PR is measured.

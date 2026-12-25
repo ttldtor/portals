@@ -47,10 +47,13 @@ def main():
     parser.add_argument("--jobs", type=positive_jobs, default=1, help="Maximum concurrent clang-tidy processes, positive integer (default: 1)")
     parser.add_argument("--base", help="Base Git revision for affected-file selection; use together with --head (default: check all sources)")
     parser.add_argument("--head", help="Checked-out Git revision for the complete base...head diff; unsafe selection falls back to all sources")
+    parser.add_argument("--source", action="append", help="Check this exact repository-relative translation unit; repeat for each source (incompatible with --base/--head)")
     parser.add_argument("--timings", type=Path, help="Overwrite this JSON file with total/per-TU wall seconds, return codes and jobs (default: no report; parent directory must exist)")
     args = parser.parse_args()
     if bool(args.base) != bool(args.head):
         parser.error("--base and --head must be supplied together")
+    if args.source is not None and (args.base or args.head):
+        parser.error("--source cannot be combined with --base or --head")
     started = perf_counter()
     root = Path(__file__).resolve().parents[1]
     build = args.build.resolve()
@@ -79,6 +82,20 @@ def main():
     total_sources = len(files)
     selection = dict(mode="full", reason="Full check requested", changed_paths=[],
                      scan_seconds=0.0, scan_commands=0)
+    if args.source is not None:
+        selected = set()
+        for name in args.source:
+            relative = Path(name)
+            if not name or relative.is_absolute() or any(part in {".", ".."} for part in relative.parts):
+                parser.error(f"Invalid repository-relative source: {name!r}")
+            source = (root / relative).resolve()
+            if not source.is_relative_to(root) or not source.is_file() or source not in files:
+                parser.error(f"Source is missing or not a qualified compilation database entry: {name!r}")
+            selected.add(source)
+        if not selected:
+            parser.error("Explicit source selection must not be empty")
+        files = selected
+        selection.update(mode="explicit", reason="Exact sources requested")
     if args.base:
         from ci.naming_selection import select_sources
 

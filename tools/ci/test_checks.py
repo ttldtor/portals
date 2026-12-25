@@ -107,7 +107,8 @@ class SelectionTests(unittest.TestCase):
             self.assertEqual(result["mode"], "docs")
             self.assertEqual(len(result["paths"]), 351)
             self.assertEqual((root / "outputs").read_text(),
-                             "mode=docs\nnative_profile=full\ntargets=[]\ntests=[]\nctest_regex=\nwasm_required=true\nrelated_profiles=[]\ndocs_required=true\n")
+                             "mode=docs\nnative_profile=full\ntargets=[]\ntests=[]\nctest_regex=\nwasm_required=true\nrelated_profiles=[]\ndocs_required=true\n"
+                             + "native_matrix=" + json.dumps(checks.native_matrix("full"), separators=(",", ":")) + "\n")
             self.assertIn("Selected checks: docs", (root / "summary").read_text())
             result = subprocess.run(
                 [sys.executable, str(script), "select", "--base", "missing-ref",
@@ -272,7 +273,8 @@ class NativeProfileTests(unittest.TestCase):
         self.assertEqual(json.loads(stdout.getvalue())["paths"],
                          ["docs/guide\nnative_profile=file-dialog=spoof.md"])
         self.assertEqual(output.read_text(),
-                         "mode=docs\nnative_profile=full\ntargets=[]\ntests=[]\nctest_regex=\nwasm_required=true\nrelated_profiles=[]\ndocs_required=true\n")
+                         "mode=docs\nnative_profile=full\ntargets=[]\ntests=[]\nctest_regex=\nwasm_required=true\nrelated_profiles=[]\ndocs_required=true\n"
+                             + "native_matrix=" + json.dumps(checks.native_matrix("full"), separators=(",", ":")) + "\n")
 
     def test_cli_focus_and_output_escaping_use_complete_git_diff(self):
         script = Path(__file__).with_name("checks.py").resolve()
@@ -318,7 +320,7 @@ class NativeProfileTests(unittest.TestCase):
         self.assertEqual(json.loads(emitted["tests"]), output["tests"])
         self.assertEqual(json.loads(emitted["targets"]), output["targets"])
         self.assertEqual(emitted["ctest_regex"], output["ctest_regex"])
-        self.assertEqual(set(emitted), {"mode", "native_profile", "targets", "tests", "ctest_regex", "wasm_required", "related_profiles", "docs_required"})
+        self.assertEqual(set(emitted), {"mode", "native_profile", "targets", "tests", "ctest_regex", "wasm_required", "related_profiles", "docs_required", "native_matrix"})
         self.assertEqual(emitted["wasm_required"], "true")
         # A rename into a documentation-looking path must expose its old code path.
         base = git("rev-parse", "HEAD")
@@ -527,6 +529,12 @@ class GateTests(unittest.TestCase):
         for profile in ("full", *hosted_profiles()):
             data = results("full", naming="success", smoke="success")
             data["changes"]["outputs"]["native_profile"] = profile
+            if profile == "windows-terminal":
+                plan = profile_outputs(profile)
+                data["changes"]["outputs"].update(
+                    targets=json.dumps(plan["targets"]), tests=json.dumps(plan["tests"]),
+                    ctest_regex=plan["ctest_regex"], related_profiles=json.dumps([profile]),
+                    native_matrix=json.dumps(checks.native_matrix(profile)))
             validate_results(data)
         for profile in (None, "", "typo", [], "file-dialog\nmode=docs"):
             data = results("full", naming="success", smoke="success")

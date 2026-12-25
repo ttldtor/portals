@@ -56,6 +56,14 @@
         "portals.docs-file-dialog-help": "portals_docs_file_dialog"
       }
     },
+    "windows-terminal": {
+      "paths": ["src/terminal/windows.cpp", "tests/terminal_windows.cpp"],
+      "required_targets": ["portals_core"],
+      "test_targets": {
+        "portals.terminal.windows": "portals_terminal_windows",
+        "portals.terminal.windows.raster-probe": "portals_terminal_windows"
+      }
+    },
     "sixel-tests": {
       "paths": ["tests/sixel.cpp"],
       "required_targets": ["portals_core", "portals_sixel"],
