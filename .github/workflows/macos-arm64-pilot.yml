@@ -1,0 +1,57 @@
+name: macOS ARM64 pilot
+
+on:
+  push:
+    branches: [feature/PRTLS-466-BUILD-darwin-posix-output]
+    paths: [.github/workflows/macos-arm64-pilot.yml]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-arm64-pilot-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  preflight:
+    runs-on: macos-15
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Record the native ARM64 toolchain and C++23 support
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p pilot-evidence
+          { uname -a; sw_vers; xcrun clang++ --version; cmake --version; ninja --version; } | tee pilot-evidence/toolchain.txt
+          test "$(uname -m)" = arm64
+          cat > "$RUNNER_TEMP/expected.cpp" <<'CPP'
+          #include <expected>
+          #if !defined(__cpp_lib_expected) || __cpp_lib_expected < 202202L
+          #error C++23 expected support is required
+          #endif
+          int main() {
+            std::expected<int, int> value = 7;
+            return value.value_or(0) == 7 ? 0 : 1;
+          }
+          CPP
+          xcrun clang++ -std=c++23 "$RUNNER_TEMP/expected.cpp" -o "$RUNNER_TEMP/expected-probe"
+          "$RUNNER_TEMP/expected-probe"
+          python3 - <<'PY'
+          import json, os, platform
+          from pathlib import Path
+          Path('pilot-evidence/preflight.json').write_text(json.dumps({
+              'source_commit': os.environ['GITHUB_SHA'], 'architecture': platform.machine(),
+              'system': platform.system(), 'cpp_standard': 23, 'expected_probe': 'passed',
+              'project_builds': 0}, indent=2) + '\n')
+          PY
+      - name: Save preflight evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: macos-arm64-preflight
+          path: pilot-evidence/
+          if-no-files-found: error
+          retention-days: 14
