@@ -199,6 +199,7 @@ class TerminalSession {
 public:
   /** @brief Save both original states before mutation and enter raw nonblocking mode.
    * Both POSIX descriptors must be TTYs; both Windows handles must be console handles.
+   * Darwin temporarily enables output NOSIGPIPE under the same exclusive-alias contract.
    * Windows enables VT input/output and UTF-8 output, preserving the input code page.
    * On failure, independently restore everything
    * already changed; restoration_code reports rollback failure. Allocation can throw.

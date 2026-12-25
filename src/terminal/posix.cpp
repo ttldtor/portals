@@ -14,8 +14,53 @@
 #include <unistd.h>
 #include <utility>
 
+#ifdef __APPLE__
+namespace portals::detail {
+namespace {
+int nativeControl(int descriptor, int command, int value) {
+  return fcntl(descriptor, command, value);
+}
+
+int nativeSize(int descriptor, void *size) {
+  return ioctl(descriptor, TIOCGWINSZ, size);
+}
+} // namespace
+
+const DarwinSessionIo *&darwinSessionIoOverride() noexcept {
+  static thread_local const DarwinSessionIo *override{};
+
+  return override;
+}
+
+const DarwinSessionIo &darwinSessionIo() noexcept {
+  static const DarwinSessionIo IO{nativeControl, tcsetattr, nativeSize};
+  const auto *override = darwinSessionIoOverride();
+
+  return override ? *override : IO;
+}
+} // namespace portals::detail
+#endif
+
 namespace portals {
 namespace {
+#ifdef __APPLE__
+int control(int descriptor, int command, int value = 0) {
+  return detail::darwinSessionIo().control(descriptor, command, value);
+}
+
+int setModes(int descriptor, int action, const termios *modes) {
+  return detail::darwinSessionIo().setModes(descriptor, action, modes);
+}
+#else
+int control(int descriptor, int command, int value = 0) {
+  return fcntl(descriptor, command, value);
+}
+
+int setModes(int descriptor, int action, const termios *modes) {
+  return tcsetattr(descriptor, action, modes);
+}
+#endif
+
 TerminalError systemError(int code = errno) {
   return {TerminalErrorKind::SYSTEM, code, 0};
 }
@@ -30,18 +75,28 @@ struct DescriptorState {
   termios modes{};
   bool flags_changed{};
   bool modes_changed{};
+#ifdef __APPLE__
+  int no_sigpipe{};
+  bool no_sigpipe_changed{};
+#endif
 
   int restore() noexcept {
     int error = 0;
 
     // Every restoration is attempted, even if another one already failed.
-    if (flags_changed && fcntl(descriptor, F_SETFL, flags) < 0) {
+    if (flags_changed && control(descriptor, F_SETFL, flags) < 0) {
       error = errno;
     }
 
-    if (modes_changed && tcsetattr(descriptor, TCSANOW, &modes) < 0 && error == 0) {
+    if (modes_changed && setModes(descriptor, TCSANOW, &modes) < 0 && error == 0) {
       error = errno;
     }
+
+#ifdef __APPLE__
+    if (no_sigpipe_changed && control(descriptor, F_SETNOSIGPIPE, no_sigpipe) < 0 && error == 0) {
+      error = errno;
+    }
+#endif
 
     if (descriptor >= 0 && ::close(descriptor) < 0 && error == 0) {
       error = errno;
@@ -50,6 +105,9 @@ struct DescriptorState {
     descriptor = -1;
     flags_changed = false;
     modes_changed = false;
+#ifdef __APPLE__
+    no_sigpipe_changed = false;
+#endif
 
     return error;
   }
@@ -58,7 +116,13 @@ struct DescriptorState {
 std::expected<CellSize, TerminalError> dimensions(int descriptor) noexcept {
   winsize size{};
 
-  if (ioctl(descriptor, TIOCGWINSZ, &size) < 0) {
+#ifdef __APPLE__
+  const int result = detail::darwinSessionIo().getSize(descriptor, &size);
+#else
+  const int result = ioctl(descriptor, TIOCGWINSZ, &size);
+#endif
+
+  if (result < 0) {
     return std::unexpected(systemError());
   }
 
@@ -66,13 +130,13 @@ std::expected<CellSize, TerminalError> dimensions(int descriptor) noexcept {
 }
 
 bool snapshot(DescriptorState &state, int descriptor) {
-  state.descriptor = fcntl(descriptor, F_DUPFD_CLOEXEC, 0);
+  state.descriptor = control(descriptor, F_DUPFD_CLOEXEC, 0);
 
   if (state.descriptor < 0 || tcgetattr(state.descriptor, &state.modes) < 0) {
     return false;
   }
 
-  state.flags = fcntl(state.descriptor, F_GETFL);
+  state.flags = control(state.descriptor, F_GETFL);
 
   return state.flags >= 0;
 }
@@ -81,13 +145,13 @@ bool configure(DescriptorState &state, termios modes) {
   // Mark before changing: even a reported native failure may warrant rollback.
   state.modes_changed = true;
 
-  if (tcsetattr(state.descriptor, TCSANOW, &modes) < 0) {
+  if (setModes(state.descriptor, TCSANOW, &modes) < 0) {
     return false;
   }
 
   state.flags_changed = true;
 
-  return fcntl(state.descriptor, F_SETFL, state.flags | O_NONBLOCK) == 0;
+  return control(state.descriptor, F_SETFL, state.flags | O_NONBLOCK) == 0;
 }
 
 bool validOptions(NativeTerminalHandles handles, TerminalOptions options) {
@@ -155,6 +219,24 @@ std::expected<TerminalSession, TerminalError> TerminalSession::open(NativeTermin
   if (!snapshot(impl->input, input) || !snapshot(impl->output, output)) {
     return fail();
   }
+
+#ifdef __APPLE__
+  // NOSIGPIPE belongs to the shared file description. Exclusive access to all
+  // aliases is already required; only output owns this additional restoration.
+  impl->output.no_sigpipe = control(impl->output.descriptor, F_GETNOSIGPIPE);
+
+  if (impl->output.no_sigpipe < 0) {
+    return fail();
+  }
+
+  if (impl->output.no_sigpipe == 0) {
+    impl->output.no_sigpipe_changed = true;
+
+    if (control(impl->output.descriptor, F_SETNOSIGPIPE, 1) < 0) {
+      return fail();
+    }
+  }
+#endif
 
   auto raw = impl->input.modes;
 

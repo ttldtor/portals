@@ -135,11 +135,21 @@ failed output requires its explicit recovery/resynchronization policy. No termin
 I/O, flush, mode change or waiting belongs inside paint/measure/arrange.
 
 The private POSIX writer also handles a closed pipe without killing its caller.
-It temporarily blocks `SIGPIPE` in the calling thread, preserves a previously
+On Linux it temporarily blocks `SIGPIPE` in the calling thread, preserves a previously
 pending signal, consumes a newly pending signal after `EPIPE`, then restores the
 previous mask. The process-wide disposition is unchanged. Public session creation
 still rejects redirected pipes; the lower-level writer is tested independently.
-The implementation follows the native [write](https://man7.org/linux/man-pages/man2/write.2.html),
+On Darwin the session snapshots `F_GETNOSIGPIPE` before mutation and enables
+`F_SETNOSIGPIPE` for its output file description until close/rollback. This state
+is shared with caller aliases, so the existing exclusive-alias requirement applies;
+only the output owner restores its original value. The private writer requires a
+stable prepared descriptor, otherwise returns `EOPNOTSUPP` without writing. It
+never changes the signal mask/disposition or consumes pending signals. Nonblocking
+session output bounds waiting; arbitrary blocking private descriptors do not gain
+a deadline guarantee. This follows [Apple's descriptor flag implementation](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/kern_descrip.c)
+and [write signal handling](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/sys_generic.c).
+
+The Linux implementation follows the native [write](https://man7.org/linux/man-pages/man2/write.2.html),
 [poll](https://man7.org/linux/man-pages/man2/poll.2.html),
 [thread signal mask](https://man7.org/linux/man-pages/man3/pthread_sigmask.3.html) and
 [signal wait](https://man7.org/linux/man-pages/man2/sigtimedwait.2.html) contracts.

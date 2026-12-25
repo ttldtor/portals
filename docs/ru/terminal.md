@@ -74,7 +74,9 @@ Windows сохраняет живой decoder сессии и обрабатыв
 
 Принятие байтов не подтверждает интерпретацию и отображение VT. За сведения о кадре и восстановление отвечает компонент отрисовки. Ввод-вывод, смена режимов и ожидание запрещены внутри измерения, размещения и рисования.
 
-Частный POSIX-писатель временно блокирует SIGPIPE на вызывающем потоке, сохраняет ранее ожидавший сигнал, поглощает новый после EPIPE и возвращает маску. Общий обработчик процесса не меняется. Публичная сессия не открывает перенаправленные каналы. См. [write](https://man7.org/linux/man-pages/man2/write.2.html), [poll](https://man7.org/linux/man-pages/man2/poll.2.html), [pthread_sigmask](https://man7.org/linux/man-pages/man3/pthread_sigmask.3.html).
+В Linux частный POSIX-писатель временно блокирует SIGPIPE на вызывающем потоке, сохраняет ранее ожидавший сигнал, поглощает новый после EPIPE и возвращает маску. Общий обработчик процесса не меняется. Публичная сессия не открывает перенаправленные каналы. См. [write](https://man7.org/linux/man-pages/man2/write.2.html), [poll](https://man7.org/linux/man-pages/man2/poll.2.html), [pthread_sigmask](https://man7.org/linux/man-pages/man3/pthread_sigmask.3.html).
+
+В Darwin сессия снимает `F_GETNOSIGPIPE` до изменений, включает `F_SETNOSIGPIPE` для общего output file description и восстанавливает исходное значение при закрытии/rollback. Флаг разделяется с алиасами вызывающего кода, поэтому действует существующее требование эксклюзивности; за восстановление отвечает только output. Частный писатель требует стабильный подготовленный descriptor, иначе возвращает `EOPNOTSUPP` без записи. Маска, обработчик и ожидающие сигналы не меняются. Ограничение ожидания обеспечивает nonblocking-режим сессии, а не произвольный blocking fd. См. [реализацию флага Apple](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/kern_descrip.c) и [генерацию сигнала при записи](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/sys_generic.c).
 
 ## Windows: владение и ввод
 

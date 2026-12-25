@@ -7,6 +7,9 @@
 #include <cerrno>
 #include <climits>
 #include <csignal>
+#ifdef __APPLE__
+#  include <fcntl.h>
+#endif
 #include <pthread.h>
 #include <unistd.h>
 
@@ -42,6 +45,26 @@ int pollTimeout(TerminalDeadline deadline, std::chrono::milliseconds cadence, Te
 }
 
 ssize_t writeWithoutSigpipe(int descriptor, const void *bytes, std::size_t count) noexcept {
+#ifdef __APPLE__
+  const int incoming_error = errno;
+  const int prepared = darwinSessionIo().control(descriptor, F_GETNOSIGPIPE, 0);
+
+  if (prepared < 0) {
+    return -1;
+  }
+
+  if (prepared == 0) {
+    errno = EOPNOTSUPP;
+
+    return -1;
+  }
+
+  // Darwin may direct SIGPIPE to another process thread. Suppression must be
+  // enabled on the stable shared file description, never via a writer mask.
+  errno = incoming_error;
+
+  return ::write(descriptor, bytes, count);
+#else
   sigset_t blocked{};
   sigset_t previous{};
   sigset_t pending{};
@@ -81,6 +104,7 @@ ssize_t writeWithoutSigpipe(int descriptor, const void *bytes, std::size_t count
   errno = error;
 
   return written;
+#endif
 }
 
 TerminalRead readPosix(int descriptor, std::size_t limit, TerminalDeadline deadline, std::stop_token stop,

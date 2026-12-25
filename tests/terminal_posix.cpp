@@ -14,6 +14,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
+#ifdef __APPLE__
+#  include <pthread.h>
+#endif
 #include <fstream>
 #include <iostream>
 #include <new>
@@ -214,6 +217,9 @@ public:
     }
 
     flags = fcntl(slave.get(), F_GETFL);
+#ifdef __APPLE__
+    no_sigpipe = fcntl(slave.get(), F_GETNOSIGPIPE);
+#endif
 
     winsize initial{25, 80, 0, 0};
 
@@ -237,13 +243,20 @@ public:
            before.c_lflag == after.c_lflag && cfgetispeed(&before) == cfgetispeed(&after) &&
            cfgetospeed(&before) == cfgetospeed(&after) &&
            std::equal(std::begin(before.c_cc), std::end(before.c_cc), std::begin(after.c_cc)) &&
-           flags == fcntl(slave.get(), F_GETFL);
+           flags == fcntl(slave.get(), F_GETFL)
+#ifdef __APPLE__
+           && no_sigpipe == fcntl(slave.get(), F_GETNOSIGPIPE)
+#endif
+      ;
   }
 
   Descriptor master;
   Descriptor slave;
   termios before{};
   int flags{};
+#ifdef __APPLE__
+  int no_sigpipe{};
+#endif
 
 private:
   int openSlave() {
@@ -2279,6 +2292,267 @@ void terminalEof() {
         "disconnected terminal explicitly reports unavailable restoration");
 }
 
+#ifdef __APPLE__
+struct DarwinFaults {
+  int stage{};
+  int mode_calls{};
+  int enable_calls{};
+  std::array<int, 2> duplicates{-1, -1};
+  std::size_t duplicate_count{};
+};
+
+thread_local DarwinFaults *darwin_faults{};
+
+int faultControl(int descriptor, int command, int value) {
+  auto &faults = *darwin_faults;
+
+  if (command == F_GETNOSIGPIPE && faults.stage == 1) {
+    errno = EACCES;
+
+    return -1;
+  }
+
+  const int result = fcntl(descriptor, command, value);
+
+  if (command == F_DUPFD_CLOEXEC && result >= 0 && faults.duplicate_count < faults.duplicates.size()) {
+    faults.duplicates[faults.duplicate_count++] = result;
+  }
+
+  if (command == F_SETNOSIGPIPE && value == 1) {
+    ++faults.enable_calls;
+
+    if (faults.stage == 2) {
+      errno = EPERM;
+
+      return -1; // Simulate a syscall that mutated state before reporting failure.
+    }
+  }
+
+  if (command == F_SETNOSIGPIPE && value == 0 && faults.stage == 5) {
+    errno = EROFS;
+
+    return -1;
+  }
+
+  // Successful control calls may leave errno changed; the writer must isolate it.
+  if (command == F_GETNOSIGPIPE && result > 0) {
+    errno = EDOM;
+  }
+
+  return result;
+}
+
+int faultModes(int descriptor, int action, const termios *modes) {
+  auto &faults = *darwin_faults;
+  const int call = ++faults.mode_calls;
+
+  if ((faults.stage == 3 && call == 2) || (faults.stage == 6 && call == 1)) {
+    errno = EACCES;
+
+    return -1;
+  }
+
+  const int result = tcsetattr(descriptor, action, modes);
+
+  if (faults.stage == 6 && call == 2) {
+    errno = EBUSY;
+
+    return -1;
+  }
+
+  return result;
+}
+
+int faultSize(int descriptor, void *size) {
+  if (darwin_faults->stage == 4 || darwin_faults->stage == 5) {
+    errno = EIO;
+
+    return -1;
+  }
+
+  return ioctl(descriptor, TIOCGWINSZ, size);
+}
+
+struct DarwinFaultScope {
+  static inline const detail::DarwinSessionIo IO{faultControl, faultModes, faultSize};
+  DarwinFaults *previous_faults{darwin_faults};
+  const detail::DarwinSessionIo *previous_io{detail::darwinSessionIoOverride()};
+
+  explicit DarwinFaultScope(DarwinFaults &faults) {
+    darwin_faults = &faults;
+    detail::darwinSessionIoOverride() = &IO;
+  }
+
+  ~DarwinFaultScope() {
+    detail::darwinSessionIoOverride() = previous_io;
+    darwin_faults = previous_faults;
+  }
+};
+
+void darwinSessionSignals() {
+  for (const int initial : {0, 1}) {
+    for (const int arrangement : {0, 1, 2}) {
+      Pty input;
+      Pty output;
+      Pty &target = arrangement == 2 ? output : input;
+      Descriptor alias(dup(target.slave.get()));
+
+      check(fcntl(target.slave.get(), F_SETNOSIGPIPE, initial) == 0, "set initial Darwin flag");
+      target.no_sigpipe = initial;
+
+      const int output_fd = arrangement == 1 ? alias.get() : target.slave.get();
+      auto session = TerminalSession::open({input.slave.get(), output_fd});
+
+      check(session.has_value(), "Darwin session accepts TTY aliases and independent TTYs");
+
+      if (session) {
+        check(fcntl(output_fd, F_GETNOSIGPIPE) == 1, "active Darwin session suppresses output SIGPIPE");
+        check(session->close().has_value(), "Darwin session closes normally");
+      }
+
+      check(input.restored() && output.restored(), "Darwin close restores complete original state");
+      check(fcntl(alias.get(), F_GETFD) >= 0, "Darwin session leaves caller aliases open");
+
+      {
+        auto owner = TerminalSession::open({input.slave.get(), output_fd});
+
+        check(owner.has_value(), "Darwin destructor fixture opens");
+
+        if (owner) {
+          auto moved = std::move(*owner);
+        }
+      }
+
+      check(input.restored() && output.restored(), "Darwin move/destructor restores original flag");
+    }
+  }
+
+  for (const int stage : {1, 2, 3, 4, 5, 6}) {
+    Pty pty;
+    check(fcntl(pty.slave.get(), F_SETNOSIGPIPE, 0) == 0, "clear Darwin failure fixture flag");
+    pty.no_sigpipe = 0;
+
+    DarwinFaults faults{stage};
+    DarwinFaultScope scope(faults);
+    auto rejected = TerminalSession::open(pty.handles());
+    const int expected = stage == 1 || stage == 3 || stage == 6 ? EACCES : stage == 2 ? EPERM : EIO;
+
+    check(!rejected && rejected.error().native_code == expected, "Darwin acquisition preserves original failure");
+    check(!rejected && rejected.error().restoration_code == (stage == 5   ? EROFS
+                                                             : stage == 6 ? EBUSY
+                                                                          : 0),
+          "Darwin acquisition reports first rollback failure separately");
+    check(pty.restored(), "Darwin failed acquisition attempts every restoration");
+    check(stage != 1 || faults.enable_calls == 0, "failed Darwin snapshot performs no flag mutation");
+
+    for (std::size_t index = 0; index < faults.duplicate_count; ++index) {
+      check(fcntl(faults.duplicates[index], F_GETFD) == -1 && errno == EBADF,
+            "Darwin acquisition closes all owned duplicates after failure");
+    }
+  }
+}
+
+volatile sig_atomic_t darwin_sigpipe_seen{};
+
+void recordDarwinSigpipe(int) {
+  darwin_sigpipe_seen = 1;
+}
+
+void darwinPipeSignals() {
+  int pipe_fds[2];
+
+  if (pipe(pipe_fds) != 0) {
+    throw std::runtime_error("Darwin signal pipe");
+  }
+
+  Descriptor reader(pipe_fds[0]);
+  Descriptor writer(pipe_fds[1]);
+
+  check(detail::writeWithoutSigpipe(-1, "x", 1) == -1 && errno == EBADF, "Darwin GET preserves native failure");
+
+  {
+    DarwinFaults faults;
+    DarwinFaultScope scope(faults);
+
+    check(fcntl(writer.get(), F_SETNOSIGPIPE, 1) == 0, "prepare successful Darwin write");
+    errno = ERANGE;
+    check(detail::writeWithoutSigpipe(writer.get(), "x", 1) == 1 && errno == ERANGE,
+          "successful Darwin write preserves incoming errno despite GET");
+  }
+
+  reader.reset();
+  check(fcntl(writer.get(), F_SETNOSIGPIPE, 0) == 0, "unprepare borrowed Darwin writer");
+  std::signal(SIGPIPE, SIG_DFL);
+  check(detail::writeWithoutSigpipe(writer.get(), "x", 1) == -1 && errno == EOPNOTSUPP,
+        "unprepared broken Darwin pipe fails closed without writing");
+  check(fcntl(writer.get(), F_GETNOSIGPIPE) == 0, "private Darwin writer does not enable flags");
+  check(fcntl(writer.get(), F_SETNOSIGPIPE, 1) == 0, "prepare owned Darwin writer");
+
+  for (const auto handler : {SIG_DFL, SIG_IGN, recordDarwinSigpipe}) {
+    std::signal(SIGPIPE, handler);
+    darwin_sigpipe_seen = 0;
+
+    sigset_t mask{}, after{};
+    struct sigaction before_action{}, after_action{};
+
+    pthread_sigmask(SIG_SETMASK, nullptr, &mask);
+    sigaction(SIGPIPE, nullptr, &before_action);
+
+    std::atomic<bool> ready{}, finish{};
+    std::jthread observer([&] {
+      sigset_t unblocked{};
+
+      sigemptyset(&unblocked);
+      sigaddset(&unblocked, SIGPIPE);
+      pthread_sigmask(SIG_UNBLOCK, &unblocked, nullptr);
+      ready.store(true);
+
+      while (!finish.load()) {
+        std::this_thread::yield();
+      }
+    });
+
+    while (!ready.load()) {
+      std::this_thread::yield();
+    }
+
+    const auto written = detail::writeWithoutSigpipe(writer.get(), "x", 1);
+    const int error = errno;
+
+    finish.store(true);
+    observer.join();
+    pthread_sigmask(SIG_SETMASK, nullptr, &after);
+    sigaction(SIGPIPE, nullptr, &after_action);
+    check(written == -1 && error == EPIPE && darwin_sigpipe_seen == 0,
+          "prepared Darwin pipe suppresses process-directed SIGPIPE with another unblocked thread");
+    check(sigismember(&mask, SIGPIPE) == sigismember(&after, SIGPIPE) &&
+            before_action.sa_handler == after_action.sa_handler,
+          "Darwin write leaves signal mask and disposition unchanged");
+  }
+
+  std::signal(SIGPIPE, SIG_DFL);
+
+  sigset_t blocked{}, previous{}, pending{};
+
+  sigemptyset(&blocked);
+  sigaddset(&blocked, SIGPIPE);
+  pthread_sigmask(SIG_BLOCK, &blocked, &previous);
+  check(pthread_kill(pthread_self(), SIGPIPE) == 0, "queue thread-owned Darwin SIGPIPE");
+  check(detail::writeWithoutSigpipe(writer.get(), "x", 1) == -1 && errno == EPIPE,
+        "Darwin prepared writer accepts a preexisting pending signal");
+  sigpending(&pending);
+  check(sigismember(&pending, SIGPIPE) == 1, "Darwin writer leaves caller pending signal untouched");
+
+  if (sigismember(&pending, SIGPIPE) == 1) {
+    int signal{};
+
+    check(sigwait(&blocked, &signal) == 0 && signal == SIGPIPE, "drain only the fixture-owned pending signal");
+  }
+
+  pthread_sigmask(SIG_SETMASK, &previous, nullptr);
+}
+#endif
+
 void pipes() {
   int fds[2];
 
@@ -2291,6 +2565,9 @@ void pipes() {
 
   fcntl(reader.get(), F_SETFL, O_NONBLOCK);
   fcntl(writer.get(), F_SETFL, O_NONBLOCK);
+#ifdef __APPLE__
+  check(fcntl(writer.get(), F_SETNOSIGPIPE, 1) == 0, "prepare owned Darwin pipe");
+#endif
   check(!TerminalSession::open({reader.get(), writer.get()}), "public session rejects redirected pipes");
 
   const auto &io = detail::nativePosixIo();
@@ -2337,6 +2614,9 @@ void pipes() {
   Descriptor broken_writer(broken[1]);
 
   ::close(broken[0]);
+#ifdef __APPLE__
+  check(fcntl(broken_writer.get(), F_SETNOSIGPIPE, 1) == 0, "prepare owned broken Darwin pipe");
+#endif
   std::signal(SIGPIPE, SIG_DFL);
 
   sigset_t before{}, after{};
@@ -2367,9 +2647,19 @@ void pipes() {
   sigpending(&after);
   check(sigismember(&after, SIGPIPE) == 1, "preexisting pending signal remains owned by caller");
 
+#ifdef __APPLE__
+  // This single-threaded fixture raised a blocked signal with default disposition.
+  // Do not call a blocking wait unless its pending state was observed.
+  if (sigismember(&after, SIGPIPE) == 1) {
+    int signal{};
+
+    sigwait(&blocked, &signal);
+  }
+#else
   timespec zero{};
 
   sigtimedwait(&blocked, nullptr, &zero);
+#endif
   pthread_sigmask(SIG_SETMASK, &before, nullptr);
 }
 
@@ -2731,6 +3021,10 @@ int nativeMouseModes(const char *path) {
 }
 
 int run() {
+#ifdef __APPLE__
+  darwinSessionSignals();
+  darwinPipeSignals();
+#endif
   sessions();
   managedScreen();
   managedSynchronizedCleanup();
@@ -2775,6 +3069,10 @@ int main(int argc, char **argv) {
     return failures == 0 ? 0 : 1;
   }
 
+#ifdef __APPLE__
+  const bool darwin_signals_only = argc == 2 && std::string_view(argv[1]) == "--darwin-signals-only";
+#endif
+
   // Only the fixture child owns PTYs, signals and descriptors. Its watchdog also
   // bounds a broken test when run directly without CTest's outer timeout.
   const pid_t child = fork();
@@ -2785,7 +3083,16 @@ int main(int argc, char **argv) {
     int result = 2;
 
     try {
-      result = run();
+#ifdef __APPLE__
+      if (darwin_signals_only) {
+        darwinSessionSignals();
+        darwinPipeSignals();
+        result = failures == 0 ? 0 : 1;
+      } else
+#endif
+      {
+        result = run();
+      }
     } catch (const std::exception &error) {
       std::cerr << error.what() << '\n';
     }
