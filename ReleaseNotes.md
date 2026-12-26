@@ -5,6 +5,8 @@ planned work is not included. An **Unreleased** heading has no publication date.
 
 ## Unreleased
 
+## v0.14.2 (2026-12-26)
+
 ### Fixed
 
 - Nested declarative mounts release control and frame preparation temporaries before
