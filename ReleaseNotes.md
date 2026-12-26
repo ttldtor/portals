@@ -5,6 +5,12 @@ planned work is not included. An **Unreleased** heading has no publication date.
 
 ## Unreleased
 
+### Fixed
+
+- Nested declarative mounts release control and frame preparation temporaries before
+  mounting children, preventing Windows Debug stack exhaustion while preserving
+  transaction rollback and deferred reference publication.
+
 ## v0.14.1 (2026-12-24)
 
 ### Fixed

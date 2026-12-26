@@ -1769,3 +1769,146 @@ TEST_CASE("a capped dialog gives an alone viewport body usable space while conte
     }
   }
 }
+
+TEST_CASE("nested erased columns retire preparation frames before recursive mounting") {
+  // This executable uses the platform's default stack; no per-test stack reserve is enlarged.
+  constexpr std::size_t NESTED_LEVELS = 32;
+
+  for (const bool framed : {false, true}) {
+    CAPTURE(framed);
+    Fixture fixture;
+    std::vector<ui::Ref<Column>> columns(NESTED_LEVELS);
+    std::vector<ui::Ref<Border>> frames(NESTED_LEVELS);
+    ui::Ref<Label> leaf;
+    ui::Ref<Label> before;
+    ui::Ref<Label> after;
+    ui::Ref<Row> row;
+    std::vector<std::size_t> setupOrder;
+
+    setupOrder.reserve(NESTED_LEVELS);
+
+    auto recipe = ui::detail::Access::erase(ui::label(leaf, "nested leaf"));
+
+    for (std::size_t index = 0; index < NESTED_LEVELS; ++index) {
+      auto layer = ui::vbox(std::move(recipe))
+                     .reference(columns[index])
+                     .setup([&, index](ManagedScene &, Node<Column>) -> std::expected<void, ManagedError> {
+                       CHECK(columns[index].node() == Node<Column>{});
+                       CHECK(leaf.node() == Node<Label>{});
+                       setupOrder.push_back(index);
+
+                       return {};
+                     });
+
+      if (framed) {
+        layer = std::move(layer).framed(frames[index], "ascii");
+      }
+
+      recipe = ui::detail::Access::erase(std::move(layer));
+    }
+
+    take(ui::mount(*fixture.scene,
+                   ui::hbox(ui::label(before, "before"), std::move(recipe), ui::label(after, "after")).reference(row)));
+    REQUIRE(setupOrder.size() == NESTED_LEVELS);
+
+    for (std::size_t index = 0; index < NESTED_LEVELS; ++index) {
+      CHECK(setupOrder[index] == NESTED_LEVELS - index - 1);
+      REQUIRE(columns[index].node() != Node<Column>{});
+
+      const Node<Widget> expectedParent = framed                      ? Node<Widget>(frames[index].node())
+                                          : index + 1 < NESTED_LEVELS ? Node<Widget>(columns[index + 1].node())
+                                                                      : Node<Widget>(row.node());
+
+      CHECK(take(fixture.app->tree().inspect(columns[index].node())).parent == expectedParent);
+
+      if (framed) {
+        const Node<Widget> frameParent =
+          index + 1 < NESTED_LEVELS ? Node<Widget>(columns[index + 1].node()) : Node<Widget>(row.node());
+
+        REQUIRE(frames[index].node() != Node<Border>{});
+        CHECK(take(fixture.app->tree().inspect(frames[index].node())).parent == frameParent);
+      }
+    }
+
+    const auto siblings = take(fixture.app->tree().inspect(row.node())).children;
+
+    REQUIRE(siblings.size() == 3);
+    CHECK(siblings.front() == before.node());
+    CHECK(siblings.back() == after.node());
+    CHECK(take(fixture.app->tree().inspect(leaf.node())).parent == columns.front().node());
+    CHECK(take(leaf.text().get()) == "nested leaf");
+    fixture.layout({128, 96});
+  }
+}
+
+TEST_CASE("nested framed mount failure retires owning setup and releases every reference reservation") {
+  constexpr std::size_t NESTED_LEVELS = 32;
+
+  for (const bool throws : {false, true}) {
+    CAPTURE(throws);
+    Fixture fixture;
+    ui::Ref<Label> retained;
+
+    take(ui::mount(*fixture.scene, ui::label(retained, "retained sibling")));
+
+    const auto before = take(fixture.app->tree().inspect(fixture.scene->root())).children.size();
+    std::vector<ui::Ref<Column>> columns(NESTED_LEVELS);
+    std::vector<ui::Ref<Border>> frames(NESTED_LEVELS);
+    ui::Ref<Label> early;
+    ui::NodeRef<Label> legacy;
+    ui::Ref<Label> failed;
+    auto capture = std::make_shared<int>(7);
+    const std::weak_ptr<int> lifetime = capture;
+    auto recipe = ui::detail::Access::erase(
+      ui::vbox(ui::label(early, "reserved before failure").reference(legacy),
+               ui::label(failed, "failed")
+                 .setup([throws](ManagedScene &, Node<Label> node) -> std::expected<void, ManagedError> {
+                   if (throws) {
+                     throw std::runtime_error("nested setup failed");
+                   }
+
+                   return std::unexpected(ui::detail::error(node, TreeError::INVALID_ARGUMENT));
+                 })));
+
+    for (std::size_t index = 0; index < NESTED_LEVELS; ++index) {
+      recipe = ui::detail::Access::erase(
+        ui::vbox(std::move(recipe))
+          .reference(columns[index])
+          .framed(frames[index], "ascii")
+          .setup([keep = capture](ManagedScene &, Node<Column>) -> std::expected<void, ManagedError> {
+            CHECK(*keep == 7);
+
+            return {};
+          }));
+    }
+
+    capture.reset();
+
+    const auto result = ui::mount(*fixture.scene, std::move(recipe));
+
+    REQUIRE_FALSE(result);
+    CHECK(cause(result.error(), throws ? TreeError::CALLBACK_FAILED : TreeError::INVALID_ARGUMENT));
+    CHECK(take(fixture.app->tree().inspect(fixture.scene->root())).children.size() == before);
+    CHECK(take(retained.text().get()) == "retained sibling");
+    CHECK(lifetime.expired());
+    CHECK(early.node() == Node<Label>{});
+    CHECK(legacy.node() == Node<Label>{});
+    CHECK(failed.node() == Node<Label>{});
+
+    for (std::size_t index = 0; index < NESTED_LEVELS; ++index) {
+      CHECK(columns[index].node() == Node<Column>{});
+      CHECK(frames[index].node() == Node<Border>{});
+    }
+
+    take(ui::mount(*fixture.scene, ui::vbox(ui::vbox(ui::label(early, "retry").reference(legacy))
+                                              .reference(columns.front())
+                                              .framed(frames.front(), "ascii"))
+                                     .reference(columns.back())
+                                     .framed(frames.back(), "ascii")));
+    CHECK(early.node() == legacy.node());
+    CHECK(columns.front().node() != Node<Column>{});
+    CHECK(columns.back().node() != Node<Column>{});
+    CHECK(frames.front().node() != Node<Border>{});
+    CHECK(frames.back().node() != Node<Border>{});
+  }
+}
