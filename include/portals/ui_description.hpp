@@ -2465,77 +2465,69 @@ private:
     return {};
   }
 
-  /** @brief Consume this recipe into one existing managed transaction.
-   * @param scene Borrowed UI owner receiving
-   * the new subtree.
-   * @param parent Live managed parent receiving this recipe's root.
-   * @param context Borrowed
-   * observations and ref reservations for the complete mount.
-   * @return Created observer or unchanged error; the
-   * outer mount owns subtree rollback.
+  /** @brief Complete owning validation before any recursive frame or factory mount.
+   * @param state Borrowed cold storage owned by the active mountInto call.
+   * @param scene Borrowed UI owner supplying the width policy.
+   * @param parent Checked failure-attribution parent.
+   * @param context Same whole-mount settings snapshot and budget accounting.
+   * @return Validation result; all large option/result temporaries retire before recursion.
    */
-  std::expected<Node<T>, ManagedError> mountInto(ManagedScene &scene, Node<Widget> parent,
-                                                 detail::MountContext &context) && {
-    auto state = std::move(state_);
-
-    if (!state) {
-      return std::unexpected(detail::error(parent, TreeError::INVALID_ARGUMENT));
-    }
-
-    if (state->prerequisiteFailure) {
+  static std::expected<void, ManagedError> prepareMount(State &state, ManagedScene &scene, Node<Widget> parent,
+                                                        detail::MountContext &context) {
+    if (state.prerequisiteFailure) {
       auto admitted = detail::Access::check(scene, parent);
 
       if (!admitted) {
         return std::unexpected(admitted.error());
       }
 
-      return std::unexpected(*state->prerequisiteFailure);
+      return std::unexpected(*state.prerequisiteFailure);
     }
 
-    if (!state->create) {
+    if (!state.create) {
       return std::unexpected(detail::error(parent, TreeError::INVALID_ARGUMENT));
     }
 
-    auto gridPrepared = detail::prepareGridLayouts(state->layout, context, parent);
+    auto gridPrepared = detail::prepareGridLayouts(state.layout, context, parent);
 
     if (!gridPrepared) {
       return std::unexpected(gridPrepared.error());
     }
 
-    auto layoutChecked = detail::preflightLayout(state->layout);
+    auto layoutChecked = detail::preflightLayout(state.layout);
 
     if (!layoutChecked) {
       return std::unexpected(detail::error(parent, layoutChecked.error()));
     }
 
-    auto prepared = prepareControl(*state, parent, context);
+    auto prepared = prepareControl(state, parent, context);
+
     if (!prepared) {
       return std::unexpected(prepared.error());
     }
-    const auto *resolved = state->resolvedControl.get();
 
-    auto mountParent = parent;
+    const auto *resolved = state.resolvedControl.get();
 
     if constexpr (std::derived_from<T, SizedWidget> && !std::derived_from<T, ScrollArea>) {
-      const auto &settings = resolved ? resolved->settings : state->controlArguments;
+      const auto &settings = resolved ? resolved->settings : state.controlArguments;
       const bool configuredFrame = detail::hasFrameSettings(settings.frame);
 
-      if (state->frame || configuredFrame) {
-        if (state->frame && state->frame->invalidPattern) {
+      if (state.frame || configuredFrame) {
+        if (state.frame && state.frame->invalidPattern) {
           return std::unexpected(
             detail::frameContextError(ControlContextErrorCode::INVALID_VALUE, "frame.pattern", parent));
         }
 
         auto effective = detail::controlFrameOptions(
-          settings, state->frame && state->frame->hasOptions ? std::optional(state->frame->options) : std::nullopt,
+          settings, state.frame && state.frame->hasOptions ? std::optional(state.frame->options) : std::nullopt,
           scene.widthPolicy());
 
         if (!effective) {
           return std::unexpected(effective.error());
         }
 
-        if (state->frame && state->frame->source) {
-          effective = detail::controlFrameOptions(*state->frame->source, std::move(*effective), scene.widthPolicy());
+        if (state.frame && state.frame->source) {
+          effective = detail::controlFrameOptions(*state.frame->source, std::move(*effective), scene.widthPolicy());
 
           if (!effective) {
             return std::unexpected(effective.error());
@@ -2543,25 +2535,25 @@ private:
         }
 
         if (*effective) {
-          if (!state->frame) {
-            state->frame = std::make_unique<FrameRecipe>();
+          if (!state.frame) {
+            state.frame = std::make_unique<FrameRecipe>();
           }
 
-          state->frame->options = std::move(**effective);
-          state->frame->hasOptions = true;
+          state.frame->options = std::move(**effective);
+          state.frame->hasOptions = true;
         } else {
-          state->frame.reset();
+          state.frame.reset();
         }
       }
     }
 
-    if (state->frame) {
-      if (state->frame->invalidPattern) {
+    if (state.frame) {
+      if (state.frame->invalidPattern) {
         return std::unexpected(
           detail::frameContextError(ControlContextErrorCode::INVALID_VALUE, "frame.pattern", parent));
       }
 
-      const auto valid = Border::validateFrame(state->frame->options);
+      const auto valid = Border::validateFrame(state.frame->options);
 
       if (!valid) {
         return std::unexpected(detail::error(parent, valid.error()));
@@ -2569,37 +2561,87 @@ private:
 
       if constexpr (std::derived_from<T, ScrollArea>) {
         // Only the native factory consumes constructor-scoped advanced frame settings.
-        if (!state->controlType || (*state->controlType != "ScrollArea" && *state->controlType != "LogView" &&
-                                    *state->controlType != "DocumentView")) {
+        if (!state.controlType || (*state.controlType != "ScrollArea" && *state.controlType != "LogView" &&
+                                   *state.controlType != "DocumentView")) {
           return std::unexpected(detail::error(parent, TreeError::INVALID_ARGUMENT));
-        }
-      } else {
-        auto frame = detail::Access::framedControl(std::move(state->frame->options), {});
-
-        if (state->frame->reference) {
-          (void)std::move(frame).reference(*state->frame->reference);
-        }
-
-        auto mounted = detail::Access::mount(std::move(frame), scene, parent, context);
-
-        if (!mounted) {
-          return std::unexpected(mounted.error());
-        }
-
-        state->frame->mounted = *mounted;
-        mountParent = *mounted;
-        if (state->frame->titleBinding) {
-          auto bound = state->frame->titleBinding(scene, *mounted, context);
-          if (!bound) {
-            return std::unexpected(bound.error());
-          }
         }
       }
     }
 
-    context.mountedOuter = {};
+    return {};
+  }
 
-    auto node = [&] {
+  /** @brief Build the cold Border adapter without retaining by-value frame options during its mount.
+   * @param state Borrowed validated frame configuration, consumed into the new Border recipe.
+   * @return Owning cold frame recipe with its optional reference; construction may throw.
+   */
+  static Description<Border> createFrame(State &state) {
+    auto frame = detail::Access::framedControl(std::move(state.frame->options), {});
+
+    if (state.frame->reference) {
+      (void)std::move(frame).reference(*state.frame->reference);
+    }
+
+    return frame;
+  }
+
+  /** @brief Mount an optional outer Border after option preparation has returned.
+   * @param state Borrowed cold frame storage, retaining its mounted observer and title binding.
+   * @param scene Borrowed transaction owner.
+   * @param parent Existing parent of the optional frame.
+   * @param context Same transaction, including deferred frame-reference publication.
+   * @param mountParent Receives the checked content parent only on successful completion.
+   * @return Mount result; retains no option-resolution temporaries during Border recursion.
+   */
+  static std::expected<void, ManagedError> mountFrame(State &state, ManagedScene &scene, Node<Widget> parent,
+                                                      detail::MountContext &context, Node<Widget> &mountParent) {
+    if (!state.frame) {
+      mountParent = parent;
+
+      return {};
+    }
+
+    if constexpr (!std::derived_from<T, ScrollArea>) {
+      auto frame = createFrame(state);
+      auto mounted = detail::Access::mount(std::move(frame), scene, parent, context);
+
+      if (!mounted) {
+        return std::unexpected(mounted.error());
+      }
+
+      state.frame->mounted = *mounted;
+
+      if (state.frame->titleBinding) {
+        auto bound = state.frame->titleBinding(scene, *mounted, context);
+
+        if (!bound) {
+          return std::unexpected(bound.error());
+        }
+      }
+
+      mountParent = *mounted;
+
+      return {};
+    } else {
+      mountParent = parent;
+
+      return {};
+    }
+  }
+
+  /** @brief Invoke only the constructor while preserving ambient constructor-scoped borrows.
+   * @param state Borrowed owning factory and immutable resolved control settings.
+   * @param scene Borrowed transaction owner.
+   * @param mountParent Existing content parent, possibly the newly mounted Border.
+   * @param context Same transaction; scoped settings restore on success, failure and exception.
+   * @param node Receives the checked factory observer only after scoped context restoration.
+   * @return Factory result; the narrow scope also covers type-erased recursive factories.
+   */
+  static std::expected<void, ManagedError> createNode(State &state, ManagedScene &scene, Node<Widget> mountParent,
+                                                      detail::MountContext &context, Node<T> &node) {
+    const auto *resolved = state.resolvedControl.get();
+
+    auto created = [&] {
       struct Restore {
         detail::MountContext &context;
         bool previous;
@@ -2621,51 +2663,62 @@ private:
                 context.frameSettings,
                 context.messageBody};
 
-      context.controlPrepared = state->controlPrepared;
-      context.controlSettings = resolved ? &resolved->settings : &state->controlArguments;
+      context.controlPrepared = state.controlPrepared;
+      context.controlSettings = resolved ? &resolved->settings : &state.controlArguments;
       context.frameOptions =
-        std::derived_from<T, ScrollArea> && state->frame && state->frame->hasOptions ? &state->frame->options : nullptr;
-      context.frameSettings = std::derived_from<T, ScrollArea> && state->frame ? state->frame->source.get() : nullptr;
+        std::derived_from<T, ScrollArea> && state.frame && state.frame->hasOptions ? &state.frame->options : nullptr;
+      context.frameSettings = std::derived_from<T, ScrollArea> && state.frame ? state.frame->source.get() : nullptr;
 
-      context.messageBody = state->semanticConstruction ? state->semanticConstruction->body.get() : nullptr;
+      context.messageBody = state.semanticConstruction ? state.semanticConstruction->body.get() : nullptr;
 
-      return state->create(scene, mountParent, context);
+      return state.create(scene, mountParent, context);
     }();
 
-    if (!node) {
-      return node;
+    if (!created) {
+      return std::unexpected(created.error());
     }
 
-    const Node<Widget> outer = state->frame && state->frame->mounted != Node<Border>{}
-                                 ? Node<Widget>(state->frame->mounted)
-                               : state->forwardsOuter && context.mountedOuter != Node<Widget>{} ? context.mountedOuter
-                                                                                                : Node<Widget>(*node);
+    node = *created;
+
+    return {};
+  }
+
+  /** @brief Finish node tracking, reference reservations and setup before mounting children.
+   * @param state Borrowed storage kept alive through every synchronous setup callback.
+   * @param scene Borrowed transaction owner.
+   * @param node Newly created typed content observer.
+   * @param outer Actual layout root receiving visibility and sizing.
+   * @param context Same transaction; reference identities remain private until publication.
+   * @return Checked setup result; fallible configuration locals retire before child recursion.
+   */
+  static std::expected<void, ManagedError> configureNode(State &state, ManagedScene &scene, Node<T> node,
+                                                         Node<Widget> outer, detail::MountContext &context) {
+    const auto *resolved = state.resolvedControl.get();
 
     if (context.root == Node<Widget>{}) {
-      context.root = *node;
+      context.root = node;
     }
 
-    context.nodes.push_back(*node);
+    context.nodes.push_back(node);
 
-    if (state->visible || state->enabled) {
-      auto configured = detail::Access::instanceState(scene, outer, state->visible, state->enabled);
+    if (state.visible || state.enabled) {
+      auto configured = detail::Access::instanceState(scene, outer, state.visible, state.enabled);
 
       if (!configured) {
         return std::unexpected(configured.error());
       }
     }
 
-    if (state->intrinsicStyle) {
+    if (state.intrinsicStyle) {
       auto styled = [&] {
         if constexpr (std::same_as<T, Dialog> || std::same_as<T, OverlayHost>) {
           // These managed factories already supplied their native structural classes.
-          return detail::Access::finalizeStyleIdentity(scene, *node, *state->intrinsicStyle);
+          return detail::Access::finalizeStyleIdentity(scene, node, *state.intrinsicStyle);
         } else if constexpr (std::same_as<T, Overlay>) {
-          return state->semanticConstruction
-                   ? detail::Access::finalizeStyleIdentity(scene, *node, *state->intrinsicStyle)
-                   : scene.style(*node, *state->intrinsicStyle);
+          return state.semanticConstruction ? detail::Access::finalizeStyleIdentity(scene, node, *state.intrinsicStyle)
+                                            : scene.style(node, *state.intrinsicStyle);
         } else {
-          return scene.style(*node, *state->intrinsicStyle);
+          return scene.style(node, *state.intrinsicStyle);
         }
       }();
 
@@ -2674,8 +2727,8 @@ private:
       }
     }
 
-    if (state->controlSetup) {
-      auto configured = state->controlSetup(scene, *node, resolved ? resolved->settings : state->controlArguments);
+    if (state.controlSetup) {
+      auto configured = state.controlSetup(scene, node, resolved ? resolved->settings : state.controlArguments);
       if (!configured) {
         return std::unexpected(configured.error());
       }
@@ -2685,15 +2738,15 @@ private:
       if (resolved) {
         const auto &settings = resolved->settings;
         const auto *sourceSizing =
-          state->semanticConstruction && state->semanticConstruction->prepared &&
-              state->semanticConstruction->kind == detail::ControlFactoryKind::NOTIFICATION_BINDING
-            ? &state->semanticConstruction->source
+          state.semanticConstruction && state.semanticConstruction->prepared &&
+              state.semanticConstruction->kind == detail::ControlFactoryKind::NOTIFICATION_BINDING
+            ? &state.semanticConstruction->source
             : nullptr;
 
         const auto sizing = detail::controlSizing(settings, sourceSizing);
-        const Node<SizedWidget> target = state->frame && state->frame->mounted != Node<Border>{}
-                                           ? Node<SizedWidget>(state->frame->mounted)
-                                           : Node<SizedWidget>(*node);
+        const Node<SizedWidget> target = state.frame && state.frame->mounted != Node<Border>{}
+                                           ? Node<SizedWidget>(state.frame->mounted)
+                                           : Node<SizedWidget>(node);
         auto resized = detail::Access::finishSizing(scene, target, target, &sizing);
 
         if (!resized) {
@@ -2706,7 +2759,7 @@ private:
 
     if constexpr (std::same_as<T, FormField> || std::same_as<T, FindBar> || std::same_as<T, SpinBox> ||
                   std::derived_from<T, ComboBox>) {
-      auto editor = detail::NamedAccess::fieldDraft(scene, *node);
+      auto editor = detail::NamedAccess::fieldDraft(scene, node);
 
       if (!editor) {
         return std::unexpected(editor.error());
@@ -2715,15 +2768,15 @@ private:
       fieldDraft = *editor;
     }
 
-    for (auto &reference : state->references) {
+    for (auto &reference : state.references) {
       auto slot = reference.slot_;
 
       if (slot && slot->fluent && slot->target.owner != std::this_thread::get_id()) {
-        return std::unexpected(detail::error(*node, TreeError::WRONG_THREAD));
+        return std::unexpected(detail::error(node, TreeError::WRONG_THREAD));
       }
 
       if (!slot || slot->node != Node<T>{} || slot->pending) {
-        return std::unexpected(detail::error(*node, TreeError::INVALID_ARGUMENT));
+        return std::unexpected(detail::error(node, TreeError::INVALID_ARGUMENT));
       }
 
       // Reserve across reentrant mount calls too, but never publish a partial identity.
@@ -2732,7 +2785,7 @@ private:
         slot->pending = false;
       });
       context.publish.push_back(
-        [slot, value = *node, owner = &scene, lifetime = detail::Access::lifetime(scene), fieldDraft] {
+        [slot, value = node, owner = &scene, lifetime = detail::Access::lifetime(scene), fieldDraft] {
           slot->node = value;
           slot->target.node = value;
           slot->target.scene = owner;
@@ -2750,45 +2803,45 @@ private:
           }
         });
       detail::RefTarget pending;
-      pending.node = *node;
+      pending.node = node;
       pending.scene = &scene;
       pending.lifetime = detail::Access::lifetime(scene);
       if constexpr (std::derived_from<T, Control>) {
-        pending.caption = *node;
+        pending.caption = node;
       } else if constexpr (std::derived_from<T, LineEdit>) {
-        pending.draft = *node;
+        pending.draft = node;
       } else if constexpr (std::same_as<T, FormField> || std::same_as<T, FindBar> || std::same_as<T, SpinBox> ||
                            std::derived_from<T, ComboBox>) {
         pending.draft = fieldDraft;
       } else if constexpr (std::same_as<T, Password>) {
-        pending.secret = *node;
+        pending.secret = node;
       }
       context.pending.push_back({&slot->target, std::move(pending)});
       slot->pending = true;
     }
 
-    if (state->focusScope) {
-      auto registered = scene.focusScope(*node);
+    if (state.focusScope) {
+      auto registered = scene.focusScope(node);
 
       if (!registered) {
         return std::unexpected(registered.error());
       }
     }
 
-    if (state->focusDefault) {
-      auto configured = scene.focusDefault(*node);
+    if (state.focusDefault) {
+      auto configured = scene.focusDefault(node);
 
       if (!configured) {
         return std::unexpected(configured.error());
       }
     }
 
-    for (auto &setup : state->setup) {
+    for (auto &setup : state.setup) {
       if (!setup) {
-        return std::unexpected(detail::error(*node, TreeError::INVALID_ARGUMENT));
+        return std::unexpected(detail::error(node, TreeError::INVALID_ARGUMENT));
       }
 
-      auto configured = setup(scene, *node);
+      auto configured = setup(scene, node);
 
       if (!configured) {
         return std::unexpected(configured.error());
@@ -2796,30 +2849,30 @@ private:
     }
 
     if constexpr (std::same_as<T, Overlay>) {
-      if (state->semanticConstruction && state->semanticConstruction->prepared &&
-          state->semanticConstruction->kind == detail::ControlFactoryKind::NOTIFICATION_BINDING) {
+      if (state.semanticConstruction && state.semanticConstruction->prepared &&
+          state.semanticConstruction->kind == detail::ControlFactoryKind::NOTIFICATION_BINDING) {
         // Resource common sizing follows factory setup, including through erased native recipes.
-        const auto &source = state->semanticConstruction->source;
+        const auto &source = state.semanticConstruction->source;
 
         const auto sizing = detail::controlSizing(source);
-        auto resized = detail::Access::finishSizing(scene, *node, *node, &sizing);
+        auto resized = detail::Access::finishSizing(scene, node, node, &sizing);
 
         if (!resized) {
           return std::unexpected(resized.error());
         }
 
-        if (state->sizing) {
-          state->sizing->overlay(sizing);
+        if (state.sizing) {
+          state.sizing->overlay(sizing);
         }
       }
     }
 
     if constexpr (std::derived_from<T, SizedWidget>) {
-      if (state->sizing || (state->frame && state->frame->mounted != Node<Border>{})) {
-        const auto target = state->frame && state->frame->mounted != Node<Border>{}
-                              ? Node<SizedWidget>(state->frame->mounted)
-                              : Node<SizedWidget>(*node);
-        auto sized = detail::Access::finishSizing(scene, *node, target, state->sizing.get());
+      if (state.sizing || (state.frame && state.frame->mounted != Node<Border>{})) {
+        const auto target = state.frame && state.frame->mounted != Node<Border>{}
+                              ? Node<SizedWidget>(state.frame->mounted)
+                              : Node<SizedWidget>(node);
+        auto sized = detail::Access::finishSizing(scene, node, target, state.sizing.get());
 
         if (!sized) {
           return std::unexpected(sized.error());
@@ -2827,29 +2880,34 @@ private:
       }
     }
 
-    if (state->intrinsicStyle) {
-      auto styled = detail::Access::finalizeStyleIdentity(scene, *node, *state->intrinsicStyle);
+    if (state.intrinsicStyle) {
+      auto styled = detail::Access::finalizeStyleIdentity(scene, node, *state.intrinsicStyle);
 
       if (!styled) {
         return std::unexpected(styled.error());
       }
     }
 
-    for (auto &child : state->children) {
-      auto mounted = child(scene, *node, context);
+    return {};
+  }
 
-      if (!mounted) {
-        return std::unexpected(mounted.error());
-      }
-    }
-
+  /** @brief Preserve post-child Grid completion and deferred anchor/tooltip order.
+   * @param state Borrowed cold finalization metadata.
+   * @param scene Borrowed transaction owner.
+   * @param node Created content observer whose children have all mounted.
+   * @param outer Actual layout root used by tooltip attachment.
+   * @param context Same transaction retaining finalizers until the outer publication boundary.
+   * @return Checked finalization-registration result; no child recipe is invoked here.
+   */
+  static std::expected<void, ManagedError> finishMount(State &state, ManagedScene &scene, Node<T> node,
+                                                       Node<Widget> outer, detail::MountContext &context) {
     if constexpr (std::same_as<T, Grid>) {
-      if (state->layout && state->layout->grid) {
-        if (state->layout->mounted.size() != state->layout->children.size()) {
-          return std::unexpected(detail::error(*node, TreeError::INVALID_ARGUMENT));
+      if (state.layout && state.layout->grid) {
+        if (state.layout->mounted.size() != state.layout->children.size()) {
+          return std::unexpected(detail::error(node, TreeError::INVALID_ARGUMENT));
         }
 
-        auto configured = detail::Access::gridOptions(scene, *node, detail::resolvedGridOptions(*state->layout));
+        auto configured = detail::Access::gridOptions(scene, node, detail::resolvedGridOptions(*state.layout));
 
         if (!configured) {
           return std::unexpected(configured.error());
@@ -2858,9 +2916,9 @@ private:
     }
 
     if constexpr (std::same_as<T, Dialog>) {
-      if (state->anchorRequested) {
-        context.finalize.push_back([&scene, &context, node = *node, target = state->anchor,
-                                    placement = state->placement]() -> std::expected<void, ManagedError> {
+      if (state.anchorRequested) {
+        context.finalize.push_back([&scene, &context, node = node, target = state.anchor,
+                                    placement = state.placement]() -> std::expected<void, ManagedError> {
           const auto *resolved = target.get();
           if (!resolved) {
             return std::unexpected(detail::error(node, TreeError::CLOSED));
@@ -2885,10 +2943,110 @@ private:
       }
     }
 
-    if (state->tooltip) {
-      context.finalize.push_back([&scene, &context, node = outer, spec = state->tooltip] {
+    if (state.tooltip) {
+      context.finalize.push_back([&scene, &context, node = outer, spec = state.tooltip] {
         return detail::Access::attachTooltip(scene, node, *spec, context);
       });
+    }
+
+    return {};
+  }
+
+  /** @brief Keep checked-result assignment temporaries outside the recursive driver frame.
+   * @tparam Operation Synchronous callable returning a checked void result.
+   * @param result Reusable phase result owned by the active mountInto invocation.
+   * @param operation Borrowed synchronous work; neither it nor its captures are retained.
+   * @return Whether the operation succeeded; its exact error remains in result.
+   * Unoptimized compilers can reserve a separate large result temporary for every call
+   * throughout a function's frame. This single call site retires those temporaries before
+   * the next phase; child recursion retains only this one adapter's result storage.
+   */
+  template <class Operation> static bool mountPhase(std::expected<void, ManagedError> &result, Operation &&operation) {
+    result = std::forward<Operation>(operation)();
+
+    return result.has_value();
+  }
+
+  /** @brief Convert an unchanged phase failure outside the recursive driver's stack frame.
+   * @param error Borrowed original checked failure, copied into the returned owning result.
+   * @return The same failure; the caller can return this exact result type directly.
+   */
+  static std::expected<Node<T>, ManagedError> failedMount(const ManagedError &error) {
+    return std::unexpected(error);
+  }
+
+  /** @brief Build an admission failure without allocating its error temporary in the driver.
+   * @param parent Existing parent used for the original failure attribution.
+   * @param error Original admission category.
+   * @return Checked failure with the same attribution as ordinary recipe admission.
+   */
+  static std::expected<Node<T>, ManagedError> failedMount(Node<Widget> parent, TreeError error) {
+    return failedMount(detail::error(parent, error));
+  }
+
+  /** @brief Consume this recipe into one existing managed transaction with bounded per-depth stack storage.
+   * @param scene Borrowed UI owner receiving the new subtree.
+   * @param parent Live managed parent receiving this recipe's root.
+   * @param context Borrowed observations and ref reservations for the complete mount.
+   * @return Created observer or unchanged error; the outer mount owns subtree rollback.
+   * Owning preparation and setup phases return before recursion. This driver alone keeps
+   * State alive through children; it neither publishes partial references nor starts a transaction.
+   */
+  std::expected<Node<T>, ManagedError> mountInto(ManagedScene &scene, Node<Widget> parent,
+                                                 detail::MountContext &context) && {
+    auto state = std::move(state_);
+
+    if (!state) {
+      return failedMount(parent, TreeError::INVALID_ARGUMENT);
+    }
+
+    std::expected<void, ManagedError> phase;
+    Node<Widget> mountParent;
+    Node<T> node;
+
+    if (!mountPhase(phase, [&] {
+          return prepareMount(*state, scene, parent, context);
+        })) {
+      return failedMount(phase.error());
+    }
+
+    if (!mountPhase(phase, [&] {
+          return mountFrame(*state, scene, parent, context, mountParent);
+        })) {
+      return failedMount(phase.error());
+    }
+
+    context.mountedOuter = {};
+
+    if (!mountPhase(phase, [&] {
+          return createNode(*state, scene, mountParent, context, node);
+        })) {
+      return failedMount(phase.error());
+    }
+
+    const Node<Widget> outer = state->frame && state->frame->mounted != Node<Border>{}
+                                 ? Node<Widget>(state->frame->mounted)
+                               : state->forwardsOuter && context.mountedOuter != Node<Widget>{} ? context.mountedOuter
+                                                                                                : Node<Widget>(node);
+
+    if (!mountPhase(phase, [&] {
+          return configureNode(*state, scene, node, outer, context);
+        })) {
+      return failedMount(phase.error());
+    }
+
+    for (auto &child : state->children) {
+      if (!mountPhase(phase, [&] {
+            return child(scene, node, context);
+          })) {
+        return failedMount(phase.error());
+      }
+    }
+
+    if (!mountPhase(phase, [&] {
+          return finishMount(*state, scene, node, outer, context);
+        })) {
+      return failedMount(phase.error());
     }
 
     context.mountedOuter = outer;
