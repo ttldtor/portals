@@ -135,7 +135,8 @@ bool valid(const MixedParagraphFormat &format) noexcept {
          format.spanPolicy <= MixedSpanPolicy::CLUSTER_FIRST && std::isfinite(format.leftInset) &&
          std::isfinite(format.rightInset) && std::isfinite(format.firstLineIndent) &&
          std::isfinite(format.spaceBefore) && std::isfinite(format.spaceAfter) && format.tabColumns &&
-         format.tabColumns <= static_cast<std::uint32_t>(std::numeric_limits<std::int32_t>::max());
+         format.tabColumns <= static_cast<std::uint32_t>(std::numeric_limits<std::int32_t>::max()) &&
+         format.hyphenation >= TextHyphenationLanguage::NONE && format.hyphenation <= TextHyphenationLanguage::RUSSIAN;
 }
 
 std::expected<void, SourceError> appendContinuity(const detail::MixedSliceData &data, RowId block,

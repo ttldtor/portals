@@ -5,6 +5,11 @@ planned work is not included. An **Unreleased** heading has no publication date.
 
 ## Unreleased
 
+### Added
+
+- Optional native Russian and US English word hyphenation for mixed-document WORD paragraphs. Bounded, resumable matching preserves canonical UTF-8 offsets and keeps existing wrapping when disabled or unsupported.
+- Reproducible pinned pattern data, original sources and license notices in installed SDKs and offline documentation.
+
 ## v0.14.2 (2026-12-26)
 
 ### Fixed

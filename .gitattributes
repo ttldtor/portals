@@ -30,3 +30,9 @@
 # Preserve exact bytes of checksum-pinned native drawing resources.
 /libs/drawing/vendor/stb_truetype.h -text
 /libs/drawing/assets/NotoSerif-Regular.ttf -text
+
+# Preserve exact upstream and generated hyphenation checksums across checkouts.
+/vendor/hyphenation/** -text
+# Keep original third-party license and pattern whitespace unchanged.
+/vendor/hyphenation/upstream/** -text -whitespace
+/vendor/hyphenation/LPPL-1.3c.txt -text -whitespace

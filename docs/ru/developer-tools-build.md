@@ -783,6 +783,28 @@ python tests/generate_syntax_catalog.py
 После генерации проверьте данные и обновите [manifest и лицензию](../../vendor/code-language-data/README.md).
 См. [API каталога](code-languages.md); наличие имени не доказывает runtime-поддержку.
 
+## Таблицы переносов слов {#tool-hyphenation}
+
+`tools/generate_hyphenation.py` превращает закреплённые локальные RU/EN TeX-шаблоны
+в приватные статические массивы C++. Python 3.10 или новее нужен только для
+регенерации; обычная сборка использует готовые таблицы. TeX, сеть и внешние словари не нужны.
+
+```powershell
+python tools/generate_hyphenation.py --help-ru
+python tools/generate_hyphenation.py --check
+python tools/generate_hyphenation.py
+python tests/generate_hyphenation.py
+```
+
+`--source-dir` по умолчанию равен `vendor/hyphenation/upstream` в checkout;
+принимаются только точные SHA256 закреплённых исходников. `--output-dir` по
+умолчанию равен `vendor/hyphenation/generated`. Обычный запуск создаёт каталог и
+перезаписывает `en_us.inc`, `ru.inc`, `manifest.json`, сохраняя остальные файлы.
+`--check` только сравнивает результат. `--help` и `--help-ru` не требуют входных
+данных и ничего не записывают. Коды: 0 — успех/справка, 1 — ошибка данных/ввода-вывода
+или расхождение, 2 — неверные аргументы.
+[Авторы, лицензии и преобразование (EN)](../../vendor/hyphenation/README.md).
+
 ## Приватные лексеры кода {#tool-code-lexers}
 
 `tools/generate_code_lexers.py` создаёт зафиксированную реализацию лексеров

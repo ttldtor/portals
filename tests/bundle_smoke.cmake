@@ -47,6 +47,10 @@ if(VERIFY_ONLY)
 endif()
 
 foreach(required IN ITEMS docs/html/index.html GETTING-STARTED.md run.ps1 run.sh
+    install/include/portals/text_hyphenation.hpp
+    install/share/Portals/hyphenation/LPPL-1.3c.txt install/share/Portals/hyphenation/README.md
+    install/share/Portals/hyphenation/upstream/hyph-en-us.tex install/share/Portals/hyphenation/upstream/hyph-ru.tex
+    install/share/Portals/hyphenation/generated/en_us.inc install/share/Portals/hyphenation/generated/ru.inc
     examples/external-consumer/CMakeLists.txt examples/external-consumer/main.cpp
     themes/modern.pss themes/turbo.pss data/data.hpp docs/limitations.md
     install/include/portals/drawing.hpp install/share/PortalsDrawing/licenses/LICENSE.txt

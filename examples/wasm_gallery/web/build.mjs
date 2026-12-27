@@ -2,7 +2,7 @@
 // npm run build -- [output-directory]: bundle the host beside a built WASM runtime.
 // Reads src/, index.html, runtime artifacts and licenses; missing inputs fail the build.
 import { build } from 'esbuild';
-import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { copyFile, cp, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -55,3 +55,7 @@ for (const [source, destination] of [
   ['node_modules/@xterm/xterm/LICENSE', 'XTERM-LICENSE.txt'],
   ['node_modules/@xterm/addon-fit/LICENSE', 'XTERM-FIT-LICENSE.txt']
 ]) await copyFile(resolve(here, source), resolve(output, destination));
+await cp(resolve(here, '../../../vendor/hyphenation'), resolve(output, 'hyphenation'), { recursive: true });
+await mkdir(resolve(output, 'hyphenation/tools'), { recursive: true });
+await copyFile(resolve(here, '../../../tools/generate_hyphenation.py'),
+  resolve(output, 'hyphenation/tools/generate_hyphenation.py'));

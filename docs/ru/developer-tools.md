@@ -33,6 +33,7 @@
 | Проверить повторно используемую квалификацию | `python tools/release/qualification.py --help` | [Квалификация выпуска](developer-tools-release.md#tool-release-qualification-ru) |
 | Собрать и опубликовать файлы релиза | Workflow релиза | [Помощники CI](developer-tools-release.md) |
 | Создать приватные лексеры кода | `python tools/generate_code_lexers.py --help` | [Зафиксированный генератор](developer-tools-build.md#tool-code-lexers) |
+| Создать таблицы переносов RU/EN | `python tools/generate_hyphenation.py --help-ru` | [Генерация из закреплённых шаблонов](developer-tools-build.md#tool-hyphenation) |
 
 ## Как читать команды
 
@@ -92,6 +93,7 @@ cmake -DHELP=ON -P tools/quality/performance.cmake
 | [tools/docs/finalize_html.py](../../tools/docs/finalize_html.py) | [Сборка и проверки](developer-tools-build.md) |
 | [tools/docs/test_cli_help.py](../../tools/docs/test_cli_help.py) | [Регрессионный тест](developer-tools-build.md) |
 | [tools/docs/test_finalize_html.py](../../tools/docs/test_finalize_html.py) | [Регрессионный тест](developer-tools-build.md) |
+| [tools/generate_hyphenation.py](../../tools/generate_hyphenation.py) | [Генерация таблиц переносов](developer-tools-build.md#tool-hyphenation) |
 | [tools/native_windows.ps1](../../tools/native_windows.ps1) | [Сборка и проверки](developer-tools-build.md) |
 | [tools/native_xterm.sh](../../tools/native_xterm.sh) | [Сборка и проверки](developer-tools-build.md) |
 | [tools/package/bundle.cmake](../../tools/package/bundle.cmake) | [Упаковка и выпуск](developer-tools-release.md) |

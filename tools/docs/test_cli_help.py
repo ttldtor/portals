@@ -21,6 +21,7 @@ class ToolHelpTests(unittest.TestCase):
     def test_help_requires_no_operational_inputs_or_output(self):
         cases = [
             ("tools/check_naming.py", [], ["--clang-tidy", "compile_commands.json"]),
+            ("tools/generate_hyphenation.py", [], ["--source-dir", "--output-dir", "--check", "Exit codes"]),
             ("tools/ci/checks.py", ["select"], ["--base", "--head", "GITHUB_OUTPUT"]),
             ("tools/ci/checks.py", ["gate"], ["CI_NEEDS"]),
             ("tools/ci/build_phases.py", [], ["--build-dir", "--output-dir", "--jobs", "--target", "Ninja all graph"]),

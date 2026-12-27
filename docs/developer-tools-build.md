@@ -819,6 +819,28 @@ Exit0 means success/help,1 invalid source data or I/O,2 invalid arguments.
 After regeneration review the data and update the [manifest and license notice](../vendor/code-language-data/README.md).
 See [the catalogue API](code-languages.md); catalogue membership is not runtime qualification.
 
+## Native word-hyphenation tables {#tool-hyphenation}
+
+`tools/generate_hyphenation.py` converts the pinned local RU/EN TeX pattern files
+into private immutable C++ arrays. Python 3.10 or newer is needed only for regeneration;
+ordinary builds consume checked-in tables. It requires no TeX, network access or runtime dictionary.
+
+```powershell
+python tools/generate_hyphenation.py --help
+python tools/generate_hyphenation.py --check
+python tools/generate_hyphenation.py
+python tests/generate_hyphenation.py
+```
+
+`--source-dir` defaults to `vendor/hyphenation/upstream` in the source checkout;
+only the exact pinned SHA256 inputs are accepted. `--output-dir` defaults to
+`vendor/hyphenation/generated`. Normal generation creates that directory and
+overwrites `en_us.inc`, `ru.inc` and `manifest.json`; it preserves all other files.
+`--check` compares outputs without writing. `--help` and `--help-ru` work without
+inputs or output directories and have no side effects. Exit codes: 0 for success/help,
+1 for input/I/O errors or a check mismatch, 2 for invalid CLI arguments.
+[Data authors, licenses and transformation](../vendor/hyphenation/README.md).
+
 ## Private code lexers {#tool-code-lexers}
 
 `tools/generate_code_lexers.py` produces the pinned private-namespace lexer

@@ -67,8 +67,8 @@ struct MixedProjectionRun {
 struct MixedProjectionMap {
   std::size_t renderedBegin{};
   std::size_t renderedEnd{};
-  std::uint64_t sourceBegin{};
-  std::uint64_t sourceEnd{};
+  std::uint64_t sourceBegin{}; // Original byte mark; virtual hyphens use an empty interval.
+  std::uint64_t sourceEnd{};   // An empty interval must not contribute bytes to source selection/copy.
 };
 
 struct MixedProjectionTextRow {

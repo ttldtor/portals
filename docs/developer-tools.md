@@ -33,6 +33,7 @@ this source revision; the installed SDK and the release HTML may contain an olde
 | Verify reusable release qualification | `python tools/release/qualification.py --help` | [Release qualification](developer-tools-release.md#tool-release-qualification) |
 | Assemble and publish release assets | Release workflow | [CI release helpers](developer-tools-release.md) |
 | Generate private code lexers | `python tools/generate_code_lexers.py --help` | [Pinned lexer generation](developer-tools-build.md#tool-code-lexers) |
+| Generate native RU/EN hyphenation tables | `python tools/generate_hyphenation.py --help` | [Pinned pattern generation](developer-tools-build.md#tool-hyphenation) |
 
 ## Reading command examples
 
@@ -91,6 +92,7 @@ are in the linked reference.
 | [tools/docs/finalize_html.py](../tools/docs/finalize_html.py) | [Build and checks](developer-tools-build.md) |
 | [tools/docs/test_cli_help.py](../tools/docs/test_cli_help.py) | [Regression test](developer-tools-build.md) |
 | [tools/docs/test_finalize_html.py](../tools/docs/test_finalize_html.py) | [Regression test](developer-tools-build.md) |
+| [tools/generate_hyphenation.py](../tools/generate_hyphenation.py) | [Native pattern generation](developer-tools-build.md#tool-hyphenation) |
 | [tools/native_windows.ps1](../tools/native_windows.ps1) | [Build and checks](developer-tools-build.md) |
 | [tools/native_xterm.sh](../tools/native_xterm.sh) | [Build and checks](developer-tools-build.md) |
 | [tools/package/bundle.cmake](../tools/package/bundle.cmake) | [Packaging and releases](developer-tools-release.md) |

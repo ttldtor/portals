@@ -57,6 +57,8 @@ target_sources(portals_core PRIVATE src/widgets/text_area_layout.cpp src/widgets
 target_sources(portals_core PRIVATE src/text/text_annotations.cpp src/text/text_annotation_scan.cpp)
 include("${CMAKE_CURRENT_SOURCE_DIR}/vendor/code-language-data/verify.cmake")
 target_sources(portals_core PRIVATE src/text/code_language.cpp)
+include("${CMAKE_CURRENT_SOURCE_DIR}/vendor/hyphenation/verify.cmake")
+target_sources(portals_core PRIVATE src/text/word_hyphenation.cpp)
 
 target_sources(portals_core PRIVATE src/widgets/document_view_code.cpp src/widgets/document_view_code_activity.cpp)
 target_sources(portals_core PRIVATE src/text/code_scratch_store.cpp)
@@ -269,6 +271,9 @@ install(FILES vendor/code-language-data/lexilla-LICENSE.txt
   DESTINATION "${CMAKE_INSTALL_DATADIR}/Portals/licenses" RENAME lexilla-style-data-LICENSE.txt)
 install(FILES vendor/code-language-data/manifest.json vendor/code-language-data/README.md
   DESTINATION "${CMAKE_INSTALL_DATADIR}/Portals/code-language-data")
+install(DIRECTORY vendor/hyphenation DESTINATION "${CMAKE_INSTALL_DATADIR}/Portals"
+  PATTERN "verify.cmake" EXCLUDE)
+install(FILES tools/generate_hyphenation.py DESTINATION "${CMAKE_INSTALL_DATADIR}/Portals/hyphenation/tools")
 install(FILES vendor/lexilla/generated/License.txt
   DESTINATION "${CMAKE_INSTALL_DATADIR}/Portals/licenses" RENAME lexilla-runtime-LICENSE.txt)
 install(FILES vendor/lexilla/License-scintilla.txt
@@ -471,6 +476,9 @@ if(PORTALS_BUILD_TESTS)
     add_test(NAME portals.generate-syntax-catalog
       COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/generate_syntax_catalog.py")
     set_tests_properties(portals.generate-syntax-catalog PROPERTIES TIMEOUT 30)
+    add_test(NAME portals.generate-hyphenation
+      COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/generate_hyphenation.py")
+    set_tests_properties(portals.generate-hyphenation PROPERTIES TIMEOUT 30)
 
     add_test(NAME portals.architecture-docs COMMAND "${Python3_EXECUTABLE}"
       -m unittest discover -s "${CMAKE_CURRENT_SOURCE_DIR}/tools/docs" -p architecture_test.py -v)
@@ -2537,6 +2545,7 @@ if(PORTALS_BUILD_DOCS)
   list(APPEND portals_documentation_inputs docs/document-view.md docs/ru/document-view.md)
   list(APPEND portals_documentation_inputs docs/code-languages.md docs/ru/code-languages.md)
   list(APPEND portals_documentation_inputs vendor/code-language-data/README.md)
+  list(APPEND portals_documentation_inputs vendor/hyphenation/README.md)
   list(APPEND portals_documentation_inputs vendor/lexilla/README.md)
   list(APPEND portals_documentation_inputs docs/editable-document.md docs/ru/editable-document.md)
   list(APPEND portals_documentation_inputs docs/document-probe-reference.md docs/ru/document-probe-reference.md)
@@ -2654,6 +2663,8 @@ if(PORTALS_BUILD_DOCS)
         "${CMAKE_CURRENT_SOURCE_DIR}/vendor/monocypher/LICENCE.md"
         "${CMAKE_CURRENT_SOURCE_DIR}/vendor/monocypher/manifest.json" "${locale_html}/vendor/monocypher"
       COMMAND ${CMAKE_COMMAND} -E make_directory "${locale_html}/vendor/textual"
+      COMMAND ${CMAKE_COMMAND} -E copy_directory
+        "${CMAKE_CURRENT_SOURCE_DIR}/vendor/hyphenation" "${locale_html}/vendor/hyphenation"
       COMMAND ${CMAKE_COMMAND} -E copy_if_different
         "${CMAKE_CURRENT_SOURCE_DIR}/vendor/textual/LICENSE" "${locale_html}/vendor/textual/LICENSE"
       COMMAND ${CMAKE_COMMAND} -E copy_directory
