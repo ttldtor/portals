@@ -13,6 +13,7 @@
 #include <limits>
 #include <semaphore>
 #include <stdexcept>
+#include <vector>
 
 namespace {
 using namespace portals;
@@ -125,6 +126,34 @@ MixedAnchor textAnchor(const MixedDocumentSource &source, std::uint64_t revision
   return {source.resource(), revision, MixedTextPosition{{1, 1}, offset}};
 }
 } // namespace
+
+TEST_CASE("word hyphenation returns bounded original byte boundaries") {
+  const auto english = hyphenateWord("reformation", TextHyphenationLanguage::ENGLISH_US);
+
+  CHECK(std::vector<std::uint16_t>(english.boundaries().begin(), english.boundaries().end()) ==
+        std::vector<std::uint16_t>{3, 5, 7});
+  const auto russian = hyphenateWord("черносливом", TextHyphenationLanguage::RUSSIAN);
+
+  CHECK(std::vector<std::uint16_t>(russian.boundaries().begin(), russian.boundaries().end()) ==
+        std::vector<std::uint16_t>{6, 10, 16});
+  const auto upper = hyphenateWord("ЧЕРНОСЛИВОМ", TextHyphenationLanguage::RUSSIAN);
+
+  CHECK(upper.byteOffsets == russian.byteOffsets);
+  CHECK(upper.count == russian.count);
+  CHECK(hyphenateWord("hyphenation", TextHyphenationLanguage::ENGLISH_US).count > 0);
+  CHECK(hyphenateWord("представление", TextHyphenationLanguage::RUSSIAN).count > 0);
+  CHECK(hyphenateWord("project", TextHyphenationLanguage::ENGLISH_US).count == 0);
+
+  for (const auto language : {TextHyphenationLanguage::NONE, TextHyphenationLanguage::ENGLISH_US,
+                              TextHyphenationLanguage::RUSSIAN, static_cast<TextHyphenationLanguage>(99)}) {
+    for (const auto text : {"", "a", "ab", "https://reformation.example", "word123", "реformation", "e\xcc\x81", "\xd0",
+                            "a\xff", "word_word", "reformation,"}) {
+      CHECK(hyphenateWord(text, language).count == 0);
+    }
+
+    CHECK(hyphenateWord(std::string(WordHyphenation::MAX_WORD_LETTERS + 1, 'a'), language).count == 0);
+  }
+}
 
 TEST_CASE("mixed resolved block context is owning canonical exact-revision metadata") {
   Fixture fixture;
@@ -1055,6 +1084,7 @@ TEST_CASE("mixed paragraph format is owning validated and fixed through an empty
   MixedParagraphFormat format;
 
   format.wrap = MixedParagraphWrap::WORD;
+  format.hyphenation = TextHyphenationLanguage::RUSSIAN;
   format.alignment = MixedParagraphAlignment::RIGHT;
   format.leftInset = 0.1;
   format.firstLineIndent = -0.05;
@@ -1078,7 +1108,7 @@ TEST_CASE("mixed paragraph format is owning validated and fixed through an empty
 
     auto other = format;
 
-    other.alignment = MixedParagraphAlignment::LEFT;
+    other.hyphenation = TextHyphenationLanguage::ENGLISH_US;
     CHECK(out.text({1, 1}, 4, {}, true, {}, {}, other).error() == SourceError::INVALID_REPLY);
 
     return std::expected<MixedReadResult, SourceError>(
@@ -1118,7 +1148,7 @@ TEST_CASE("paragraph background is fixed across source fragments") {
 }
 
 TEST_CASE("invalid mixed paragraph fields fail before copying and poison the page") {
-  for (unsigned field = 0; field != 5; ++field) {
+  for (unsigned field = 0; field != 6; ++field) {
     Fixture fixture;
     MixedParagraphFormat format;
 
@@ -1135,8 +1165,11 @@ TEST_CASE("invalid mixed paragraph fields fail before copying and poison the pag
     case 3:
       format.tabColumns = 0;
       break;
-    default:
+    case 4:
       format.tabColumns = std::numeric_limits<std::uint32_t>::max();
+      break;
+    default:
+      format.hyphenation = static_cast<TextHyphenationLanguage>(99);
       break;
     }
 

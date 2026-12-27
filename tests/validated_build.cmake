@@ -42,6 +42,7 @@ install(TARGETS portals_core portals_sixel portals_utf8proc EXPORT PortalsTarget
 install(EXPORT PortalsTargets NAMESPACE portals:: DESTINATION lib/cmake/Portals)
 install(DIRECTORY include/portals DESTINATION include)
 install(DIRECTORY drawing-notices/ DESTINATION share/PortalsDrawing/licenses)
+install(DIRECTORY hyphenation-notices/ DESTINATION share/Portals/hyphenation)
 file(WRITE "${CMAKE_BINARY_DIR}/PortalsConfig.cmake" "include(\"\${CMAKE_CURRENT_LIST_DIR}/PortalsTargets.cmake\")\n")
 install(FILES "${CMAKE_BINARY_DIR}/PortalsConfig.cmake" DESTINATION lib/cmake/Portals)
 foreach(nativeTarget IN ITEMS portals_core portals_sixel portals_utf8proc portals_dashboard
@@ -74,7 +75,16 @@ install(FILES "${CMAKE_CURRENT_BINARY_DIR}/PortalsDrawingConfig.cmake" DESTINATI
   endforeach()
   file(MAKE_DIRECTORY "${source}/include/portals")
   file(WRITE "${source}/include/portals/drawing.hpp" "#pragma once\nint fixtureDrawing();\n")
+  file(WRITE "${source}/include/portals/text_hyphenation.hpp" "#pragma once\n")
   file(WRITE "${source}/include/portals/fixture.hpp" "#pragma once\nint core();\n")
+  # Match the required payload shape without introducing a product dependency.
+  # These are synthetic fixture notices/data, just like drawing-notices above.
+  foreach(notice IN ITEMS README.md LPPL-1.3c.txt upstream/hyph-en-us.tex upstream/hyph-ru.tex
+      generated/en_us.inc generated/ru.inc generated/manifest.json tools/generate_hyphenation.py)
+    get_filename_component(directory "${notice}" DIRECTORY)
+    file(MAKE_DIRECTORY "${source}/hyphenation-notices/${directory}")
+    file(WRITE "${source}/hyphenation-notices/${notice}" "Synthetic hyphenation packaging fixture data\n")
+  endforeach()
   file(WRITE "${source}/utf8.c" "int utf8(void) { return 1; }\n")
   file(WRITE "${source}/sixel.cpp" "int sixel() { return 3; }\n")
   file(WRITE "${source}/core.cpp" "extern \"C\" int utf8(void); int sixel(); int core() { return 38 + utf8() + sixel(); }\n")

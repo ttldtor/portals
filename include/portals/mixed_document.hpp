@@ -6,6 +6,7 @@
 #include <portals/model_position.hpp>
 #include <portals/raster.hpp>
 #include <portals/style.hpp>
+#include <portals/text_hyphenation.hpp>
 
 #include <array>
 #include <condition_variable>
@@ -145,6 +146,7 @@ struct MixedParagraphFormat {
    * This value, like the rest of the paragraph format, must match across every fragment of a block.
    */
   std::optional<RgbColor> rowBackground;
+  TextHyphenationLanguage hyphenation{TextHyphenationLanguage::NONE};     ///< Optional WORD-only discretionary breaks.
   bool operator==(const MixedParagraphFormat &) const noexcept = default; ///< @return Compare every format field.
 };
 

@@ -1,6 +1,7 @@
 // Copyright (c) 2026 ttldtor.
 // SPDX-License-Identifier: BSL-1.0
 #include "mixed_document_projection.hpp"
+#include "../text/word_hyphenation.hpp"
 
 #include <algorithm>
 #include <array>
@@ -96,6 +97,70 @@ struct ParagraphUnit {
   std::uint64_t end;
   Attributes attributes;
   bool space;
+};
+
+// Prepaid fixed-capacity ring: consuming a row never moves or rescans the
+// retained word lookahead. Empty slots own no GraphemeText allocations.
+class ParagraphUnits {
+public:
+  void reserve(std::size_t capacity) {
+    slots_.resize(capacity);
+  }
+
+  std::size_t size() const noexcept {
+    return size_;
+  }
+
+  bool empty() const noexcept {
+    return size_ == 0;
+  }
+
+  ParagraphUnit &operator[](std::size_t index) noexcept {
+    return *slots_[(head_ + index) % slots_.size()];
+  }
+
+  const ParagraphUnit &operator[](std::size_t index) const noexcept {
+    return *slots_[(head_ + index) % slots_.size()];
+  }
+
+  const ParagraphUnit &front() const noexcept {
+    return (*this)[0];
+  }
+
+  const ParagraphUnit &back() const noexcept {
+    return (*this)[size_ - 1];
+  }
+
+  void pushBack(ParagraphUnit unit) {
+    if (size_ == slots_.size()) {
+      fail(SourceError::PAGE_TOO_LARGE);
+    }
+
+    slots_[(head_ + size_) % slots_.size()].emplace(std::move(unit));
+    ++size_;
+  }
+
+  void dropFront(std::size_t count) noexcept {
+    for (std::size_t index = 0; index < count; ++index) {
+      slots_[(head_ + index) % slots_.size()].reset();
+    }
+
+    head_ = (head_ + count) % slots_.size();
+    size_ -= count;
+  }
+
+  void clear() noexcept {
+    if (size_) {
+      dropFront(size_);
+    }
+
+    head_ = 0;
+  }
+
+private:
+  std::vector<std::optional<ParagraphUnit>> slots_;
+  std::size_t head_{};
+  std::size_t size_{};
 };
 
 std::size_t rowBytes(const MixedProjectionRow &row) {
@@ -318,11 +383,25 @@ struct MixedProjectionWork::State {
   std::uint32_t beforeRows{};
   std::uint32_t afterRows{};
   bool contentFinished{};
-  std::vector<ParagraphUnit> units;
+  ParagraphUnits units;
   std::size_t unitBytes{};
   std::int32_t unitCells{};
+  std::size_t rowFit{};
+  std::size_t rowFitBytes{};
+  std::int32_t rowFitCells{};
+  std::optional<std::size_t> rowLastSpace;
   std::vector<MixedProjectionMap> maps;
   bool wrapSpaces{};
+  // A whitespace-delimited token is retained only while it consists of bounded,
+  // source-identical letters. Invalid/overlong tokens stay suppressed until the
+  // next separator: a hard-wrapped suffix must not become a new dictionary word.
+  std::array<char, WordHyphenation::MAX_WORD_BYTES> wordBytes{};
+  std::size_t wordByteCount{};
+  std::size_t wordLetters{};
+  std::uint64_t wordBegin{};
+  bool wordSuppressed{};
+  std::optional<WordHyphenationWork> wordWork;
+  std::optional<WordHyphenation> wordBreaks;
   std::uint32_t tabColumn{};
   std::uint32_t tabRemaining{};
   bool tabActive{};
@@ -537,6 +616,8 @@ struct MixedProjectionWork::State {
     firstLine = true;
     softContinuation = false;
     contentFinished = wrapSpaces = false;
+    resetWord();
+    resetParagraphRowMeasure();
     image.reset();
     frame->rows.clear();
     frame->rowOrigins.clear();
@@ -605,6 +686,42 @@ struct MixedProjectionWork::State {
     return format.wrap != MixedParagraphWrap::GRAPHEME;
   }
 
+  bool hyphenating() const noexcept {
+    return format.wrap == MixedParagraphWrap::WORD && format.hyphenation != TextHyphenationLanguage::NONE;
+  }
+
+  void resetWord() noexcept {
+    wordByteCount = wordLetters = 0;
+    wordSuppressed = false;
+    wordWork.reset();
+    wordBreaks.reset();
+  }
+
+  void resetParagraphRowMeasure() noexcept {
+    rowFit = rowFitBytes = 0;
+    rowFitCells = 0;
+    rowLastSpace.reset();
+  }
+
+  void prepareWordBreaks() {
+    if (!hyphenating() || wordSuppressed || !wordLetters || unitCells <= paragraphWidth() || wordBreaks) {
+      return;
+    }
+
+    if (!wordWork) {
+      spend(addSize(addSize(wordByteCount, wordLetters), 1));
+      wordWork.emplace(std::string_view(wordBytes.data(), wordByteCount), format.hyphenation);
+    }
+
+    while (!wordWork->complete()) {
+      spend(WordHyphenationWork::STEP_WORK);
+      wordWork->advance();
+    }
+
+    spend(wordLetters);
+    wordBreaks = wordWork->result();
+  }
+
   std::int32_t paragraphLeft() const noexcept {
     return firstLine ? firstInset : leftInset;
   }
@@ -620,6 +737,8 @@ struct MixedProjectionWork::State {
     firstLine = true;
     softContinuation = false;
     contentFinished = wrapSpaces = false;
+    resetWord();
+    resetParagraphRowMeasure();
     units.clear();
     unitBytes = 0;
     unitCells = 0;
@@ -717,10 +836,14 @@ struct MixedProjectionWork::State {
     advanceRow();
   }
 
-  void emitParagraphRow(std::uint64_t end, bool final, bool wordBoundary = false, bool includeEnd = false) {
-    prepareRowOrigin();
+  std::size_t paragraphRowWork(std::size_t bytes, std::size_t count) const {
+    auto cost = addSize(1, addSize(multiplySize(bytes, 2), multiplySize(count, hyphenating() ? 6 : 4)));
 
-    auto cost = addSize(1, addSize(multiplySize(unitBytes, 2), multiplySize(units.size(), 4)));
+    if (hyphenating()) {
+      constexpr std::size_t BOUNDARY_LOOKUP_WORK = 8; // Binary search within at most 64 original boundaries.
+
+      cost = addSize(cost, BOUNDARY_LOOKUP_WORK);
+    }
 
     cost = addSize(cost, multiplySize(static_cast<std::size_t>(paragraphWidth()), 2));
     cost =
@@ -731,21 +854,31 @@ struct MixedProjectionWork::State {
       cost = addSize(cost, frame->rows.size());
     }
 
-    // The complete bounded transform is atomic; a retry pays it once, before scanning or moving the row.
-    spend(cost);
+    return cost;
+  }
 
-    std::size_t fit{};
-    std::size_t lastSpace = units.size();
-    std::int32_t fitted{};
+  void emitParagraphRow(std::uint64_t end, bool final, bool wordBoundary = false, bool includeEnd = false) {
+    prepareWordBreaks();
+    prepareRowOrigin();
 
-    while (fit < units.size() && units[fit].text.measure() <= paragraphWidth() - fitted) {
-      if (units[fit].space) {
-        lastSpace = fit;
+    // Prefix measurement is resumable and never scans retained overflow units.
+    // The atomic transform below pays only for the displayed/consumed prefix.
+    while (rowFit < units.size() && units[rowFit].text.measure() <= paragraphWidth() - rowFitCells) {
+      spend(1);
+
+      if (units[rowFit].space) {
+        rowLastSpace = rowFit;
       }
 
-      fitted += units[fit].text.measure();
-      ++fit;
+      rowFitCells += units[rowFit].text.measure();
+      rowFitBytes += units[rowFit].text.bytes().size();
+      ++rowFit;
     }
+
+    spend(paragraphRowWork(rowFitBytes, rowFit));
+
+    const auto fit = rowFit;
+    const auto lastSpace = rowLastSpace.value_or(units.size());
 
     if (!fit && !units.empty()) {
       fail(SourceError::INVALID_REPLY);
@@ -753,12 +886,46 @@ struct MixedProjectionWork::State {
 
     auto take = fit;
     auto drop = fit;
+    bool discretionary{};
 
     if (format.wrap == MixedParagraphWrap::WORD) {
       const bool overflow = fit < units.size() || !final;
       const bool nextWord = fit == units.size() || !units[fit].space;
 
-      if (overflow && !wordBoundary && nextWord && lastSpace != units.size()) {
+      if (overflow && wordBreaks) {
+        std::int32_t width{};
+        std::size_t boundary{};
+        bool boundaryStarted{};
+
+        for (std::size_t index = 0; index < fit; ++index) {
+          width += units[index].text.measure();
+
+          if (units[index].end < wordBegin) {
+            continue;
+          }
+
+          const auto offset = units[index].end - wordBegin;
+
+          if (!boundaryStarted) {
+            const auto breaks = wordBreaks->boundaries();
+            const auto found = std::lower_bound(breaks.begin(), breaks.end(), offset);
+
+            boundary = static_cast<std::size_t>(found - breaks.begin());
+            boundaryStarted = true;
+          } else {
+            while (boundary < wordBreaks->count && wordBreaks->byteOffsets[boundary] < offset) {
+              ++boundary;
+            }
+          }
+
+          if (width < paragraphWidth() && boundary < wordBreaks->count && wordBreaks->byteOffsets[boundary] == offset) {
+            take = drop = index + 1;
+            discretionary = true;
+          }
+        }
+      }
+
+      if (!discretionary && overflow && !wordBoundary && nextWord && lastSpace != units.size()) {
         take = lastSpace;
         drop = lastSpace + 1;
       }
@@ -798,6 +965,10 @@ struct MixedProjectionWork::State {
         if (index && index + 1 < take && units[index].space && !units[index - 1].space) {
           ++gaps;
         }
+      }
+
+      if (discretionary) {
+        ++width;
       }
 
       auto extra = paragraphWidth() - width;
@@ -862,7 +1033,7 @@ struct MixedProjectionWork::State {
       const auto prefixRuns = runs.size();
       bool firstContent = true;
       const auto appendPart = [&](std::string_view bytes, std::size_t count, std::int32_t cells,
-                                  const ParagraphUnit &unit) {
+                                  const ParagraphUnit &unit, bool virtualGlyph = false) {
         if (bytes.size() > config.maxFrameBytes - line.size()) {
           fail(SourceError::PAGE_TOO_LARGE);
         }
@@ -870,7 +1041,7 @@ struct MixedProjectionWork::State {
         const auto begin = line.size();
 
         line.append(bytes);
-        maps.push_back({begin, line.size(), unit.begin, unit.end});
+        maps.push_back({begin, line.size(), virtualGlyph ? unit.end : unit.begin, unit.end});
 
         if (!firstContent && !runs.empty() && runs.back().style == unit.attributes.style &&
             runs.back().link == unit.attributes.link) {
@@ -902,6 +1073,13 @@ struct MixedProjectionWork::State {
             appendPart(spaces, static_cast<std::size_t>(added), added, unit);
           }
         }
+      }
+
+      if (discretionary) {
+        const auto &lastUnit = units[take - 1];
+
+        // The virtual glyph maps to an existing grapheme boundary and consumes no source bytes.
+        appendPart("-", 1, 1, lastUnit, true);
       }
 
       if (prefixBytes) {
@@ -939,14 +1117,13 @@ struct MixedProjectionWork::State {
       maps.clear();
     }
 
-    units.erase(units.begin(), units.begin() + static_cast<std::ptrdiff_t>(drop));
-    unitBytes = 0;
-    unitCells = 0;
-
-    for (const auto &unit : units) {
-      unitBytes += unit.text.bytes().size();
-      unitCells += unit.text.measure();
+    for (std::size_t index = 0; index < drop; ++index) {
+      unitBytes -= units[index].text.bytes().size();
+      unitCells -= units[index].text.measure();
     }
+
+    units.dropFront(drop);
+    resetParagraphRowMeasure();
 
     lineBegin = sourceEnd;
     lineEnd = units.empty() ? sourceEnd : units.back().end;
@@ -954,6 +1131,11 @@ struct MixedProjectionWork::State {
     softContinuation = !final;
     touched = !units.empty();
     blockHadRows = true;
+
+    if (final && units.empty()) {
+      resetWord();
+    }
+
     advanceRow();
   }
 
@@ -1039,6 +1221,25 @@ struct MixedProjectionWork::State {
 
     const bool space = measured->bytes() == " ";
     const auto cells = measured->measure();
+    const bool boundedWord = hyphenating() && !space && !wordSuppressed &&
+                             wordLetters < WordHyphenation::MAX_WORD_LETTERS &&
+                             WordHyphenationWork::acceptsLetter(cluster, format.hyphenation);
+
+    if (hyphenating() && !space && !boundedWord && !wordSuppressed) {
+      spend(1);
+      wordSuppressed = true;
+    }
+
+    // Finish the overflow token before deciding its discretionary boundary. The
+    // delimiter stays in cluster across yields and full frames; no source page
+    // borrow or unbounded lookahead is retained.
+    if (hyphenating() && unitCells > paragraphWidth() && (space || wordSuppressed)) {
+      emitParagraphRow(clusterBegin, false);
+
+      if (ready || replay || unitCells > paragraphWidth()) {
+        return;
+      }
+    }
 
     if (format.wrap == MixedParagraphWrap::WORD) {
       if (wrapSpaces && !space) {
@@ -1059,6 +1260,7 @@ struct MixedProjectionWork::State {
 
       if (space && (wrapSpaces || units.empty())) {
         spend(1);
+        resetWord();
         lineEnd = clusterEnd;
         touched = true;
         clearCluster();
@@ -1066,9 +1268,10 @@ struct MixedProjectionWork::State {
       }
     }
 
-    if (cells > paragraphWidth() - unitCells) {
+    if (cells > paragraphWidth() - unitCells && !boundedWord) {
       if (space && format.wrap == MixedParagraphWrap::WORD) {
         spend(1);
+        resetWord();
         wrapSpaces = true;
         lineEnd = clusterEnd;
         clearCluster();
@@ -1082,15 +1285,31 @@ struct MixedProjectionWork::State {
       }
     }
 
-    if (measured->bytes().size() > config.maxFrameBytes - unitBytes ||
-        units.size() == static_cast<std::size_t>(frame->intent.viewport.width)) {
+    const auto extraBytes = hyphenating() ? WordHyphenation::MAX_WORD_BYTES : 0;
+    const auto extraUnits = hyphenating() ? WordHyphenation::MAX_WORD_LETTERS : 0;
+
+    if (measured->bytes().size() > addSize(config.maxFrameBytes, extraBytes) - unitBytes ||
+        units.size() == addSize(static_cast<std::size_t>(frame->intent.viewport.width), extraUnits)) {
       fail(SourceError::PAGE_TOO_LARGE);
     }
 
-    spend(addSize(measured->bytes().size(), 1));
+    spend(addSize(measured->bytes().size(), boundedWord ? cluster.size() + 1 : 1));
+
+    if (space) {
+      resetWord();
+    } else if (boundedWord) {
+      if (!wordLetters) {
+        wordBegin = clusterBegin;
+      }
+
+      std::memcpy(wordBytes.data() + wordByteCount, cluster.data(), cluster.size());
+      wordByteCount += cluster.size();
+      ++wordLetters;
+    }
+
     unitBytes += measured->bytes().size();
     unitCells += cells;
-    units.push_back({std::move(*measured), clusterBegin, clusterEnd, clusterAttributes, space});
+    units.pushBack({std::move(*measured), clusterBegin, clusterEnd, clusterAttributes, space});
     lineEnd = clusterEnd;
     touched = true;
 
@@ -1216,7 +1435,7 @@ struct MixedProjectionWork::State {
       lineBegin = std::min(lineBegin, scalarOffset);
     }
 
-    units.push_back({std::move(*space), scalarOffset, scalarOffset + scalarSize, scalarAttributes, true});
+    units.pushBack({std::move(*space), scalarOffset, scalarOffset + scalarSize, scalarAttributes, true});
     ++unitBytes;
     ++unitCells;
     lineEnd = scalarOffset + scalarSize;
@@ -1938,13 +2157,13 @@ struct MixedProjectionWork::State {
 
     // Each private decoder has its own byte credit but is advanced serially under
     // this scanner's single work permit and quantum. No child frame escapes.
-    const auto allowance =
-      addSize(sizeof(State) + sizeof(MixedProjectionFrame) + METADATA_ALLOWANCE,
-              addSize(multiplySize(config.maxClusterBytes, 32),
-                      addSize(multiplySize(config.maxFrameBytes, 8),
-                              multiplySize(static_cast<std::size_t>(cellWidths[index]) + 1,
-                                           sizeof(MixedProjectionRun) * 2 + sizeof(MixedProjectionMap) * 2 +
-                                             sizeof(ParagraphUnit) * 2 + sizeof(Grapheme) * 2))));
+    const auto allowance = addSize(
+      sizeof(State) + sizeof(MixedProjectionFrame) + METADATA_ALLOWANCE,
+      addSize(multiplySize(config.maxClusterBytes, 32),
+              addSize(multiplySize(config.maxFrameBytes, 8),
+                      multiplySize(static_cast<std::size_t>(cellWidths[index]) + 1 + WordHyphenation::MAX_WORD_LETTERS,
+                                   sizeof(MixedProjectionRun) * 2 + sizeof(MixedProjectionMap) * 2 +
+                                     sizeof(std::optional<ParagraphUnit>) * 2 + sizeof(Grapheme) * 2))));
     auto reserved = source->budget()->reserve({allowance, 0, 0, 0});
 
     if (!reserved) {
@@ -1984,7 +2203,7 @@ struct MixedProjectionWork::State {
     child->line.reserve(config.maxFrameBytes);
     child->runs.reserve(static_cast<std::size_t>(cellWidths[index]));
     child->maps.reserve(static_cast<std::size_t>(cellWidths[index]) + 1);
-    child->units.reserve(static_cast<std::size_t>(cellWidths[index]) + 1);
+    child->units.reserve(static_cast<std::size_t>(cellWidths[index]) + 1 + WordHyphenation::MAX_WORD_LETTERS);
     tableCells[index] = std::move(child);
   }
 
@@ -2511,9 +2730,10 @@ MixedProjectionWork::create(std::shared_ptr<MixedDocumentSource> source, MixedPr
       addSize(std::max(METADATA_ALLOWANCE, sizeof(State)),
               addSize(multiplySize(config.maxClusterBytes, 32),
                       addSize(multiplySize(config.maxFrameBytes, 6),
-                              multiplySize(static_cast<std::size_t>(intent.viewport.width) + 1,
+                              multiplySize(static_cast<std::size_t>(intent.viewport.width) + 1 +
+                                             WordHyphenation::MAX_WORD_LETTERS,
                                            sizeof(MixedProjectionRun) * 2 + sizeof(MixedProjectionMap) * 2 +
-                                             sizeof(ParagraphUnit) * 2 + sizeof(Grapheme) * 2))));
+                                             sizeof(std::optional<ParagraphUnit>) * 2 + sizeof(Grapheme) * 2))));
     auto credit = source->budget()->reserve({addSize(frameBytes, workBytes), 0, 1, 0});
 
     if (!credit) {
@@ -2583,7 +2803,7 @@ MixedProjectionWork::create(std::shared_ptr<MixedDocumentSource> source, MixedPr
     state->cluster.reserve(multiplySize(config.maxClusterBytes, 6));
     state->line.reserve(config.maxFrameBytes);
     state->runs.reserve(static_cast<std::size_t>(intent.viewport.width));
-    state->units.reserve(static_cast<std::size_t>(intent.viewport.width) + 1);
+    state->units.reserve(static_cast<std::size_t>(intent.viewport.width) + 1 + WordHyphenation::MAX_WORD_LETTERS);
     state->maps.reserve(static_cast<std::size_t>(intent.viewport.width) + 1);
 
     return std::shared_ptr<MixedProjectionWork>(new MixedProjectionWork(std::move(state)));

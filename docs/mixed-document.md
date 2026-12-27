@@ -151,6 +151,23 @@ word falls back to bounded grapheme wrapping. `PREFORMATTED` preserves spaces an
 line breaks and expands tabs at `tabColumns` stops (four by default), retaining
 the authored tab column across soft wraps. Neither mode buffers a whole paragraph.
 
+Set `hyphenation` to `TextHyphenationLanguage::ENGLISH_US` or `RUSSIAN` to opt
+`WORD` paragraphs into native discretionary hyphenation. `NONE` is the default;
+other wrap modes ignore the setting. The scanner completes at most 64 letters
+of one whitespace-delimited token, across fragments and worker quanta. Only
+plain letters in the requested script are supported; punctuation, URLs, digits,
+mixed scripts, combining marks and longer tokens keep ordinary word/grapheme
+wrapping. Quantum boundaries do not change the chosen breaks. A legal
+break may fill the current row even when the whole word fits on a fresh row.
+
+The displayed `-` occupies one cell and maps to an empty original-byte interval
+at a real grapheme boundary. Source bytes, source copying/search and typed
+bookmarks retain the canonical spelling. Style/link metadata follows the preceding
+grapheme; the next row begins at that same original boundary. The final line stays
+left-aligned under `JUSTIFY`. Applications can also call `hyphenateWord` from
+`<portals/text_hyphenation.hpp>` for fixed-capacity original byte boundaries;
+it allocates nothing and retains no input. [Pattern data and licenses](../vendor/hyphenation/README.md).
+
 `alignment` accepts `LEFT`, `CENTER`, `RIGHT` or `JUSTIFY`; justification stretches
 interior gaps only on nonfinal wrapped `WORD` rows. `leftInset`, `rightInset` and
 `firstLineIndent` are fractions of viewport width. They are clamped to [-1,1]

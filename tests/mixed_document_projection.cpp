@@ -1873,6 +1873,259 @@ bool equalRows(const MixedProjectionFrame &first, const MixedProjectionFrame &se
   return true;
 }
 
+void discretionaryHyphensKeepOriginalPositions() {
+  Fixture fixture;
+  MixedParagraphFormat format;
+
+  format.wrap = MixedParagraphWrap::WORD;
+  format.alignment = MixedParagraphAlignment::JUSTIFY;
+  format.hyphenation = TextHyphenationLanguage::ENGLISH_US;
+  fixture.book->chunk = 1;
+  fixture.book->emptyEnd = true;
+  fixture.book->blocks.push_back({{1, 1}, "one reformation", {}, {}, {{4, 11}}, format});
+  fixture.mount();
+
+  MixedProjectionConfig config;
+
+  config.workBytes = 512;
+  config.maxClusterBytes = 16;
+  config.maxFrameBytes = 128;
+
+  auto result = project(fixture, fixture.intent({12, 8}), config);
+
+  check(textRows(result) == std::vector<std::string>{"one reforma-", "tion"} && result.more > 0,
+        "EN discretionary wrapping did not fill a partial row with a word that fits the next row");
+
+  if (!result.frame || (*result.frame)->rows.size() != 2) {
+    return;
+  }
+
+  const auto &first = std::get<MixedProjectionTextRow>((*result.frame)->rows[0]);
+  const auto &second = std::get<MixedProjectionTextRow>((*result.frame)->rows[1]);
+  const auto &hyphen = first.sourceRuns.back();
+
+  check(hyphen.renderedBegin == 11 && hyphen.renderedEnd == 12 && hyphen.sourceBegin == 11 && hyphen.sourceEnd == 11 &&
+          first.end == second.begin && second.begin == 11,
+        "a virtual hyphen consumed a canonical byte or moved the following row's source mark");
+  check(!first.runs.empty() && first.runs.back().style.bold && first.runs.back().count == 8,
+        "the virtual hyphen lost the preceding word fragment's style run");
+
+  std::string copied;
+
+  for (const auto &row : (*result.frame)->rows) {
+    const auto &text = std::get<MixedProjectionTextRow>(row);
+
+    copied += fixture.book->blocks[0].text.substr(static_cast<std::size_t>(text.begin),
+                                                  static_cast<std::size_t>(text.end - text.begin));
+
+    for (const auto &map : text.sourceRuns) {
+      if (map.sourceBegin == map.sourceEnd) {
+        check(text.text.bytes().substr(map.renderedBegin, map.renderedEnd - map.renderedBegin) == "-",
+              "an empty source selection mapped to ordinary word bytes");
+        check(map.sourceBegin == second.begin, "hitting the virtual glyph did not resolve its real byte boundary");
+      }
+    }
+  }
+
+  check(copied == "one reformation" && copied.find('-') == std::string::npos,
+        "canonical source copy/search text was replaced by the rendered discretionary spelling");
+
+  for (const auto mark : {std::uint64_t{10}, std::uint64_t{11}}) {
+    auto reveal = fixture.intent({12, 1});
+
+    reveal.anchor = MixedAnchor{fixture.source->resource(), 1, MixedTextPosition{{1, 1}, mark}};
+    const auto actual = project(fixture, reveal, config);
+    const auto expected = mark == 10 ? "one reforma-" : "tion";
+
+    check(textRows(actual) == std::vector<std::string>{expected},
+          "revealing an original mark on either side of a discretionary break selected the wrong row");
+  }
+
+  fixture.book->contextEnabled = true;
+
+  auto local = fixture.intent({12, 1});
+
+  local.origin = (*result.frame)->rowOrigins[1];
+  check(textRows(project(fixture, local, config)) == std::vector<std::string>{"tion"},
+        "exact row-origin replay forgot discretionary word context");
+}
+
+void russianHyphenationFragmentationAndFallbacks() {
+  for (const auto chunk : {std::size_t{1}, std::size_t{7}, std::size_t{128}}) {
+    Fixture fixture;
+    MixedParagraphFormat format;
+
+    format.wrap = MixedParagraphWrap::WORD;
+    format.alignment = MixedParagraphAlignment::JUSTIFY;
+    format.hyphenation = TextHyphenationLanguage::RUSSIAN;
+    fixture.book->chunk = chunk;
+    fixture.book->blocks.push_back({{1, 1}, "да черносливом", {}, {}, {}, format});
+    fixture.mount();
+
+    MixedProjectionConfig config;
+
+    config.workBytes = 512;
+    config.maxClusterBytes = 16;
+    config.maxFrameBytes = 128;
+
+    auto result = project(fixture, fixture.intent({10, 8}), config);
+
+    check(textRows(result) == std::vector<std::string>{"да  черно-", "сливом"},
+          "RU byte/scalar/fragment seams changed discretionary breaks or final-line alignment");
+
+    if (result.frame && (*result.frame)->rows.size() == 2) {
+      const auto &first = std::get<MixedProjectionTextRow>((*result.frame)->rows[0]);
+      const auto &second = std::get<MixedProjectionTextRow>((*result.frame)->rows[1]);
+
+      check(first.sourceRuns.back().sourceBegin == 15 && first.sourceRuns.back().sourceEnd == 15 &&
+              second.begin == 15 && second.runs.front().column == 0,
+            "RU virtual maps used letter indices instead of original UTF-8 byte boundaries");
+    }
+
+    auto invalid = fixture.intent({10, 1});
+
+    invalid.anchor = MixedAnchor{fixture.source->resource(), 1, MixedTextPosition{{1, 1}, 14}};
+    const auto rejected = project(fixture, invalid, config);
+
+    check(!rejected.frame && rejected.frame.error() == SourceError::INVALID_CURSOR,
+          "RU hyphenation accepted a bookmark inside a multibyte scalar");
+  }
+
+  for (const auto wrap : {MixedParagraphWrap::WORD, MixedParagraphWrap::GRAPHEME, MixedParagraphWrap::PREFORMATTED}) {
+    for (const auto token : {"https://reformation.example", "reformation123", "reformaция", "reforma\xcc\x81tion",
+                             "reformation,", "reformation_word"}) {
+      Fixture fixture;
+      MixedParagraphFormat format;
+
+      format.wrap = wrap;
+      format.hyphenation = TextHyphenationLanguage::ENGLISH_US;
+      fixture.book->blocks.push_back({{1, 1}, token, {}, {}, {}, format});
+      fixture.mount();
+
+      const auto actual = project(fixture, fixture.intent({6, 20}));
+
+      fixture.book->blocks[0].format.hyphenation = TextHyphenationLanguage::NONE;
+
+      const auto reference = project(fixture, fixture.intent({6, 20}));
+
+      check(actual.frame && reference.frame && equalRows(**actual.frame, **reference.frame),
+            "unsafe token or non-WORD mode did not preserve the existing grapheme fallback");
+    }
+  }
+
+  Fixture longWord;
+  MixedParagraphFormat format;
+
+  format.wrap = MixedParagraphWrap::WORD;
+  format.hyphenation = TextHyphenationLanguage::ENGLISH_US;
+  longWord.book->blocks.push_back({{1, 1}, std::string(10000, 'x'), {}, {}, {}, format});
+  longWord.mount();
+
+  MixedProjectionConfig config;
+
+  config.workBytes = 512;
+  config.maxClusterBytes = 16;
+  config.maxFrameBytes = 128;
+  const auto bounded = project(longWord, longWord.intent({8, 2}), config);
+
+  check(textRows(bounded) == std::vector<std::string>{"xxxxxxxx", "xxxxxxxx"} && longWord.book->reads < 20,
+        "overlong hyphenation tokens read an unbounded word or failed the existing hard-wrap fallback");
+
+  Fixture narrow;
+
+  narrow.book->blocks.push_back({{1, 1}, "reformation", {}, {}, {}, format});
+  narrow.mount();
+
+  const auto tiny = project(narrow, narrow.intent({1, 20}), config);
+
+  check(tiny.frame && (*tiny.frame)->rows.size() == 11,
+        "a one-cell viewport could not advance when no letter-plus-hyphen break fits");
+}
+
+void hyphenationCancellationPreservesQuantumState() {
+  Fixture fixture;
+  MixedParagraphFormat format;
+
+  format.wrap = MixedParagraphWrap::WORD;
+  format.hyphenation = TextHyphenationLanguage::RUSSIAN;
+  fixture.book->blocks.push_back({{1, 1}, "представление черносливом", {}, {}, {}, format});
+  fixture.book->chunk = 1;
+  fixture.mount();
+
+  MixedProjectionConfig config;
+
+  config.workBytes = 512;
+  config.maxClusterBytes = 16;
+  config.maxFrameBytes = 128;
+
+  auto work = MixedProjectionWork::create(fixture.source, fixture.intent({8, 2}), config);
+
+  check(work.has_value(), "hyphenation cancellation fixture was not admitted");
+
+  if (!work) {
+    return;
+  }
+
+  std::expected<MixedProjectionStep, SourceError> first;
+  std::expected<MixedProjectionStep, SourceError> cancelled;
+  std::size_t before{};
+  std::thread worker([&] {
+    first = (*work)->advance();
+    before = fixture.book->reads;
+
+    std::stop_source stop;
+
+    stop.request_stop();
+    cancelled = (*work)->advance(stop.get_token());
+  });
+
+  worker.join();
+  check(first && first->state == MixedProjectionState::MORE && !cancelled &&
+          cancelled.error() == SourceError::CANCELLED && fixture.book->reads == before,
+        "cancelling a partial hyphenation quantum read more source data or published a partial frame");
+}
+
+void hyphenationQuantumPartitionsAgree() {
+  for (const auto language : {TextHyphenationLanguage::ENGLISH_US, TextHyphenationLanguage::RUSSIAN}) {
+    Fixture fixture;
+    MixedParagraphFormat format;
+
+    format.wrap = MixedParagraphWrap::WORD;
+    format.alignment = MixedParagraphAlignment::JUSTIFY;
+    format.hyphenation = language;
+
+    const bool russian = language == TextHyphenationLanguage::RUSSIAN;
+    const std::string word = russian ? "представление" : "reformation";
+    std::string fullCapacity;
+
+    while (fullCapacity.size() < WordHyphenation::MAX_WORD_LETTERS * (russian ? 2 : 1)) {
+      fullCapacity += word;
+    }
+
+    fullCapacity.resize(WordHyphenation::MAX_WORD_LETTERS * (russian ? 2 : 1));
+    fixture.book->chunk = 1;
+    fixture.book->blocks.push_back(
+      {{1, 1}, (russian ? "да " : "one ") + word + " " + fullCapacity + " " + word, {}, {}, {}, format});
+    fixture.mount();
+
+    const auto reference = project(fixture, fixture.intent({10, 64}));
+
+    check(reference.frame.has_value(), "full-quantum hyphenation reference did not complete");
+
+    for (const auto quantum : {std::size_t{512}, std::size_t{1024}, std::size_t{2048}}) {
+      MixedProjectionConfig config;
+
+      config.workBytes = quantum;
+      config.maxClusterBytes = 16;
+
+      const auto actual = project(fixture, fixture.intent({10, 64}), config);
+
+      check(reference.frame && actual.frame && equalRows(**reference.frame, **actual.frame) && actual.more > 0,
+            "worker quantum partition changed full-capacity RU/EN word breaks or canonical row maps");
+    }
+  }
+}
+
 void scopedRowsMatchEntry() {
   Fixture fixture;
   MixedParagraphFormat word;
@@ -2299,6 +2552,10 @@ int main() {
     emptyTableAndQuoteSpacingKeepStructuralRows();
     structuralGuttersKeepSourceCoordinates();
     paragraphAlignmentInsetsAndSpacing();
+    discretionaryHyphensKeepOriginalPositions();
+    russianHyphenationFragmentationAndFallbacks();
+    hyphenationCancellationPreservesQuantumState();
+    hyphenationQuantumPartitionsAgree();
     paragraphRowBackgroundSurvivesProjection();
     preformattedTabsAndClusterStylePolicy();
     emptyContinuationMustKeepParagraphFormat();

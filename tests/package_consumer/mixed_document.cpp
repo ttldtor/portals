@@ -48,6 +48,13 @@ private:
 
 int main() {
   using namespace portals;
+
+  const auto hyphenation = hyphenateWord("reformation", TextHyphenationLanguage::ENGLISH_US);
+
+  if (hyphenation.count != 3 || hyphenation.byteOffsets[0] != 3) {
+    return EXIT_FAILURE;
+  }
+
   auto budget = SourceBudget::create({.maxBytes = 16 * 1024 * 1024});
 
   if (!budget) {
