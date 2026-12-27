@@ -5,6 +5,8 @@ planned work is not included. An **Unreleased** heading has no publication date.
 
 ## Unreleased
 
+## v0.15.0 (2026-12-27)
+
 ### Added
 
 - Optional native Russian and US English word hyphenation for mixed-document WORD paragraphs. Bounded, resumable matching preserves canonical UTF-8 offsets and keeps existing wrapping when disabled or unsupported.
