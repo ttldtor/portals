@@ -941,12 +941,7 @@ ControlContextError exceptionError() noexcept {
   X(dialog.maximumPanelSize.height, 95)                                                                                \
   X(dialog.viewportMargin, 96)                                                                                         \
   X(dialog.anchorGap, 97)                                                                                              \
-  X(dialog.closeOnEscape, 98)                                                                                          \
-  X(dialog.titlePlacement, 286)                                                                                        \
-  X(dialog.frame.pattern, 287)                                                                                         \
-  X(dialog.frame.titleDecoration, 288)                                                                                 \
-  X(dialog.frame.titleAlignment, 289)                                                                                  \
-  X(dialog.frame.maxTitleBytes, 290)
+  X(dialog.closeOnEscape, 98)
 
 #define PORTALS_CONTROL_COMPOSITE_LEAVES(X)                                                                            \
   X(dialog.frame.glyphs, 99)                                                                                           \
@@ -1168,9 +1163,17 @@ ControlContextError exceptionError() noexcept {
 
 #define PORTALS_MASK_LEAVES(X) X(mask, 285)
 
+#define PORTALS_DIALOG_FRAME_LEAVES(X)                                                                                 \
+  X(dialog.titlePlacement, 286)                                                                                        \
+  X(dialog.frame.pattern, 287)                                                                                         \
+  X(dialog.frame.titleDecoration, 288)                                                                                 \
+  X(dialog.frame.titleAlignment, 289)                                                                                  \
+  X(dialog.frame.maxTitleBytes, 290)
+
 #define LEAF_INDEX(field, index) index,
-constexpr auto LEAF_INDICES = std::to_array<std::size_t>({PORTALS_CONTROL_LEAVES(LEAF_INDEX) PORTALS_DOCUMENT_LEAVES(
-  LEAF_INDEX) PORTALS_SLIDER_LEAVES(LEAF_INDEX) PORTALS_MASK_LEAVES(LEAF_INDEX)});
+constexpr auto LEAF_INDICES = std::to_array<std::size_t>(
+  {PORTALS_CONTROL_LEAVES(LEAF_INDEX) PORTALS_DOCUMENT_LEAVES(LEAF_INDEX) PORTALS_SLIDER_LEAVES(LEAF_INDEX)
+     PORTALS_MASK_LEAVES(LEAF_INDEX) PORTALS_DIALOG_FRAME_LEAVES(LEAF_INDEX)});
 #undef LEAF_INDEX
 static_assert(LEAF_INDICES.size() == detail::CONTROL_PROPERTY_COUNT);
 static_assert([] {
@@ -1187,7 +1190,7 @@ template <class Visitor> void visitLeaves(const ControlSettings &settings, Visit
 #define VISIT(field, index) visitor(index, settings.field);
   PORTALS_CONTROL_LEAVES(VISIT)
   PORTALS_DOCUMENT_LEAVES(VISIT)
-  PORTALS_SLIDER_LEAVES(VISIT) PORTALS_MASK_LEAVES(VISIT)
+  PORTALS_SLIDER_LEAVES(VISIT) PORTALS_MASK_LEAVES(VISIT) PORTALS_DIALOG_FRAME_LEAVES(VISIT)
 #undef VISIT
 }
 
@@ -1282,6 +1285,7 @@ void merge(ControlSettings &target, const ControlSettings &patch) {
   PORTALS_CONTROL_LEAVES(ASSIGN)
   PORTALS_SLIDER_LEAVES(ASSIGN)
   PORTALS_MASK_LEAVES(ASSIGN)
+  PORTALS_DIALOG_FRAME_LEAVES(ASSIGN)
 #undef ASSIGN
   if (patch.document) {
     auto document = std::make_shared<ControlDocumentSettings>(target.documentSettings());
@@ -1581,6 +1585,7 @@ void mergeRecipeControlSettings(ControlSettings &target, const ControlSettings &
   PORTALS_CONTROL_COMPOSITE_LEAVES(ASSIGN_RECIPE)
   PORTALS_SLIDER_LEAVES(ASSIGN_RECIPE)
   PORTALS_MASK_LEAVES(ASSIGN_RECIPE)
+  PORTALS_DIALOG_FRAME_LEAVES(ASSIGN_RECIPE)
 #undef ASSIGN_RECIPE
 
   if (patch.document) {
@@ -1623,6 +1628,7 @@ void mergeRecipeControlSettings(ControlSettings &target, const ControlSettings &
 #undef PORTALS_CONTROL_SCROLLBAR_LEAVES
 #undef PORTALS_SLIDER_LEAVES
 #undef PORTALS_MASK_LEAVES
+#undef PORTALS_DIALOG_FRAME_LEAVES
 
 void applyFluentControlOrigins(ControlSettings &patch, const ControlSettings &previous) {
   if (previous.origin || !previous.origins.empty()) {

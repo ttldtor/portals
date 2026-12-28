@@ -1249,8 +1249,8 @@ struct DialogBodyProbe : SizedWidget {
 
 TEST_CASE("native dialog FRAME owns its title and removes only the legacy heading row") {
   static_assert(std::same_as<decltype(DialogOptions{}.frame), BorderOptions>);
-  constexpr DialogOptions legacy{DialogMode::MODAL, DialogPlacement::CENTER, {60, 20}, 1, 1, true, {}, {false}};
-  static_assert(legacy.titlePlacement == DialogTitlePlacement::HEADING);
+  constexpr DialogOptions LEGACY{DialogMode::MODAL, DialogPlacement::CENTER, {60, 20}, 1, 1, true, {}, {false}};
+  static_assert(LEGACY.titlePlacement == DialogTitlePlacement::HEADING);
 
   for (const bool edge : {false, true}) {
     Fixture fixture;
