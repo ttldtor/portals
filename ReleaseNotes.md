@@ -5,6 +5,10 @@ planned work is not included. An **Unreleased** heading has no publication date.
 
 ## Unreleased
 
+### Added
+
+- Opt-in native dialog titles in the frame, including rounded borders, bracket decoration and alignment. Existing heading-row presentation remains the default; installed consumers must rebuild for the extended options layout.
+
 ## v0.15.0 (2026-12-27)
 
 ### Added

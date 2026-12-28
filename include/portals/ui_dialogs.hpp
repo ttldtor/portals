@@ -72,7 +72,8 @@ Description<Overlay> notifications(Ref<Overlay> reference, NotificationCenter ce
  */
 template <detail::DescriptionInput Body, detail::DescriptionInput... Layers>
   requires((std::same_as<std::remove_cvref_t<Layers>, Description<Dialog>> ||
-             std::same_as<std::remove_cvref_t<Layers>, Description<PopupMenu>>) && ...)
+            std::same_as<std::remove_cvref_t<Layers>, Description<PopupMenu>>) &&
+           ...)
 Description<OverlayHost> overlayHost(OverlayHostOptions options, Body &&body, Layers &&...layers) {
   auto layout = detail::Access::captureLayouts(body, layers...);
   auto description = detail::Access::cold<OverlayHost>(
@@ -130,7 +131,8 @@ Description<OverlayHost> overlayHost(OverlayHostOptions options, Body &&body, La
  */
 template <detail::DescriptionInput Body, detail::DescriptionInput... Layers>
   requires((std::same_as<std::remove_cvref_t<Layers>, Description<Dialog>> ||
-             std::same_as<std::remove_cvref_t<Layers>, Description<PopupMenu>>) && ...)
+            std::same_as<std::remove_cvref_t<Layers>, Description<PopupMenu>>) &&
+           ...)
 Description<OverlayHost> overlayHost(Body &&body, Layers &&...layers) {
   return overlayHost(OverlayHostOptions{}, std::forward<Body>(body), std::forward<Layers>(layers)...);
 }
@@ -144,7 +146,8 @@ Description<OverlayHost> overlayHost(Body &&body, Layers &&...layers) {
  */
 template <detail::DescriptionInput Body, detail::DescriptionInput... Layers>
   requires((std::same_as<std::remove_cvref_t<Layers>, Description<Dialog>> ||
-             std::same_as<std::remove_cvref_t<Layers>, Description<PopupMenu>>) && ...)
+            std::same_as<std::remove_cvref_t<Layers>, Description<PopupMenu>>) &&
+           ...)
 Description<OverlayHost> overlayHost(Ref<OverlayHost> reference, Body &&body, Layers &&...layers) {
   return overlayHost(std::forward<Body>(body), std::forward<Layers>(layers)...).reference(std::move(reference));
 }
@@ -180,6 +183,46 @@ Description<Dialog> dialog(TextValue title, Body &&body, DialogOptions options =
       if (!valid) {
         return std::unexpected(detail::error(parent, valid.error()));
       }
+      std::optional<FrameOptions> frame;
+
+      if (effective.titlePlacement == DialogTitlePlacement::FRAME || effective.framePattern != FramePattern::SINGLE) {
+        frame.emplace();
+        frame->border = effective.frame;
+        frame->pattern = effective.framePattern;
+        frame->titleDecoration = effective.titleDecoration;
+        frame->titleAlignment = effective.titleAlignment;
+        frame->maxTitleBytes = effective.titlePlacement == DialogTitlePlacement::FRAME ? effective.maxTitleBytes
+                                                                                       : DialogOptions{}.maxTitleBytes;
+
+        if (effective.titlePlacement == DialogTitlePlacement::FRAME) {
+          const auto *caption = detail::Access::dialogHeadingSource(heading);
+
+          if (!caption) {
+            return std::unexpected(detail::error(parent, TreeError::INVALID_ARGUMENT));
+          }
+
+          TextLimits limits;
+
+          limits.max_input_bytes = effective.maxTitleBytes;
+
+          const auto title = caption->resolve(scene.widthPolicy(), limits);
+
+          if (!title) {
+            if (const auto *failure = std::get_if<TextError>(&title.error())) {
+              return std::unexpected(detail::textError(parent, *failure));
+            }
+
+            auto failure = detail::error(parent, TreeError::INVALID_ARGUMENT);
+
+            failure.resource = std::get<TextResourceError>(title.error());
+
+            return std::unexpected(failure);
+          }
+
+          frame->title = title->bytes();
+        }
+      }
+
       auto root = scene.emplace<Dialog>(parent, effective);
       if (!root) {
         return std::unexpected(root.error());
@@ -187,7 +230,8 @@ Description<Dialog> dialog(TextValue title, Body &&body, DialogOptions options =
       if (context.root == Node<Widget>{}) {
         context.root = *root;
       }
-      auto panel = detail::Access::dialogPanel(scene, *root, effective.frame);
+      auto panel = frame ? detail::Access::dialogPanel(scene, *root, std::move(*frame), effective.closeButton)
+                         : detail::Access::dialogPanel(scene, *root, effective.frame);
       if (!panel) {
         return std::unexpected(panel.error());
       }
@@ -197,9 +241,12 @@ Description<Dialog> dialog(TextValue title, Body &&body, DialogOptions options =
         return std::unexpected(column.error());
       }
       context.nodes.push_back(*column);
-      auto titleNode = detail::Access::mount(std::move(heading), scene, *column, context);
-      if (!titleNode) {
-        return std::unexpected(titleNode.error());
+      if (effective.titlePlacement == DialogTitlePlacement::HEADING) {
+        auto titleNode = detail::Access::mount(std::move(heading), scene, *column, context);
+
+        if (!titleNode) {
+          return std::unexpected(titleNode.error());
+        }
       }
       auto mounted = detail::Access::mount(std::move(content), scene, *column, context);
       if (!mounted) {

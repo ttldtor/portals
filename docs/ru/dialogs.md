@@ -8,13 +8,80 @@
 
 ## Настройка оформления {#dialogs-styling-reference-ru}
 
-Диалог состоит из частей: панель имеет цель `Border.dialog-panel`, кнопка закрытия — `Button.dialog-close`, стандартное содержимое — `Label.dialog-title` и `Column.dialog-body`. Настраивайте каждую цель отдельно. Панель использует стиль включённой или отключённой рамки; кнопки используют обычные состояния. `DialogOptions::frame` принимает `BorderOptions`: `glyphs` по умолчанию выбирает Unicode с резервом ASCII по ширине, `glyphSelection` — базовый набор, `maxPaintCells` по умолчанию равен 16384. Здесь нет полей `FrameOptions::pattern`, `sides`, `customGlyphs`; обычная панель диалога сохраняет одинарный контур и четыре стороны. Подпись заголовка и кнопка закрытия — отдельные контролы, а не декорация `FrameOptions::title`.
+Диалог состоит из частей: панель имеет цель `Border.dialog-panel`, кнопка
+закрытия — `Button.dialog-close`, контейнер содержимого — `Column.dialog-body`.
+В режиме по умолчанию `DialogTitlePlacement::HEADING` над содержимым также
+монтируется `Label.dialog-title`. Режим `DialogTitlePlacement::FRAME` помещает
+заголовок в верхнюю грань панели и убирает отдельную подпись вместе с её строкой.
+Каждую цель можно оформлять независимо. Панель использует стиль включённой или
+отключённой рамки; кнопки сохраняют обычные состояния.
+
+`DialogOptions::frame` сохраняет прежний тип `BorderOptions`: `glyphs` по умолчанию
+выбирает Unicode с резервом ASCII по ширине, `glyphSelection` — базовый набор,
+`maxPaintCells` по умолчанию равен 16384. Поле `DialogOptions::framePattern`
+выбирает рисунок нативной рамки; по умолчанию это `SINGLE`. У панели остаются все
+четыре стороны; произвольные `FrameOptions::sides` и `customGlyphs` не принимаются.
 
 Общие `foreground`, `background` (`#RRGGBB`), `bold`, `italic`, `underline` (`true` или `false`) и независимый от состояния `min-width` подчиняются [каскаду и ограничениям размеров](styling-guide.md). Панель поддерживает префиксы `frame-line-`, `frame-title-`, `frame-ends-` с этими пятью атрибутами; незаданные атрибуты наследуются от общего стиля. См. [оформление рамки](controls.md#frame-title-decoration-ru).
 
 ```pss
 Border.dialog-panel { frame-line-foreground: #62b4d7; }
 ```
+
+## Заголовок в скруглённой рамке {#dialogs-frame-heading-ru}
+
+Компактный заголовок можно выбрать без собственного заменителя диалога:
+
+```cpp
+DialogOptions appearance;
+appearance.titlePlacement = DialogTitlePlacement::FRAME;
+appearance.framePattern = FramePattern::ROUNDED;
+appearance.titleDecoration = TitleDecoration::SQUARE;
+
+auto layer = ui::dialog(reference, "Bookmarks", std::move(body), appearance);
+// Use layer in the enclosing overlayHost, with the same checked commands below.
+```
+
+При достаточном месте и подходящей полной политике ширины получится
+`╭─[ Bookmarks ]─…╮`. Unicode/ASCII fallback остаётся ответственностью рендерера
+рамки. Заголовок хранится как подготовленный владеющий текст и обрезается по целым
+графемам в доступном сегменте верхней грани. `titleAlignment` выбирает START,
+CENTER или END; `titleDecoration` использует существующие декорации примитивов.
+Видимая кнопка закрытия сначала резервирует свои реальные ячейки, поэтому её
+размещение START или END не перекрывает подпись. В очень маленькой панели
+обрезание сохраняет целые графемы и рамку. `maxTitleBytes` ограничивает полный
+заголовок FRAME, включая обрезанную часть; по умолчанию это 4096 байт. Для HEADING
+сохраняются прежние текстовые лимиты Label. Лимит непрозрачной панели по-прежнему
+учитывает всю выделенную площадь.
+
+Общую политику можно задать через настройки нативных контролов сцены:
+
+```cpp
+ui::SceneOptions options;
+ui::ControlSettings appearance;
+appearance.dialog.titlePlacement = DialogTitlePlacement::FRAME;
+appearance.dialog.frame.pattern = FramePattern::ROUNDED;
+appearance.dialog.frame.titleDecoration = TitleDecoration::SQUARE;
+
+for (const auto *type : {"Dialog", "ThemeSelector"})
+  options.controls.defaults(type, appearance);
+// Pass options to ui::scene(description, options) or ui::scene(factory, options).
+```
+
+Файловый диалог собирается из нативного Dialog и использует его defaults.
+ThemeSelector сохраняет собственные настройки канонического типа и намеренно
+не наследует внешнюю геометрию или политику ввода Dialog. Одинаковая регистрация
+оформления для обоих типов обеспечивает единый вид, сохраняя эту границу.
+Переопределения экземпляра через `.settings()` остаются доступны. Ресурсы
+конфигурации предоставляют те же `dialog.titlePlacement` и
+`dialog.frame.pattern`, `titleDecoration`, `titleAlignment`, `maxTitleBytes`
+через поддерживаемую схему контрола.
+
+Префиксы `frame-title-*` оформляют заголовок в верхней грани, `frame-ends-*` —
+его скобки. Стили `Label.dialog-title` применяются только в HEADING. Тень относится
+к `Border.dialog-panel` и следует за непрозрачной панелью, а не за полноэкранным
+корнем Dialog. Выбор положения заголовка меняет выделение строки содержимого,
+сохраняя существующие механизмы модального фокуса, ввода и закрытия.
 
 Контейнер наложений объединяет основное содержимое и зарегистрированные
 диалоги в одном дереве сцены. Открытие меняет видимость, доступность ввода и фокус.

@@ -5478,7 +5478,22 @@ TEST_CASE("ThemeSelector canonical binding keeps old registrations and rejects w
   };
   const auto canonical = ui::controlPropertySchema("ThemeSelector");
 
-  REQUIRE(canonical.size() == 25);
+  REQUIRE(canonical.size() == 30);
+  constexpr std::array<std::pair<std::string_view, ui::ControlPropertyKind>, 5> FRAME_KEYS{
+    {{"dialog.titlePlacement", ui::ControlPropertyKind::ENUMERATION},
+     {"dialog.frame.pattern", ui::ControlPropertyKind::ENUMERATION},
+     {"dialog.frame.titleDecoration", ui::ControlPropertyKind::ENUMERATION},
+     {"dialog.frame.titleAlignment", ui::ControlPropertyKind::ENUMERATION},
+     {"dialog.frame.maxTitleBytes", ui::ControlPropertyKind::UNSIGNED_INTEGER}}};
+
+  for (std::size_t index = 0; index < FRAME_KEYS.size(); ++index) {
+    const auto &[path, kind] = FRAME_KEYS[index];
+    const auto &descriptor = canonical[canonical.size() - FRAME_KEYS.size() + index];
+
+    CHECK(std::ranges::count(canonical, path, &ui::ControlPropertyDescriptor::path) == 1);
+    CHECK(descriptor.path == path);
+    CHECK(descriptor.kind == kind);
+  }
   REQUIRE(registry.add<Dialog>("Old", plain, {}));
   REQUIRE(registry.add<Dialog>("Selected", plain, canonical));
   std::vector<ui::ControlPropertyDescriptor> copy(canonical.begin(), canonical.end());

@@ -400,6 +400,9 @@ Space и нажатие мыши сохраняют тип. Отпускание
 | `dialog.maximumPanelSize.width/height`, `dialog.viewportMargin`, `dialog.anchorGap` | Положительные пределы панели `int32_t` и неотрицательные отступ/зазор, в ячейках. Размеры не сужают структурный корень Dialog. | `60×20`, `1`, `1`. |
 | `dialog.closeButton.enabled/placement/focusable` | Необязательный трёхъячеечный `[x]` на верхней границе, `START` или `END`; необязательный фокус через Tab. | `false`, `END`, `false`. |
 | `dialog.closeOnEscape`, `dialog.frame.glyphs/maxPaintCells` | Разрешение отмены через Esc; символы `UNICODE`/`ASCII` и положительный бюджет непрозрачной панели. Рамка остаётся обязательной. | `true`, `UNICODE`, `16384`. |
+| `dialog.titlePlacement` | `HEADING` сохраняет прежнюю строку заголовка; `FRAME` переносит owning-текст в верхнее ребро и убирает эту строку. | `HEADING`. |
+| `dialog.frame.pattern` | Штатный рисунок обязательной рамки: `SINGLE`/`PLAIN`, `ROUNDED`, `DOUBLE`, `HEAVY` или `ASCII`. Прежний fallback по политике ширины сохраняется. | `SINGLE`. |
+| `dialog.frame.titleDecoration/titleAlignment/maxTitleBytes` | Прежние концы заголовка primitive-рамки, выравнивание `START`/`CENTER`/`END` в свободном сегменте и положительная граница полных байтов заголовка для `FRAME`. Клетки Close резервируются до clipping. | `NONE`, `START`, `4096`. |
 | `body` | Владеющее пояснение MessageBox; `.body(...)` / `ui::body(...)` применяются к настоящему native message recipe. | Фактическое пояснение захваченной фабрики. |
 | `message.labels.acknowledge/confirm/save/discard/cancel/yes/no` | Владеющие текстовые выражения. Разрешаются только активные действия; подписи должны быть непустыми и однострочными. | `OK`, `Continue`, `Save`, `Discard`, `Cancel`, `Yes`, `No`. |
 | `message.buttons`, `message.order.first/second/third` | Стандартный набор и необязательные позиции в точной перестановке его активных ответов. | Захваченные набор и порядок; см. [наборы диалогов](dialogs.md). |

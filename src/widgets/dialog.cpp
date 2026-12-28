@@ -133,6 +133,15 @@ std::expected<void, TreeError> Dialog::validate(DialogOptions options) {
     return std::unexpected(TreeError::INVALID_ARGUMENT);
   }
 
+  if ((options.titlePlacement != DialogTitlePlacement::HEADING &&
+       options.titlePlacement != DialogTitlePlacement::FRAME) ||
+      options.framePattern < FramePattern::SINGLE || options.framePattern > FramePattern::ASCII ||
+      options.titleDecoration < TitleDecoration::NONE || options.titleDecoration > TitleDecoration::PROFILE ||
+      options.titleAlignment < FrameTitleAlignment::START || options.titleAlignment > FrameTitleAlignment::END ||
+      (options.titlePlacement == DialogTitlePlacement::FRAME && options.maxTitleBytes == 0)) {
+    return std::unexpected(TreeError::INVALID_ARGUMENT);
+  }
+
   return Border::validate(options.frame);
 }
 
@@ -335,6 +344,11 @@ DialogPanel::DialogPanel(WidthPolicy width, BorderOptions options, ControlStyle 
     : Border(width, options, style), options_(options) {
 }
 
+DialogPanel::DialogPanel(WidthPolicy width, FrameOptions options, DialogCloseOptions close, ControlStyle style)
+    : Border(width, options, style, {}, std::in_place), options_(options.border), close_(close),
+      frameTitle_(!options.title.empty()) {
+}
+
 std::expected<void, TreeError> DialogPanel::arrange(CellRect local) {
   const auto result = Border::arrange(local);
 
@@ -361,7 +375,23 @@ std::expected<void, TreeError> DialogPanel::paint(PaintContext &context) {
 
   OpaqueBorderSink sink(context, bounds_);
 
-  return Border::paint(sink);
+  if (!frameTitle_) {
+    return Border::paint(sink);
+  }
+
+  constexpr std::int32_t TITLE_LINE_INSET = 1;
+  std::array<CellRect, 1> reserved;
+  std::size_t count{};
+
+  if (close_.enabled && size.width >= DIALOG_CLOSE_MIN_PANEL_WIDTH && size.height > 0) {
+    const auto x = close_.placement == DialogClosePlacement::START
+                     ? DIALOG_CLOSE_CORNER_INSET
+                     : size.width - DIALOG_CLOSE_SIZE.width - DIALOG_CLOSE_CORNER_INSET;
+
+    reserved[count++] = *CellRect::from({x, 0}, DIALOG_CLOSE_SIZE);
+  }
+
+  return paintReservedTitle(sink, std::span(reserved).first(count), TITLE_LINE_INSET);
 }
 } // namespace detail
 } // namespace portals

@@ -249,6 +249,43 @@ std::expected<Node<Widget>, ManagedError> ManagedScene::makeDialogPanel(Node<Dia
   }
 }
 
+std::expected<Node<Widget>, ManagedError> ManagedScene::makeDialogPanel(Node<Dialog> node, FrameOptions options,
+                                                                        DialogCloseOptions close) {
+  auto scope = focusScope(node);
+  if (!scope) {
+    return std::unexpected(scope.error());
+  }
+  auto panel = emplace<detail::DialogPanel>(node, widthPolicy(), std::move(options), close);
+  if (!panel) {
+    return std::unexpected(panel.error());
+  }
+  std::expected<void, TreeError> validation;
+  const auto prepared = app_.tree().read(*panel, [&](const detail::DialogPanel &value) {
+    validation = value.preparation();
+  });
+
+  if (!prepared) {
+    return rollback(*panel, prepared.error());
+  }
+
+  if (!validation) {
+    return rollback(*panel, validation.error());
+  }
+
+  try {
+    auto entry = find(*panel);
+    entry->target = std::make_shared<StyleTarget>(StyleTarget{.type = "Border", .classes = {"dialog-panel"}});
+    entry->sync = [this, node = Node<Border>(*panel)](Node<Widget> focused) {
+      return syncBorder(app_.tree(), node, focused);
+    };
+    entry->stylePending = true;
+    stylesDirty_ = true;
+    return Node<Widget>(*panel);
+  } catch (const std::bad_alloc &) {
+    return rollback(*panel, TreeError::NO_MEMORY);
+  }
+}
+
 std::expected<void, ManagedError> ManagedScene::dialog(Node<Dialog> node, Node<Widget> panel, Node<Widget> body) {
   auto allowed = boundary(ManagedPhase::BIND, node);
   if (!allowed) {

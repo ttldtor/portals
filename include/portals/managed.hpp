@@ -2403,6 +2403,8 @@ private:
   bool modalDialogInput();
   void retireDialogs() noexcept;
   std::expected<Node<Widget>, ManagedError> makeDialogPanel(Node<Dialog> node, BorderOptions options);
+  std::expected<Node<Widget>, ManagedError> makeDialogPanel(Node<Dialog> node, FrameOptions options,
+                                                            DialogCloseOptions close);
   std::expected<Node<Column>, ManagedError> makeDialogContent(Node<Widget> parent, LinearOptions options);
   std::expected<void, ManagedError> installDialogClose(const std::shared_ptr<detail::DialogRecord> &record);
   std::expected<void, ManagedError>

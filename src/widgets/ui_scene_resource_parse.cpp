@@ -444,13 +444,13 @@ private:
     if (path == "mode") {
       return &MODE;
     }
-    for (const auto type : {"FindBar",      "FormField",  "Password",      "LineEdit",      "MaskedInput", "TextArea",
-                            "ComboBox",     "DropDown",   "CheckBox",      "Switch",        "RadioGroup",
-                            "Slider",       "SpinBox",    "VBox",          "Button",        "Border",
-                            "Gauge",        "Spinner",    "ScrollArea",    "ScrollBar",     "DocumentView",
-                            "LogView",      "Overlay",    "HelpView",      "KeyHints",      "VirtualList",
-                            "VirtualTable", "StatusBar",  "Chart",         "DataStateView", "OverlayHost",
-                            "Dialog",       "MessageBox", "Notifications", "ThemeSelector", "ThemeSelectorCatalog"}) {
+    for (const auto type :
+         {"FindBar",     "FormField",   "Password",     "LineEdit",      "MaskedInput",   "TextArea",
+          "ComboBox",    "DropDown",    "CheckBox",     "Switch",        "RadioGroup",    "Slider",
+          "SpinBox",     "VBox",        "Button",       "Border",        "Gauge",         "Spinner",
+          "ScrollArea",  "ScrollBar",   "DocumentView", "LogView",       "Overlay",       "HelpView",
+          "KeyHints",    "VirtualList", "VirtualTable", "StatusBar",     "Chart",         "DataStateView",
+          "OverlayHost", "Dialog",      "MessageBox",   "Notifications", "ThemeSelector", "ThemeSelectorCatalog"}) {
       const auto schema = controlPropertySchema(type);
       const auto found = std::ranges::find(schema, path, &ControlPropertyDescriptor::path);
 
@@ -984,6 +984,16 @@ private:
         settings.dialog.placement = static_cast<DialogPlacement>(index);
       } else if (path == "dialog.frame.glyphs") {
         settings.dialog.frame.glyphs = static_cast<PrimitiveGlyphs>(index);
+      } else if (path == "dialog.titlePlacement") {
+        settings.dialog.titlePlacement = static_cast<DialogTitlePlacement>(index);
+      } else if (path == "dialog.frame.pattern") {
+        constexpr std::array PATTERNS{FramePattern::SINGLE, FramePattern::SINGLE, FramePattern::ROUNDED,
+                                      FramePattern::DOUBLE, FramePattern::HEAVY,  FramePattern::ASCII};
+        settings.dialog.frame.pattern = PATTERNS[static_cast<std::size_t>(index)];
+      } else if (path == "dialog.frame.titleDecoration") {
+        settings.dialog.frame.titleDecoration = static_cast<TitleDecoration>(index);
+      } else if (path == "dialog.frame.titleAlignment") {
+        settings.dialog.frame.titleAlignment = static_cast<FrameTitleAlignment>(index);
       } else if (path == "chartGlyphSet") {
         settings.chartGlyphSet = static_cast<ChartGlyphSet>(index);
       } else if (path == "searchStrategy") {
@@ -1119,6 +1129,8 @@ private:
       settings.dialog.anchorGap = static_cast<std::int32_t>(*value);
     } else if (path == "dialog.frame.maxPaintCells") {
       settings.dialog.frame.maxPaintCells = *value;
+    } else if (path == "dialog.frame.maxTitleBytes") {
+      settings.dialog.frame.maxTitleBytes = *value;
     } else if (path == "width") {
       settings.width = static_cast<std::int32_t>(*value);
     } else if (path == "height") {

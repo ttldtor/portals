@@ -6,22 +6,31 @@ namespace {
 constexpr std::size_t MAX_FAILURE_POINTS = 4096;
 
 auto recipe(ui::Ref<OverlayHost> host, ui::Ref<Button> opener, ui::Ref<Dialog> first, ui::Ref<Button> inside,
-            ui::Ref<Dialog> second) {
+            ui::Ref<Dialog> second, DialogTitlePlacement placement = DialogTitlePlacement::HEADING) {
+  DialogOptions options;
+
+  options.titlePlacement = placement;
+  if (placement == DialogTitlePlacement::FRAME) {
+    options.framePattern = FramePattern::ROUNDED;
+    options.titleDecoration = TitleDecoration::SQUARE;
+  }
+
   return ui::overlayHost(host, ui::button("Background").reference(opener).onClick([] {
   }),
                          ui::dialog(first, "First", ui::button("Accept").reference(inside).onClick([] {
-                         })),
-                         ui::dialog(second, "Second", ui::label("Retained")));
+                         }),
+                                    options),
+                         ui::dialog(second, "Second", ui::label("Retained"), options));
 }
 
-void mountRollback() {
+void mountRollback(DialogTitlePlacement placement = DialogTitlePlacement::HEADING) {
   std::size_t failures{};
   for (std::size_t point = 0; point != MAX_FAILURE_POINTS; ++point) {
     Fixture f;
     ui::Ref<OverlayHost> host;
     ui::Ref<Button> opener, inside;
     ui::Ref<Dialog> first, second;
-    auto description = recipe(host, opener, first, inside, second);
+    auto description = recipe(host, opener, first, inside, second, placement);
     allocationTest::remaining = static_cast<std::ptrdiff_t>(point);
     auto result = ui::mount(*f.scene, std::move(description));
     allocationTest::remaining = -1;
@@ -36,7 +45,7 @@ void mountRollback() {
           "failed mount publishes no Ref");
     check(take(f.app->tree().inspect(f.scene->root())).children.empty(), "failed cold graph leaves no subtree");
     // A failed attempt must not occupy the single-host/router budget.
-    take(ui::mount(*f.scene, recipe(host, opener, first, inside, second)));
+    take(ui::mount(*f.scene, recipe(host, opener, first, inside, second, placement)));
   }
   check(false, "mount allocation sweep reached fixture bound");
 }
@@ -152,6 +161,7 @@ void owningCommandTransport() {
 int main() {
   try {
     mountRollback();
+    mountRollback(DialogTitlePlacement::FRAME);
     runtimePublication(false);
     runtimePublication(true);
     owningCommandTransport();

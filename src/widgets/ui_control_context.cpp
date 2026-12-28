@@ -67,6 +67,7 @@ constexpr std::array<std::string_view, 7> MESSAGE_CHOICE_NAMES{"ACKNOWLEDGE", "C
 constexpr std::array<std::string_view, 6> DIALOG_BUTTON_NAMES{
   "OK", "OK_CANCEL", "YES_NO", "YES_NO_CANCEL", "CONFIRM_CANCEL", "SAVE_DISCARD_CANCEL"};
 constexpr std::array<std::string_view, 2> CLOSE_PLACEMENT_NAMES{"START", "END"};
+constexpr std::array<std::string_view, 2> DIALOG_TITLE_PLACEMENT_NAMES{"HEADING", "FRAME"};
 constexpr std::array<std::string_view, 2> DIALOG_MODE_NAMES{"MODAL", "NON_MODAL"};
 constexpr std::array<std::string_view, 3> DIALOG_PLACEMENT_NAMES{"CENTER", "BELOW_START", "ABOVE_START"};
 constexpr std::array<std::string_view, 4> CHART_MODE_NAMES{"LINE", "CANDLES", "BARS", "OHLC"};
@@ -367,7 +368,12 @@ constexpr std::array<ControlPropertyDescriptor, detail::CONTROL_PROPERTY_COUNT> 
    {"glyphs.track", Kind::LITERAL_STRING, 2, {}},
    {"glyphs.fill", Kind::LITERAL_STRING, 2, {}},
    {"glyphs.thumb", Kind::LITERAL_STRING, 2, {}},
-   {"mask", Kind::LITERAL_STRING, 1, {}}}};
+   {"mask", Kind::LITERAL_STRING, 1, {}},
+   {"dialog.titlePlacement", Kind::ENUMERATION, 2, DIALOG_TITLE_PLACEMENT_NAMES},
+   {"dialog.frame.pattern", Kind::ENUMERATION, 3, FRAME_PATTERN_NAMES},
+   {"dialog.frame.titleDecoration", Kind::ENUMERATION, 3, TITLE_DECORATION_NAMES},
+   {"dialog.frame.titleAlignment", Kind::ENUMERATION, 3, FRAME_TITLE_ALIGNMENT_NAMES},
+   {"dialog.frame.maxTitleBytes", Kind::UNSIGNED_INTEGER, 3, {}}}};
 static_assert(std::ranges::all_of(PROPERTIES, [](const auto &property) {
   return !property.path.empty();
 }));
@@ -412,7 +418,8 @@ constexpr Mask VIRTUAL_TABLE_MASK = VIRTUAL_LIST_MASK | propertyMask(71, 72, 73)
 constexpr Mask CHART_MASK = SIZE_MASK | propertyMask(74, 75, 76, 77, 78, 79);
 constexpr Mask DATA_STATE_MASK = SIZE_MASK | propertyMask(80, 81, 82, 83, 84, 85, 86, 87, 88, 89);
 constexpr Mask OVERLAY_HOST_MASK = SIZE_MASK | propertyMask(90);
-constexpr Mask DIALOG_MASK = propertyMask(91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 180, 181, 182);
+constexpr Mask DIALOG_MASK =
+  propertyMask(91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 180, 181, 182, 286, 287, 288, 289, 290);
 constexpr Mask MESSAGE_MASK = DIALOG_MASK | propertyMask(101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112,
                                                          113, 114, 183, 184, 185, 186, 187, 188);
 constexpr Mask NOTIFICATION_MASK =
@@ -424,7 +431,7 @@ constexpr Mask THEME_CATALOG_MASK =
 constexpr Mask POSITIVE_UNSIGNED_MASK = propertyMask(
   3, 17, 18, 26, 27, 28, PAINT_LIMIT_PROPERTY, 45, 55, 59, 71, 72, 73, 83, 90, 100, 110, 111, 112, 113, 114, 115, 116,
   124, 125, 126, 127, 128, 129, 130, 137, 138, 139, 140, 143, 144, 145, 146, 147, 148, 149, 150, 151, 155, 156, 157,
-  158, 172, 195, 201, 202, 203, 206, 221, 225, 226, 227, 228, 232, 233, 253, 254, SLIDER_PAGE_STEPS_PROPERTY);
+  158, 172, 195, 201, 202, 203, 206, 221, 225, 226, 227, 228, 232, 233, 253, 254, SLIDER_PAGE_STEPS_PROPERTY, 290);
 constexpr Mask RADIO_MASK = SIZE_MASK | propertyMask(8, 259, 260, RADIO_SELECTION_MODE_PROPERTY);
 constexpr Mask CHECK_MASK = SIZE_MASK | TEXT_MASK | propertyMask(5, 6);
 constexpr Mask SWITCH_MASK = CHECK_MASK | propertyMask(8);
@@ -542,16 +549,18 @@ constexpr auto DATA_STATE_SCHEMA = withFrame(std::to_array(
    PROPERTIES[84], PROPERTIES[85], PROPERTIES[86], PROPERTIES[87], PROPERTIES[88], PROPERTIES[89]}));
 constexpr auto OVERLAY_HOST_SCHEMA =
   withFrame(std::to_array({PROPERTIES[1], PROPERTIES[2], PROPERTIES[3], PROPERTIES[90]}));
-constexpr auto DIALOG_SCHEMA = std::to_array(
-  {PROPERTIES[91], PROPERTIES[92], PROPERTIES[93], PROPERTIES[94], PROPERTIES[95], PROPERTIES[96], PROPERTIES[97],
-   PROPERTIES[98], PROPERTIES[99], PROPERTIES[100], PROPERTIES[180], PROPERTIES[181], PROPERTIES[182]});
+constexpr auto DIALOG_SCHEMA =
+  std::to_array({PROPERTIES[91], PROPERTIES[92], PROPERTIES[93], PROPERTIES[94], PROPERTIES[95], PROPERTIES[96],
+                 PROPERTIES[97], PROPERTIES[98], PROPERTIES[99], PROPERTIES[100], PROPERTIES[180], PROPERTIES[181],
+                 PROPERTIES[182], PROPERTIES[286], PROPERTIES[287], PROPERTIES[288], PROPERTIES[289], PROPERTIES[290]});
 constexpr auto MESSAGE_SCHEMA =
   std::to_array({PROPERTIES[91],  PROPERTIES[92],  PROPERTIES[93],  PROPERTIES[94],  PROPERTIES[95],  PROPERTIES[96],
                  PROPERTIES[97],  PROPERTIES[98],  PROPERTIES[99],  PROPERTIES[100], PROPERTIES[101], PROPERTIES[102],
                  PROPERTIES[103], PROPERTIES[104], PROPERTIES[105], PROPERTIES[106], PROPERTIES[107], PROPERTIES[108],
                  PROPERTIES[109], PROPERTIES[110], PROPERTIES[111], PROPERTIES[112], PROPERTIES[113], PROPERTIES[114],
                  PROPERTIES[180], PROPERTIES[181], PROPERTIES[182], PROPERTIES[183], PROPERTIES[184], PROPERTIES[185],
-                 PROPERTIES[186], PROPERTIES[187], PROPERTIES[188]});
+                 PROPERTIES[186], PROPERTIES[187], PROPERTIES[188], PROPERTIES[286], PROPERTIES[287], PROPERTIES[288],
+                 PROPERTIES[289], PROPERTIES[290]});
 constexpr auto NOTIFICATION_SCHEMA =
   withFrame(std::to_array({PROPERTIES[1],   PROPERTIES[2],   PROPERTIES[3],   PROPERTIES[22],  PROPERTIES[23],
                            PROPERTIES[24],  PROPERTIES[25],  PROPERTIES[56],  PROPERTIES[57],  PROPERTIES[115],
@@ -559,11 +568,11 @@ constexpr auto NOTIFICATION_SCHEMA =
                            PROPERTIES[121], PROPERTIES[122], PROPERTIES[123], PROPERTIES[124], PROPERTIES[125],
                            PROPERTIES[126], PROPERTIES[127], PROPERTIES[128], PROPERTIES[129], PROPERTIES[130]}));
 constexpr auto THEME_SELECTOR_SCHEMA =
-  std::to_array({PROPERTIES[91],  PROPERTIES[92],  PROPERTIES[93],  PROPERTIES[94],  PROPERTIES[95],
-                 PROPERTIES[96],  PROPERTIES[97],  PROPERTIES[98],  PROPERTIES[99],  PROPERTIES[100],
-                 PROPERTIES[131], PROPERTIES[132], PROPERTIES[133], PROPERTIES[134], PROPERTIES[135],
-                 PROPERTIES[136], PROPERTIES[137], PROPERTIES[138], PROPERTIES[139], PROPERTIES[140],
-                 PROPERTIES[141], PROPERTIES[142], PROPERTIES[180], PROPERTIES[181], PROPERTIES[182]});
+  std::to_array({PROPERTIES[91],  PROPERTIES[92],  PROPERTIES[93],  PROPERTIES[94],  PROPERTIES[95],  PROPERTIES[96],
+                 PROPERTIES[97],  PROPERTIES[98],  PROPERTIES[99],  PROPERTIES[100], PROPERTIES[131], PROPERTIES[132],
+                 PROPERTIES[133], PROPERTIES[134], PROPERTIES[135], PROPERTIES[136], PROPERTIES[137], PROPERTIES[138],
+                 PROPERTIES[139], PROPERTIES[140], PROPERTIES[141], PROPERTIES[142], PROPERTIES[180], PROPERTIES[181],
+                 PROPERTIES[182], PROPERTIES[286], PROPERTIES[287], PROPERTIES[288], PROPERTIES[289], PROPERTIES[290]});
 constexpr auto THEME_CATALOG_SCHEMA =
   std::to_array({PROPERTIES[91],  PROPERTIES[92],  PROPERTIES[93],  PROPERTIES[94],  PROPERTIES[95],  PROPERTIES[96],
                  PROPERTIES[97],  PROPERTIES[98],  PROPERTIES[99],  PROPERTIES[100], PROPERTIES[131], PROPERTIES[132],
@@ -571,14 +580,15 @@ constexpr auto THEME_CATALOG_SCHEMA =
                  PROPERTIES[139], PROPERTIES[140], PROPERTIES[141], PROPERTIES[142], PROPERTIES[143], PROPERTIES[144],
                  PROPERTIES[145], PROPERTIES[146], PROPERTIES[147], PROPERTIES[148], PROPERTIES[149], PROPERTIES[150],
                  PROPERTIES[151], PROPERTIES[152], PROPERTIES[153], PROPERTIES[154], PROPERTIES[155], PROPERTIES[156],
-                 PROPERTIES[157], PROPERTIES[158], PROPERTIES[180], PROPERTIES[181], PROPERTIES[182]});
+                 PROPERTIES[157], PROPERTIES[158], PROPERTIES[180], PROPERTIES[181], PROPERTIES[182], PROPERTIES[286],
+                 PROPERTIES[287], PROPERTIES[288], PROPERTIES[289], PROPERTIES[290]});
 constexpr auto EDIT_SCHEMA = withFrame(
   std::to_array({PROPERTIES[0], PROPERTIES[1], PROPERTIES[2], PROPERTIES[3], PROPERTIES[7], PROPERTIES[8],
                  PROPERTIES[9], PROPERTIES[10], PROPERTIES[11], PROPERTIES[12], PROPERTIES[13], PROPERTIES[14],
                  PROPERTIES[15], PROPERTIES[16], PROPERTIES[33], PROPERTIES[34], PROPERTIES[35], PROPERTIES[36]}));
-constexpr auto TEXT_AREA_SCHEMA = withFrame(std::to_array({PROPERTIES[0], PROPERTIES[1], PROPERTIES[2],
-  PROPERTIES[3], PROPERTIES[8], PROPERTIES[12], PROPERTIES[13], PROPERTIES[14], PROPERTIES[15],
-  PROPERTIES[16], PROPERTIES[33], PROPERTIES[34], PROPERTIES[35], PROPERTIES[36]}));
+constexpr auto TEXT_AREA_SCHEMA = withFrame(std::to_array(
+  {PROPERTIES[0], PROPERTIES[1], PROPERTIES[2], PROPERTIES[3], PROPERTIES[8], PROPERTIES[12], PROPERTIES[13],
+   PROPERTIES[14], PROPERTIES[15], PROPERTIES[16], PROPERTIES[33], PROPERTIES[34], PROPERTIES[35], PROPERTIES[36]}));
 constexpr auto SPIN_BOX_SCHEMA = [] {
   std::array<ControlPropertyDescriptor, EDIT_SCHEMA.size() + 6> schema{};
   std::ranges::copy(EDIT_SCHEMA, schema.begin());
@@ -691,7 +701,8 @@ bool builtin(std::string_view name) noexcept {
   return name == "Spacer" || name == "Spacing" || name == "VBox" || name == "HBox" || name == "Label" ||
          name == "Switch" || name == "Button" || name == "CheckBox" || name == "LineEdit" || name == "ThreeState" ||
          name == "Password" || name == "FormField" || name == "FindBar" || name == "ComboBox" || name == "DropDown" ||
-         name == "StatusBar" || name == "RadioGroup" || name == "Slider" || name == "SpinBox" || name == "MaskedInput" || name == "TextArea";
+         name == "StatusBar" || name == "RadioGroup" || name == "Slider" || name == "SpinBox" ||
+         name == "MaskedInput" || name == "TextArea";
 }
 
 Mask builtinMask(std::string_view name) noexcept {
@@ -1152,9 +1163,17 @@ ControlContextError exceptionError() noexcept {
 
 #define PORTALS_MASK_LEAVES(X) X(mask, 285)
 
+#define PORTALS_DIALOG_FRAME_LEAVES(X)                                                                                 \
+  X(dialog.titlePlacement, 286)                                                                                        \
+  X(dialog.frame.pattern, 287)                                                                                         \
+  X(dialog.frame.titleDecoration, 288)                                                                                 \
+  X(dialog.frame.titleAlignment, 289)                                                                                  \
+  X(dialog.frame.maxTitleBytes, 290)
+
 #define LEAF_INDEX(field, index) index,
-constexpr auto LEAF_INDICES = std::to_array<std::size_t>({PORTALS_CONTROL_LEAVES(LEAF_INDEX) PORTALS_DOCUMENT_LEAVES(
-  LEAF_INDEX) PORTALS_SLIDER_LEAVES(LEAF_INDEX) PORTALS_MASK_LEAVES(LEAF_INDEX)});
+constexpr auto LEAF_INDICES = std::to_array<std::size_t>(
+  {PORTALS_CONTROL_LEAVES(LEAF_INDEX) PORTALS_DOCUMENT_LEAVES(LEAF_INDEX) PORTALS_SLIDER_LEAVES(LEAF_INDEX)
+     PORTALS_MASK_LEAVES(LEAF_INDEX) PORTALS_DIALOG_FRAME_LEAVES(LEAF_INDEX)});
 #undef LEAF_INDEX
 static_assert(LEAF_INDICES.size() == detail::CONTROL_PROPERTY_COUNT);
 static_assert([] {
@@ -1171,7 +1190,7 @@ template <class Visitor> void visitLeaves(const ControlSettings &settings, Visit
 #define VISIT(field, index) visitor(index, settings.field);
   PORTALS_CONTROL_LEAVES(VISIT)
   PORTALS_DOCUMENT_LEAVES(VISIT)
-  PORTALS_SLIDER_LEAVES(VISIT) PORTALS_MASK_LEAVES(VISIT)
+  PORTALS_SLIDER_LEAVES(VISIT) PORTALS_MASK_LEAVES(VISIT) PORTALS_DIALOG_FRAME_LEAVES(VISIT)
 #undef VISIT
 }
 
@@ -1266,6 +1285,7 @@ void merge(ControlSettings &target, const ControlSettings &patch) {
   PORTALS_CONTROL_LEAVES(ASSIGN)
   PORTALS_SLIDER_LEAVES(ASSIGN)
   PORTALS_MASK_LEAVES(ASSIGN)
+  PORTALS_DIALOG_FRAME_LEAVES(ASSIGN)
 #undef ASSIGN
   if (patch.document) {
     auto document = std::make_shared<ControlDocumentSettings>(target.documentSettings());
@@ -1340,6 +1360,8 @@ template <class T> bool validValue(const T &value, std::size_t index) noexcept {
     return detail::dialogButtonPreset(value).has_value();
   } else if constexpr (std::same_as<T, DialogClosePlacement>) {
     return value == DialogClosePlacement::START || value == DialogClosePlacement::END;
+  } else if constexpr (std::same_as<T, DialogTitlePlacement>) {
+    return value == DialogTitlePlacement::HEADING || value == DialogTitlePlacement::FRAME;
   } else if constexpr (std::same_as<T, DialogMode>) {
     return value == DialogMode::MODAL || value == DialogMode::NON_MODAL;
   } else if constexpr (std::same_as<T, DialogPlacement>) {
@@ -1348,7 +1370,8 @@ template <class T> bool validValue(const T &value, std::size_t index) noexcept {
   } else if constexpr (std::same_as<T, DataContentPolicy>) {
     return value == DataContentPolicy::KEEP_BODY || value == DataContentPolicy::REPLACE;
   } else if constexpr (std::same_as<T, ChartMode>) {
-    return value == ChartMode::LINE || value == ChartMode::CANDLES || value == ChartMode::BARS || value == ChartMode::OHLC;
+    return value == ChartMode::LINE || value == ChartMode::CANDLES || value == ChartMode::BARS ||
+           value == ChartMode::OHLC;
   } else if constexpr (std::same_as<T, ChartGlyphSet>) {
     return value == ChartGlyphSet::ASCII || value == ChartGlyphSet::BOX_DRAWING || value == ChartGlyphSet::BLOCKS;
   } else if constexpr (std::same_as<T, ScrollAxis>) {
@@ -1562,6 +1585,7 @@ void mergeRecipeControlSettings(ControlSettings &target, const ControlSettings &
   PORTALS_CONTROL_COMPOSITE_LEAVES(ASSIGN_RECIPE)
   PORTALS_SLIDER_LEAVES(ASSIGN_RECIPE)
   PORTALS_MASK_LEAVES(ASSIGN_RECIPE)
+  PORTALS_DIALOG_FRAME_LEAVES(ASSIGN_RECIPE)
 #undef ASSIGN_RECIPE
 
   if (patch.document) {
@@ -1604,6 +1628,7 @@ void mergeRecipeControlSettings(ControlSettings &target, const ControlSettings &
 #undef PORTALS_CONTROL_SCROLLBAR_LEAVES
 #undef PORTALS_SLIDER_LEAVES
 #undef PORTALS_MASK_LEAVES
+#undef PORTALS_DIALOG_FRAME_LEAVES
 
 void applyFluentControlOrigins(ControlSettings &patch, const ControlSettings &previous) {
   if (previous.origin || !previous.origins.empty()) {
@@ -1895,7 +1920,12 @@ void applyFluentControlOrigins(ControlSettings &patch, const ControlSettings &pr
       std::pair<std::string_view, bool>{"message.order.second", patch.message.order.second.has_value()},
       std::pair<std::string_view, bool>{"message.order.third", patch.message.order.third.has_value()},
       std::pair<std::string_view, bool>{"dialog.frame.glyphs", patch.dialog.frame.glyphs.has_value()},
-      std::pair<std::string_view, bool>{"dialog.frame.maxPaintCells", patch.dialog.frame.maxPaintCells.has_value()}};
+      std::pair<std::string_view, bool>{"dialog.frame.maxPaintCells", patch.dialog.frame.maxPaintCells.has_value()},
+      std::pair<std::string_view, bool>{"dialog.titlePlacement", patch.dialog.titlePlacement.has_value()},
+      std::pair<std::string_view, bool>{"dialog.frame.pattern", patch.dialog.frame.pattern.has_value()},
+      std::pair<std::string_view, bool>{"dialog.frame.titleDecoration", patch.dialog.frame.titleDecoration.has_value()},
+      std::pair<std::string_view, bool>{"dialog.frame.titleAlignment", patch.dialog.frame.titleAlignment.has_value()},
+      std::pair<std::string_view, bool>{"dialog.frame.maxTitleBytes", patch.dialog.frame.maxTitleBytes.has_value()}};
 
     for (const auto &[path, present] : fields) {
       if (!present) {

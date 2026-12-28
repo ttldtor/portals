@@ -3516,6 +3516,18 @@ inline void Access::preparedDialogHeading(Description<Label> &description, const
   }
 }
 
+inline const TextValue *Access::dialogHeadingSource(const Description<Label> &description) noexcept {
+  if (!description.state_) {
+    return nullptr;
+  }
+
+  const auto &state = *description.state_;
+
+  return state.controlPatch.text       ? &*state.controlPatch.text
+         : state.controlArguments.text ? &*state.controlArguments.text
+                                       : nullptr;
+}
+
 template <class T> void Access::preparedThemeSelectorCaption(Description<T> &description, const TextValue &caption) {
   static_assert(std::same_as<T, Label> || std::same_as<T, Button>);
   ControlSettings settings;

@@ -1,11 +1,13 @@
 // Copyright (c) 2026 ttldtor.
 // SPDX-License-Identifier: BSL-1.0
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
+#include "../src/widgets/dialog_detail.hpp"
 #include "../src/widgets/frame_text.hpp"
 #include "../src/widgets/glyph_profiles.hpp"
 #include "../src/widgets/scroll_controls_state.hpp"
 #include <doctest.h>
 #include <portals/ui.hpp>
+#include <portals/ui_file_dialog.hpp>
 #include <portals/ui_style.hpp>
 
 #include <algorithm>
@@ -68,8 +70,12 @@ void layout(ManagedScene &scene, Application &app, CellSize size = {30, 12}) {
 }
 
 struct Fixture {
-  std::unique_ptr<Application> app = take(Application::create());
-  std::unique_ptr<ManagedScene> scene = take(ManagedScene::create(*app));
+  std::unique_ptr<Application> app;
+  std::unique_ptr<ManagedScene> scene;
+
+  explicit Fixture(ApplicationOptions options = {})
+      : app(take(Application::create(options))), scene(take(ManagedScene::create(*app))) {
+  }
 
   void arrange(CellSize size = {30, 12}) {
     layout(*scene, *app, size);
@@ -1172,4 +1178,317 @@ TEST_CASE("loaded profiles retain manual maps beneath PSS and strict enum admiss
   take(scene.checked());
   auto invalid = ui::scene(ui::scrollBar().glyphProfile("guess-font"));
   CHECK_FALSE(invalid.prepareChecked());
+}
+
+namespace {
+struct HiddenDialogExecutor final : BackgroundExecutor {
+  std::size_t submissions{};
+
+  std::expected<BackgroundTicket, BackgroundError> submit(std::unique_ptr<BackgroundJob> &) override {
+    ++submissions;
+
+    return std::unexpected(BackgroundError::WOULD_BLOCK);
+  }
+
+  void service() noexcept override {
+  }
+
+  std::uint64_t capacityEpoch() const noexcept override {
+    return 1;
+  }
+};
+
+struct DialogCommandSink final : PaintContext {
+  std::vector<RenderCommand> commands;
+
+  std::expected<void, TreeError> submit(std::span<const RenderCommand> batch) override {
+    for (const auto &command : batch) {
+      commands.emplace_back(command);
+    }
+
+    return {};
+  }
+};
+
+std::size_t headingLabels(WidgetTree &tree, Node<Widget> node, std::string_view title) {
+  std::size_t count{};
+
+  take(tree.read(node, [&](const Widget &widget) {
+    if (const auto *label = dynamic_cast<const Label *>(&widget); label && label->text().bytes() == title) {
+      ++count;
+    }
+  }));
+
+  for (const auto child : take(tree.inspect(node)).children) {
+    count += headingLabels(tree, child, title);
+  }
+
+  return count;
+}
+
+std::string dialogTopRow(Fixture &fixture, Node<Widget> panel) {
+  std::string row;
+
+  take(fixture.app->tree().frame([&] {
+    DialogCommandSink sink;
+
+    take(fixture.app->tree().paint(panel, sink));
+
+    const auto size = take(fixture.app->tree().inspect(panel)).geometry.local.size();
+    const auto frame = take(renderFullFrame(size, sink.commands));
+
+    for (std::int32_t column = 0; column < size.width; ++column) {
+      const auto cell = take(frame.at({column, 0}));
+
+      if (cell.cell.kind != CellKind::CONTINUATION) {
+        row += cell.glyph;
+      }
+    }
+  }));
+
+  return row;
+}
+
+ui::ControlSettings dialogFramePolicy() {
+  ui::ControlSettings policy;
+
+  policy.dialog.titlePlacement = DialogTitlePlacement::FRAME;
+  policy.dialog.frame.pattern = FramePattern::ROUNDED;
+  policy.dialog.frame.titleDecoration = TitleDecoration::SQUARE;
+  policy.dialog.frame.titleAlignment = FrameTitleAlignment::START;
+  policy.dialog.frame.maxTitleBytes = 128;
+
+  return policy;
+}
+
+struct DialogBodyProbe : SizedWidget {
+  explicit DialogBodyProbe(int *constructions) {
+    ++*constructions;
+  }
+};
+} // namespace
+
+TEST_CASE("native dialog FRAME owns its title and removes only the legacy heading row") {
+  static_assert(std::same_as<decltype(DialogOptions{}.frame), BorderOptions>);
+  constexpr DialogOptions LEGACY{DialogMode::MODAL, DialogPlacement::CENTER, {60, 20}, 1, 1, true, {}, {false}};
+  static_assert(LEGACY.titlePlacement == DialogTitlePlacement::HEADING);
+
+  for (const bool edge : {false, true}) {
+    Fixture fixture;
+    ui::Ref<Dialog> dialog;
+    ui::Ref<Label> body;
+    DialogOptions options;
+
+    if (edge) {
+      options.titlePlacement = DialogTitlePlacement::FRAME;
+      options.framePattern = FramePattern::ROUNDED;
+      options.titleDecoration = TitleDecoration::SQUARE;
+    }
+
+    std::string title = "Owned title";
+    auto layer = ui::dialog(dialog, std::string_view(title), ui::label(body, "Body").width(20).height(1), options);
+
+    title = "Changed after recipe construction";
+    take(ui::mount(*fixture.scene, ui::overlayHost(ui::label("Backdrop"), std::move(layer))));
+    take(dialog.open().result());
+    fixture.arrange();
+
+    const auto panel = take(fixture.app->tree().inspect(dialog.node())).children.front();
+    const auto outer = take(fixture.app->tree().inspect(panel)).geometry.surface;
+    const auto inner = take(fixture.app->tree().inspect(body.node())).geometry.surface;
+
+    CHECK(inner.origin().y - outer.origin().y == (edge ? 1 : 2));
+    CHECK(outer.size().height == (edge ? 3 : 4));
+    CHECK(headingLabels(fixture.app->tree(), dialog.node(), "Owned title") == (edge ? 0u : 1u));
+
+    const auto top = dialogTopRow(fixture, panel);
+
+    CHECK(top.starts_with(edge ? "╭─[ Owned title ]─" : "┌─"));
+    take(dialog.dismiss().result());
+  }
+}
+
+TEST_CASE("native frame captions reserve actual Close cells and retain whole Unicode clipping") {
+  for (const auto placement : {DialogClosePlacement::START, DialogClosePlacement::END}) {
+    for (const auto alignment : {FrameTitleAlignment::START, FrameTitleAlignment::CENTER, FrameTitleAlignment::END}) {
+      for (const auto width : {2, 4, 5, 9, 18, 40}) {
+        FrameOptions options;
+
+        options.pattern = FramePattern::ROUNDED;
+        options.title = "Á中 title with a long clipped tail";
+        options.titleDecoration = TitleDecoration::SQUARE;
+        options.titleAlignment = alignment;
+
+        detail::DialogPanel panel({}, options, {.enabled = true, .placement = placement});
+        DialogCommandSink sink;
+
+        take(panel.arrange(take(CellRect::from({}, {width, 5}))));
+        take(panel.paint(sink));
+        take(renderFullFrame({width, 5}, sink.commands));
+
+        const auto closeX = placement == DialogClosePlacement::START ? 1 : width - 4;
+        const auto close = take(CellRect::from({closeX, 0}, {3, 1}));
+
+        for (const auto &command : sink.commands) {
+          if (const auto *run = std::get_if<TextCommand>(&command); run && run->text.bytes() == options.title) {
+            CHECK(run->origin.y == 0);
+            CHECK(run->clip.origin().x >= 2);
+            CHECK(run->clip.right() <= width - 2);
+
+            if (width >= detail::DIALOG_CLOSE_MIN_PANEL_WIDTH) {
+              CHECK(run->clip.intersection(close).empty());
+            }
+          }
+        }
+      }
+    }
+  }
+
+  FrameOptions options;
+
+  options.pattern = FramePattern::ROUNDED;
+  options.title = "Title";
+  options.titleDecoration = TitleDecoration::SQUARE;
+
+  WidthPolicy wide;
+
+  wide.ambiguous = AmbiguousWidth::WIDE;
+  wide.revision = 42;
+
+  detail::DialogPanel fallback(wide, options, {.enabled = false});
+  DialogCommandSink output;
+
+  take(fallback.arrange(take(CellRect::from({}, {18, 3}))));
+  take(fallback.paint(output));
+  CHECK(take(renderFullFrame({18, 3}, output.commands, wide)).at({0, 0})->glyph == "+");
+
+  options.border.maxPaintCells = 8;
+
+  detail::DialogPanel capped({}, options, {.enabled = false});
+  DialogCommandSink denied;
+
+  take(capped.arrange(take(CellRect::from({}, {3, 3}))));
+  const auto failure = capped.paint(denied);
+
+  CHECK_FALSE(failure);
+  CHECK(failure.error() == TreeError::WOULD_BLOCK);
+  CHECK(denied.commands.empty());
+}
+
+TEST_CASE("shared Dialog and ThemeSelector policies reach native file and appearance panels") {
+  HiddenDialogExecutor executor;
+  Fixture fixture({.backgroundExecutor = &executor});
+  ui::ControlContext controls;
+  const auto policy = dialogFramePolicy();
+
+  controls.defaults("Dialog", policy);
+  controls.defaults("ThemeSelector", policy);
+
+  ui::Ref<Dialog> ordinary, fileView, themeView;
+  ui::FileDialog file;
+  ui::Ref<ThemeSelector> selector;
+  int previews{};
+
+  take(
+    ui::mount(*fixture.scene,
+              ui::overlayHost(ui::label("Backdrop"), ui::dialog(ordinary, "Ordinary", ui::label("Body")),
+                              ui::fileDialog(file, {.initialDirectory = "."},
+                                             [](FileDialogResult) {
+                                             })
+                                .reference(fileView)
+                                .settings({.title = TextValue{"Open book"}}),
+                              ui::themeSelector(selector, ui::ThemeSelectorCatalog{.choices = {{"base", "Base",
+                                                                                                [&] {
+                                                                                                  ++previews;
+                                                                                                  return StyleSheet{};
+                                                                                                }}}})
+                                .reference(themeView)),
+              controls));
+
+  for (const auto node : {ordinary.node(), fileView.node(), themeView.node()}) {
+    take(fixture.app->tree().read(node, [&](const Dialog &value) {
+      const auto actual = value.options();
+
+      CHECK(actual.titlePlacement == DialogTitlePlacement::FRAME);
+      CHECK(actual.framePattern == FramePattern::ROUNDED);
+      CHECK(actual.titleDecoration == TitleDecoration::SQUARE);
+      CHECK(actual.titleAlignment == FrameTitleAlignment::START);
+      CHECK(actual.maxTitleBytes == 128);
+    }));
+  }
+
+  CHECK(headingLabels(fixture.app->tree(), fileView.node(), "Open book") == 0);
+  CHECK(previews == 0);
+  CHECK(executor.submissions == 0);
+  CHECK_FALSE(file.opened());
+  take(fixture.app->tree().read(themeView.node(), [&](const Dialog &value) {
+    CHECK(value.options().mode == DialogMode::MODAL);
+    CHECK_FALSE(value.options().closeOnEscape);
+  }));
+}
+
+TEST_CASE("resource FRAME captions resolve once before body construction and retain typed byte bounds") {
+  for (const auto maximum : {2, 64}) {
+    ui::Ref<Dialog> view;
+    ui::SceneResourceOptions resource;
+    int resolutions{}, bodies{};
+
+    resource.format = ui::SceneResourceFormat::CONFIGURATION;
+    resource.resolver = [&](std::string_view key) -> std::expected<std::string, TextResourceError> {
+      CHECK(key == "caption");
+      ++resolutions;
+      return "Resolved title";
+    };
+    take(resource.registry.add<DialogBodyProbe>("Probe", [&](ui::SceneResourceArguments) {
+      return ui::custom<DialogBodyProbe>(&bodies);
+    }));
+
+    const auto source = "scene{OverlayHost{Label{} Dialog#frame{title=i18n(\"caption\") "
+                        "dialog{titlePlacement=FRAME frame{pattern=ROUNDED "
+                        "titleDecoration=SQUARE titleAlignment=START maxTitleBytes=" +
+                        std::to_string(maximum) + "}} Probe{}}}}";
+    auto owner = ui::scene(source, resource);
+
+    view = owner.get<Dialog>("frame");
+
+    const auto prepared = owner.prepareChecked();
+
+    CHECK(resolutions == 1);
+    CHECK(static_cast<bool>(prepared) == (maximum == 64));
+    CHECK(bodies == (maximum == 64 ? 1 : 0));
+    CHECK((view.node() != Node<Dialog>{}) == (maximum == 64));
+
+    if (maximum == 2) {
+      REQUIRE_FALSE(prepared);
+      REQUIRE(prepared.error().text);
+      CHECK(prepared.error().text->kind == TextErrorKind::INPUT_LIMIT);
+    } else {
+      take(prepared);
+    }
+    take(owner.close());
+  }
+}
+
+TEST_CASE("legacy HEADING caption limits remain independent of FRAME limits") {
+  DialogOptions unused;
+
+  unused.maxTitleBytes = 0;
+  CHECK(Dialog::validate(unused));
+  unused.titlePlacement = DialogTitlePlacement::FRAME;
+  CHECK_FALSE(Dialog::validate(unused));
+
+  for (const auto placement : {DialogTitlePlacement::HEADING, DialogTitlePlacement::FRAME}) {
+    Fixture fixture;
+    ui::Ref<Dialog> view;
+    DialogOptions options;
+
+    options.titlePlacement = placement;
+
+    const auto result =
+      ui::mount(*fixture.scene, ui::overlayHost(ui::label("Backdrop"),
+                                                ui::dialog(view, std::string(5000, 'x'), ui::label("Body"), options)));
+
+    CHECK(static_cast<bool>(result) == (placement == DialogTitlePlacement::HEADING));
+    CHECK((view.node() != Node<Dialog>{}) == (placement == DialogTitlePlacement::HEADING));
+  }
 }
