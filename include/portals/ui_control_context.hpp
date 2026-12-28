@@ -220,6 +220,10 @@ struct ControlDialogSizeSettings {
 struct ControlDialogFrameSettings {
   std::optional<PrimitiveGlyphs> glyphs{};    ///< Existing UNICODE/ASCII border glyph domain.
   std::optional<std::size_t> maxPaintCells{}; ///< Positive allocated opaque-panel paint cap.
+  std::optional<FramePattern> pattern{};      ///< Existing native line pattern; SINGLE preserves legacy appearance.
+  std::optional<TitleDecoration> titleDecoration{};    ///< Existing primitive caption ends in FRAME mode.
+  std::optional<FrameTitleAlignment> titleAlignment{}; ///< Alignment in the free top-edge segment.
+  std::optional<std::size_t> maxTitleBytes{};          ///< Positive complete FRAME caption byte cap.
 };
 
 /** @brief Sparse active-action captions; unused expressions retain native lazy resolution. */
@@ -340,14 +344,15 @@ struct ControlDialogCloseSettings {
 
 /** @brief Sparse native dialog geometry/input options, merged per leaf. */
 struct ControlDialogSettings {
-  std::optional<DialogMode> mode{};             ///< MODAL or NON_MODAL input policy.
-  std::optional<DialogPlacement> placement{};   ///< CENTER/BELOW_START/ABOVE_START positioning.
-  ControlDialogSizeSettings maximumPanelSize{}; ///< Independent positive panel caps.
-  std::optional<std::int32_t> viewportMargin{}; ///< Nonnegative viewport inset in cells.
-  std::optional<std::int32_t> anchorGap{};      ///< Nonnegative distance from the body anchor.
-  std::optional<bool> closeOnEscape{};          ///< Existing managed cancellation policy.
-  ControlDialogFrameSettings frame{};           ///< Mandatory one-cell opaque panel border.
-  ControlDialogCloseSettings closeButton{};     ///< Opt-in top-frame close affordance.
+  std::optional<DialogMode> mode{};                     ///< MODAL or NON_MODAL input policy.
+  std::optional<DialogPlacement> placement{};           ///< CENTER/BELOW_START/ABOVE_START positioning.
+  ControlDialogSizeSettings maximumPanelSize{};         ///< Independent positive panel caps.
+  std::optional<std::int32_t> viewportMargin{};         ///< Nonnegative viewport inset in cells.
+  std::optional<std::int32_t> anchorGap{};              ///< Nonnegative distance from the body anchor.
+  std::optional<bool> closeOnEscape{};                  ///< Existing managed cancellation policy.
+  ControlDialogFrameSettings frame{};                   ///< Mandatory one-cell opaque panel border.
+  ControlDialogCloseSettings closeButton{};             ///< Opt-in top-frame close affordance.
+  std::optional<DialogTitlePlacement> titlePlacement{}; ///< HEADING by default; FRAME removes the heading row.
 };
 
 /** @brief Sparse mandatory protected-editor policy; unsupported guarantees never downgrade. */

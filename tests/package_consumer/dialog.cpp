@@ -1,6 +1,7 @@
 // Copyright (c) 2026 ttldtor.
 // SPDX-License-Identifier: BSL-1.0
 #include <portals/ui.hpp>
+#include <portals/ui_file_dialog.hpp>
 
 #include "tests/support/examples/replay/terminal.hpp"
 
@@ -75,6 +76,73 @@ private:
 
   std::size_t next_{};
 };
+
+void nativeFramePolicy() {
+  ui::SceneOptions options;
+  ui::ControlSettings appearance;
+
+  appearance.dialog.titlePlacement = DialogTitlePlacement::FRAME;
+  appearance.dialog.frame.pattern = FramePattern::ROUNDED;
+  appearance.dialog.frame.titleDecoration = TitleDecoration::SQUARE;
+  appearance.dialog.frame.titleAlignment = FrameTitleAlignment::START;
+
+  // ThemeSelector deliberately owns its checked dialog options; it shares appearance explicitly.
+  for (const auto type : {"Dialog", "ThemeSelector"}) {
+    options.controls.defaults(type, appearance);
+  }
+
+  ui::Ref<Dialog> plain, fileView, themes;
+  ui::FileDialog files;
+  ui::Ref<ThemeSelector> selector;
+  auto owner =
+    ui::scene(ui::overlayHost(ui::button("Body",
+                                         [] {
+                                         }),
+                              ui::dialog(plain, "Plain",
+                                         ui::button("Close",
+                                                    [] {
+                                                    })),
+                              ui::fileDialog(files, {},
+                                             [](FileDialogResult) {
+                                             })
+                                .reference(fileView)
+                                .settings({.title = TextValue{"Open book"}}),
+                              ui::themeSelector(selector, ui::ThemeSelectorCatalog{.choices = {{"base", "Base",
+                                                                                                [] {
+                                                                                                  return StyleSheet{};
+                                                                                                }}}})
+                                .reference(themes)),
+              options);
+  Application *app{};
+
+  owner.configure([&](ManagedScene &, Application &current) {
+    app = &current;
+  });
+  checked(owner.prepareChecked());
+  check(app != nullptr, "native frame SDK consumer mounted its scene");
+
+  for (const auto node : {plain.node(), fileView.node(), themes.node()}) {
+    checked(app->tree().read(node, [&](const Dialog &dialog) {
+      const auto actual = dialog.options();
+
+      check(actual.titlePlacement == DialogTitlePlacement::FRAME && actual.framePattern == FramePattern::ROUNDED &&
+              actual.titleDecoration == TitleDecoration::SQUARE && actual.titleAlignment == FrameTitleAlignment::START,
+            "shared installed appearance did not reach an actual native dialog");
+    }));
+
+    const auto panel = checked(app->tree().inspect(node)).children.front();
+    const auto column = checked(app->tree().inspect(panel)).children.front();
+
+    check(checked(app->tree().inspect(column)).children.size() == 1,
+          "FRAME consumer must not retain an unused heading row");
+  }
+
+  checked(app->tree().read(themes.node(), [&](const Dialog &dialog) {
+    check(dialog.options().mode == DialogMode::MODAL && !dialog.options().closeOnEscape,
+          "appearance policy must preserve ThemeSelector native interaction semantics");
+  }));
+  checked(owner.close());
+}
 
 void quietEof(bool open) {
   ScriptTerminal terminal(open ? 1 : 0);
@@ -348,13 +416,14 @@ void failedMountCleanup() {
 
 int main() {
   try {
+    nativeFramePolicy();
     quietEof(false);
     quietEof(true);
     routedComposition();
     dismissalErrors(false);
     dismissalErrors(true);
     failedMountCleanup();
-    std::cout << "Installed dialogs: 6 scenarios, 0 failures\n";
+    std::cout << "Installed dialogs: 7 scenarios, 0 failures\n";
 
     return 0;
   } catch (const std::exception &error) {

@@ -48,6 +48,12 @@ struct OverlayHostOptions {
   std::size_t maxLayers{32}; ///< Positive cap on registered layers, including hidden layers.
 };
 
+/** @brief Native caption placement; FRAME removes the separate heading row. */
+enum class DialogTitlePlacement {
+  HEADING, ///< Preserve the legacy label above the body.
+  FRAME    ///< Place the owning caption in the panel's top edge.
+};
+
 /** @brief Owning panel geometry and managed input settings, in terminal cells. */
 struct DialogOptions {
   DialogMode mode{DialogMode::MODAL};                 ///< Modal input confinement by default.
@@ -58,6 +64,11 @@ struct DialogOptions {
   bool closeOnEscape{true};                           ///< Allow managed cancellation with Escape.
   BorderOptions frame{};                              ///< Frame glyph policy and allocated opaque-area paint cap.
   DialogCloseOptions closeButton{.enabled = false};   ///< Opt-in close chrome on the top frame edge.
+  DialogTitlePlacement titlePlacement{DialogTitlePlacement::HEADING}; ///< Opt-in top-edge caption placement.
+  FramePattern framePattern{FramePattern::SINGLE};                    ///< Native mandatory panel line pattern.
+  TitleDecoration titleDecoration{TitleDecoration::NONE};             ///< Existing primitive title ends in FRAME mode.
+  FrameTitleAlignment titleAlignment{FrameTitleAlignment::START};     ///< Alignment in the unreserved top-edge segment.
+  std::size_t maxTitleBytes{4096}; ///< Positive complete FRAME caption byte cap; HEADING retains its existing limits.
 };
 
 /** @brief Transparent overlay with exact body identity and body-only intrinsic measurement.

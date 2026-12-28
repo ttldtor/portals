@@ -733,6 +733,9 @@ The type schema determines which canonical [`ControlSettings`](../include/portal
 | `dialog.maximumPanelSize.width/height`, `dialog.viewportMargin`, `dialog.anchorGap` | Independent positive `int32_t` panel caps and nonnegative margin/gap, in cells. Caps never narrow the full-host structural Dialog root. | `60×20`, `1`, `1`. |
 | `dialog.closeButton.enabled/placement/focusable` | Optional three-cell `[x]` on the top frame edge, at `START` or `END`; optional Tab focus. | `false`, `END`, `false`. |
 | `dialog.closeOnEscape`, `dialog.frame.glyphs/maxPaintCells` | Allow Escape cancellation; `UNICODE`/`ASCII` border glyphs and positive opaque-panel work cap. The panel frame remains mandatory. | `true`, `UNICODE`, `16384`. |
+| `dialog.titlePlacement` | `HEADING` keeps the legacy caption row; `FRAME` places the owning title in the top edge and removes that row. | `HEADING`. |
+| `dialog.frame.pattern` | Native mandatory panel pattern: `SINGLE`/`PLAIN`, `ROUNDED`, `DOUBLE`, `HEAVY` or `ASCII`. Existing width-policy fallback still applies. | `SINGLE`. |
+| `dialog.frame.titleDecoration/titleAlignment/maxTitleBytes` | Existing primitive caption ends and `START`/`CENTER`/`END` alignment within the free top edge; positive complete caption byte bound for `FRAME`. Native Close cells are reserved before clipping. | `NONE`, `START`, `4096`. |
 | `body` | Owning MessageBox explanation; `.body(...)` / `ui::body(...)` apply to the actual native message recipe. | Actual captured explanation. |
 | `message.labels.acknowledge/confirm/save/discard/cancel/yes/no` | Owning text expressions. Only active actions are resolved; captions must be nonempty and single-line. | `OK`, `Continue`, `Save`, `Discard`, `Cancel`, `Yes`, `No`. |
 | `message.buttons`, `message.order.first/second/third` | Standard preset and optional positions in an exact permutation of its active choices. | Captured preset and order; see [dialog sets](dialogs.md). |

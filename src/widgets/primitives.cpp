@@ -113,7 +113,7 @@ std::array<Interval, 2> horizontalExclusions(std::span<const CellRect> exclusion
 }
 
 TitlePlacement titlePlacement(const detail::PreparedFrameText &text, const FrameOptions &options, CellSize size,
-                              std::span<const CellRect> exclusions) noexcept {
+                              std::span<const CellRect> exclusions, std::int32_t titleInset) noexcept {
   if (!options.sides.top || size.width <= 0 || size.height <= 0 || text.title.bytes().empty()) {
     return {};
   }
@@ -138,6 +138,12 @@ TitlePlacement titlePlacement(const detail::PreparedFrameText &text, const Frame
   if (end - next > best.end - best.begin) {
     best = {next, end};
   }
+
+  // Dialog title spacing reduces only the title run; these cells still paint horizontal strokes.
+  const auto inset = std::min(std::max(0, titleInset), (best.end - best.begin) / 2);
+
+  best.begin += inset;
+  best.end -= inset;
 
   const auto available = best.end - best.begin;
   const auto ends = text.prefix.measure() + text.suffix.measure();
@@ -333,12 +339,12 @@ std::expected<PreparedFrameText, TreeError> prepareFrameText(WidthPolicy policy,
 }
 
 std::uint64_t framePaintWork(const PreparedFrameText &text, const FrameOptions &options, CellSize size,
-                             std::span<const CellRect> exclusions) noexcept {
-  if (exclusions.size() > 2) {
+                             std::span<const CellRect> exclusions, std::int32_t titleInset) noexcept {
+  if (exclusions.size() > 2 || titleInset < 0) {
     return std::numeric_limits<std::uint64_t>::max();
   }
 
-  const auto placement = titlePlacement(text, options, size, exclusions);
+  const auto placement = titlePlacement(text, options, size, exclusions, titleInset);
   auto work = perimeterCells(options.sides, size, exclusions);
 
   if (placement.width > 0) {
@@ -355,22 +361,23 @@ std::uint64_t framePaintWork(const PreparedFrameText &text, const FrameOptions &
 
 std::expected<void, TreeError> paintFrame(PaintContext &context, const PreparedFrameText &text,
                                           const FrameOptions &options, CellRect bounds, CellStyle style,
-                                          std::span<const CellRect> exclusions, FrameAppearance appearance) {
+                                          std::span<const CellRect> exclusions, FrameAppearance appearance,
+                                          std::int32_t titleInset) {
   const auto [width, height] = bounds.size();
 
   if (bounds.empty()) {
     return {};
   }
 
-  if (exclusions.size() > 2) {
+  if (exclusions.size() > 2 || titleInset < 0) {
     return std::unexpected(TreeError::INVALID_ARGUMENT);
   }
 
-  if (framePaintWork(text, options, bounds.size(), exclusions) > options.border.maxPaintCells) {
+  if (framePaintWork(text, options, bounds.size(), exclusions, titleInset) > options.border.maxPaintCells) {
     return std::unexpected(TreeError::WOULD_BLOCK);
   }
 
-  const auto placement = titlePlacement(text, options, bounds.size(), exclusions);
+  const auto placement = titlePlacement(text, options, bounds.size(), exclusions, titleInset);
   const auto sides = options.sides;
   auto draw = [&](std::int32_t x, std::int32_t y, std::size_t index) {
     for (const auto excluded : exclusions) {
@@ -615,6 +622,11 @@ std::expected<CellRect, TreeError> Border::childClip(CellSize available) const {
 }
 
 std::expected<void, TreeError> Border::paint(PaintContext &context) {
+  return paintReservedTitle(context, {}, 0);
+}
+
+std::expected<void, TreeError> Border::paintReservedTitle(PaintContext &context, std::span<const CellRect> exclusions,
+                                                          std::int32_t titleInset) {
   const auto valid = preparation();
 
   if (!valid) {
@@ -633,10 +645,11 @@ std::expected<void, TreeError> Border::paint(PaintContext &context) {
   const auto *profile = glyphProfiles_ ? glyphProfiles_->states[index].get() : nullptr;
   const auto &text = profile && profile->frame ? *profile->frame : *text_;
 
-  return detail::paintFrame(context, text, options_, bounds_, style, {},
+  return detail::paintFrame(context, text, options_, bounds_, style, exclusions,
                             resolved.frame[!enabled_  ? 2
                                            : focused_ ? 1
-                                                      : 0]);
+                                                      : 0],
+                            titleInset);
 }
 
 ComputedStyle Border::styleDefaults() const {

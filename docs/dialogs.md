@@ -8,13 +8,78 @@ Use a dialog when content needs an overlay, either modal or nonmodal. A scene-ow
 
 ## Styling reference {#dialogs-styling-reference}
 
-A dialog is a composition: its panel is `Border.dialog-panel`, its close control is `Button.dialog-close`, and the standard content uses `Label.dialog-title` and `Column.dialog-body`. Style each target independently. Panel painting uses the Border enabled/disabled appearance; buttons use their ordinary control states. `DialogOptions::frame` accepts `BorderOptions`: `glyphs` defaults to Unicode with ASCII width fallback, `glyphSelection` selects a base map, and `maxPaintCells` defaults to 16384. It does not expose `FrameOptions::pattern`, `sides`, or `customGlyphs`; the ordinary dialog panel keeps its fixed single-line outline and four sides. Its title label and frame-close button are separate controls, not a `FrameOptions::title` decoration.
+A dialog is a composition: its panel is `Border.dialog-panel`, its close control
+is `Button.dialog-close`, and its content wrapper is `Column.dialog-body`.
+The default `DialogTitlePlacement::HEADING` also mounts `Label.dialog-title`
+above the body. `DialogTitlePlacement::FRAME` instead places the caption in the
+panel's top edge and omits that label and its row. Style each target independently.
+Panel painting uses Border's enabled/disabled appearance; buttons retain their
+ordinary control states.
+
+`DialogOptions::frame` remains the existing `BorderOptions`: `glyphs` defaults to
+Unicode with ASCII width fallback, `glyphSelection` selects a base map, and
+`maxPaintCells` defaults to 16384. `DialogOptions::framePattern` selects the native
+line pattern; its default is `SINGLE`. Native panels retain all four sides and do
+not accept arbitrary `FrameOptions::sides` or `customGlyphs`.
 
 Common `foreground`, `background` (`#RRGGBB`), `bold`, `italic`, `underline` (`true` or `false`) and state-independent `min-width` follow the [cascade and size constraints](styling-guide.md). The panel supports the `frame-line-`, `frame-title-`, and `frame-ends-` paint prefixes with those five attributes, inheriting unspecified attributes from its common style; see [frame styling](controls.md#frame-title-decoration).
 
 ```pss
 Border.dialog-panel { frame-line-foreground: #62b4d7; }
 ```
+
+## A title in the rounded frame {#dialogs-frame-heading}
+
+You can select a compact frame caption without constructing a replacement dialog:
+
+```cpp
+DialogOptions appearance;
+appearance.titlePlacement = DialogTitlePlacement::FRAME;
+appearance.framePattern = FramePattern::ROUNDED;
+appearance.titleDecoration = TitleDecoration::SQUARE;
+
+auto layer = ui::dialog(reference, "Bookmarks", std::move(body), appearance);
+// Use layer in the enclosing overlayHost, with the same checked commands below.
+```
+
+This produces `╭─[ Bookmarks ]─…╮` when space and the complete width policy permit
+it. The Unicode/ASCII fallback remains the frame renderer's responsibility. The
+caption is owning prepared text, clipped at whole graphemes in the available top
+edge. `titleAlignment` selects START/CENTER/END; `titleDecoration` reuses the
+existing primitive presets. A visible close button reserves its actual cells
+before title layout, so START or END close chrome cannot overwrite the caption.
+On very small panels, clipping preserves valid whole graphemes and the frame.
+`maxTitleBytes` bounds the complete FRAME caption, including clipped text; its
+default is 4096. HEADING captions retain their existing Label text limits. The
+opaque-panel paint cap still counts the entire allocated panel area.
+
+You can share the policy through the scene's native control defaults:
+
+```cpp
+ui::SceneOptions options;
+ui::ControlSettings appearance;
+appearance.dialog.titlePlacement = DialogTitlePlacement::FRAME;
+appearance.dialog.frame.pattern = FramePattern::ROUNDED;
+appearance.dialog.frame.titleDecoration = TitleDecoration::SQUARE;
+
+for (const auto *type : {"Dialog", "ThemeSelector"})
+  options.controls.defaults(type, appearance);
+// Pass options to ui::scene(description, options) or ui::scene(factory, options).
+```
+
+The file chooser composes a native Dialog and uses its defaults. ThemeSelector
+retains its own canonical settings and intentionally does not inherit ambient
+Dialog geometry or input policy; registering the same appearance for both types
+keeps them consistent without changing that boundary. Per-instance `.settings()`
+overrides remain available. Native configuration resources expose the same
+`dialog.titlePlacement` and `dialog.frame.pattern`, `titleDecoration`,
+`titleAlignment`, `maxTitleBytes` leaves through their supported control schema.
+
+Use `frame-title-*` for the top-edge caption and `frame-ends-*` for its bracket
+ends. `Label.dialog-title` styles apply only in HEADING mode. Shadows belong to
+`Border.dialog-panel`, so they follow the opaque panel rather than its full-host
+Dialog root. Caption placement changes the content row allocation; it does not
+replace the existing modal focus, input or dismissal machinery.
 
 An overlay host keeps one main body and registered dialog layers in the same
 retained tree. Opening changes visibility, input admission and focus without a

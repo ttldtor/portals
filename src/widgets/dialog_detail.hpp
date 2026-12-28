@@ -54,11 +54,14 @@ private:
 class DialogPanel : public Border {
 public:
   explicit DialogPanel(WidthPolicy width = {}, BorderOptions options = {}, ControlStyle style = {});
+  DialogPanel(WidthPolicy width, FrameOptions options, DialogCloseOptions close, ControlStyle style = {});
   std::expected<void, TreeError> arrange(CellRect local) override;
   std::expected<void, TreeError> paint(PaintContext &context) override;
 
 private:
   BorderOptions options_;
   CellRect bounds_;
+  DialogCloseOptions close_{.enabled = false};
+  bool frameTitle_{};
 };
 } // namespace portals::detail

@@ -76,6 +76,7 @@ struct FrameOptions {
 
 namespace detail {
 struct GlyphProfileAccess;
+class DialogPanel;
 struct PreparedGlyphProfiles;
 
 /** @brief Construction-time owning frame text retained through each synchronous paint. */
@@ -170,6 +171,10 @@ public:
   std::expected<void, TreeError> preparation() const noexcept;
 
 private:
+  friend class detail::DialogPanel;
+  // Native composites reserve chrome independently of the title-only painted line spacing.
+  std::expected<void, TreeError> paintReservedTitle(PaintContext &context, std::span<const CellRect> exclusions,
+                                                    std::int32_t titleInset);
   friend struct detail::GlyphProfileAccess;
   friend std::expected<void, TreeError> syncBorder(WidgetTree &, Node<Border>);
   friend std::expected<void, TreeError> syncBorder(WidgetTree &, Node<Border>, Node<Widget>);

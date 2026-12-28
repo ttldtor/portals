@@ -556,6 +556,15 @@ struct Access {
     return scene.makeDialogPanel(node, options);
   }
 
+  /** @param scene Owning live scene. @param node Native Dialog receiving the panel.
+   * @param options Owning prepared frame source. @param close Native top-edge reservation policy.
+   * @return Checked styled native panel, or an exact preparation/allocation error before publication.
+   */
+  static std::expected<Node<Widget>, ManagedError> dialogPanel(ManagedScene &scene, Node<Dialog> node,
+                                                               FrameOptions options, DialogCloseOptions close) {
+    return scene.makeDialogPanel(node, std::move(options), close);
+  }
+
   /// @endcond
 
   /// @cond INTERNAL
@@ -665,6 +674,10 @@ struct Access {
    * Keep inherited Label defaults checked/charged while excluding the materialized caption leaf.
    */
   static void preparedDialogHeading(Description<Label> &description, const TextValue &title);
+  /** @param description Retained cold heading, borrowed only during its owner's native factory.
+   * @return Borrowed highest-priority caption source, or null for an unavailable recipe; never mount a hidden Label.
+   */
+  static const TextValue *dialogHeadingSource(const Description<Label> &description) noexcept;
   /** @tparam T Native Label or Button. @param description Owning internal caption recipe.
    * @param caption Already materialized text expression; ordinary child defaults remain checked.
    */

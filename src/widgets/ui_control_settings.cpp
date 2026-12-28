@@ -363,6 +363,11 @@ DialogOptions controlDialogOptions(const ControlSettings &settings, DialogOption
   applySetting(options.closeOnEscape, dialog.closeOnEscape);
   applySetting(options.frame.glyphs, dialog.frame.glyphs);
   applySetting(options.frame.maxPaintCells, dialog.frame.maxPaintCells);
+  applySetting(options.titlePlacement, dialog.titlePlacement);
+  applySetting(options.framePattern, dialog.frame.pattern);
+  applySetting(options.titleDecoration, dialog.frame.titleDecoration);
+  applySetting(options.titleAlignment, dialog.frame.titleAlignment);
+  applySetting(options.maxTitleBytes, dialog.frame.maxTitleBytes);
   applySetting(options.closeButton.enabled, dialog.closeButton.enabled);
   applySetting(options.closeButton.placement, dialog.closeButton.placement);
   applySetting(options.closeButton.focusable, dialog.closeButton.focusable);
