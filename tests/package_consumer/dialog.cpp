@@ -77,10 +77,29 @@ private:
   std::size_t next_{};
 };
 
+struct HiddenDialogExecutor final : BackgroundExecutor {
+  std::size_t submissions{};
+
+  std::expected<BackgroundTicket, BackgroundError> submit(std::unique_ptr<BackgroundJob> &) override {
+    ++submissions;
+
+    return std::unexpected(BackgroundError::WOULD_BLOCK);
+  }
+
+  void service() noexcept override {
+  }
+
+  std::uint64_t capacityEpoch() const noexcept override {
+    return 1;
+  }
+};
+
 void nativeFramePolicy() {
+  HiddenDialogExecutor executor;
   ui::SceneOptions options;
   ui::ControlSettings appearance;
 
+  options.application.backgroundExecutor = &executor;
   appearance.dialog.titlePlacement = DialogTitlePlacement::FRAME;
   appearance.dialog.frame.pattern = FramePattern::ROUNDED;
   appearance.dialog.frame.titleDecoration = TitleDecoration::SQUARE;
@@ -102,7 +121,7 @@ void nativeFramePolicy() {
                                          ui::button("Close",
                                                     [] {
                                                     })),
-                              ui::fileDialog(files, {},
+                              ui::fileDialog(files, {.initialDirectory = "."},
                                              [](FileDialogResult) {
                                              })
                                 .reference(fileView)
@@ -141,6 +160,7 @@ void nativeFramePolicy() {
     check(dialog.options().mode == DialogMode::MODAL && !dialog.options().closeOnEscape,
           "appearance policy must preserve ThemeSelector native interaction semantics");
   }));
+  check(executor.submissions == 0 && !files.opened(), "hidden dialogs must not submit filesystem work");
   checked(owner.close());
 }
 

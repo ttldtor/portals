@@ -70,8 +70,12 @@ void layout(ManagedScene &scene, Application &app, CellSize size = {30, 12}) {
 }
 
 struct Fixture {
-  std::unique_ptr<Application> app = take(Application::create());
-  std::unique_ptr<ManagedScene> scene = take(ManagedScene::create(*app));
+  std::unique_ptr<Application> app;
+  std::unique_ptr<ManagedScene> scene;
+
+  explicit Fixture(ApplicationOptions options = {})
+      : app(take(Application::create(options))), scene(take(ManagedScene::create(*app))) {
+  }
 
   void arrange(CellSize size = {30, 12}) {
     layout(*scene, *app, size);
@@ -1177,6 +1181,23 @@ TEST_CASE("loaded profiles retain manual maps beneath PSS and strict enum admiss
 }
 
 namespace {
+struct HiddenDialogExecutor final : BackgroundExecutor {
+  std::size_t submissions{};
+
+  std::expected<BackgroundTicket, BackgroundError> submit(std::unique_ptr<BackgroundJob> &) override {
+    ++submissions;
+
+    return std::unexpected(BackgroundError::WOULD_BLOCK);
+  }
+
+  void service() noexcept override {
+  }
+
+  std::uint64_t capacityEpoch() const noexcept override {
+    return 1;
+  }
+};
+
 struct DialogCommandSink final : PaintContext {
   std::vector<RenderCommand> commands;
 
@@ -1339,7 +1360,7 @@ TEST_CASE("native frame captions reserve actual Close cells and retain whole Uni
 
   take(fallback.arrange(take(CellRect::from({}, {18, 3}))));
   take(fallback.paint(output));
-  CHECK(take(renderFullFrame({18, 3}, output.commands)).at({0, 0})->glyph == "+");
+  CHECK(take(renderFullFrame({18, 3}, output.commands, wide)).at({0, 0})->glyph == "+");
 
   options.border.maxPaintCells = 8;
 
@@ -1355,7 +1376,8 @@ TEST_CASE("native frame captions reserve actual Close cells and retain whole Uni
 }
 
 TEST_CASE("shared Dialog and ThemeSelector policies reach native file and appearance panels") {
-  Fixture fixture;
+  HiddenDialogExecutor executor;
+  Fixture fixture({.backgroundExecutor = &executor});
   ui::ControlContext controls;
   const auto policy = dialogFramePolicy();
 
@@ -1370,7 +1392,7 @@ TEST_CASE("shared Dialog and ThemeSelector policies reach native file and appear
   take(
     ui::mount(*fixture.scene,
               ui::overlayHost(ui::label("Backdrop"), ui::dialog(ordinary, "Ordinary", ui::label("Body")),
-                              ui::fileDialog(file, {},
+                              ui::fileDialog(file, {.initialDirectory = "."},
                                              [](FileDialogResult) {
                                              })
                                 .reference(fileView)
@@ -1397,6 +1419,8 @@ TEST_CASE("shared Dialog and ThemeSelector policies reach native file and appear
 
   CHECK(headingLabels(fixture.app->tree(), fileView.node(), "Open book") == 0);
   CHECK(previews == 0);
+  CHECK(executor.submissions == 0);
+  CHECK_FALSE(file.opened());
   take(fixture.app->tree().read(themeView.node(), [&](const Dialog &value) {
     CHECK(value.options().mode == DialogMode::MODAL);
     CHECK_FALSE(value.options().closeOnEscape);
@@ -1409,19 +1433,24 @@ TEST_CASE("resource FRAME captions resolve once before body construction and ret
     ui::SceneResourceOptions resource;
     int resolutions{}, bodies{};
 
+    resource.format = ui::SceneResourceFormat::CONFIGURATION;
     resource.resolver = [&](std::string_view key) -> std::expected<std::string, TextResourceError> {
       CHECK(key == "caption");
       ++resolutions;
       return "Resolved title";
     };
-    take(resource.registry.add<Dialog>("Confirm", [&](ui::SceneResourceArguments) {
-      return ui::dialog(view, "Fallback", ui::custom<DialogBodyProbe>(&bodies));
+    take(resource.registry.add<DialogBodyProbe>("Probe", [&](ui::SceneResourceArguments) {
+      return ui::custom<DialogBodyProbe>(&bodies);
     }));
 
-    const auto source = "Confirm{title=i18n(\"caption\") dialog{titlePlacement=FRAME frame{pattern=ROUNDED "
+    const auto source = "scene{OverlayHost{Label{} Dialog#frame{title=i18n(\"caption\") "
+                        "dialog{titlePlacement=FRAME frame{pattern=ROUNDED "
                         "titleDecoration=SQUARE titleAlignment=START maxTitleBytes=" +
-                        std::to_string(maximum) + "}}}";
-    auto owner = ui::scene(ui::label("Backdrop"), ui::resource(source, resource));
+                        std::to_string(maximum) + "}} Probe{}}}}";
+    auto owner = ui::scene(source, resource);
+
+    view = owner.get<Dialog>("frame");
+
     const auto prepared = owner.prepareChecked();
 
     CHECK(resolutions == 1);
@@ -1429,9 +1458,14 @@ TEST_CASE("resource FRAME captions resolve once before body construction and ret
     CHECK(bodies == (maximum == 64 ? 1 : 0));
     CHECK((view.node() != Node<Dialog>{}) == (maximum == 64));
 
-    if (prepared) {
-      take(owner.close());
+    if (maximum == 2) {
+      REQUIRE_FALSE(prepared);
+      REQUIRE(prepared.error().text);
+      CHECK(prepared.error().text->kind == TextErrorKind::INPUT_LIMIT);
+    } else {
+      take(prepared);
     }
+    take(owner.close());
   }
 }
 

@@ -1347,7 +1347,7 @@ TEST_CASE("ThemeSelector view literals preserve actual options and optional shor
   ControlContext controls;
 
   take(ui::detail::ControlContextAccess::installThemeSelectorSchema(controls));
-  CHECK(controlPropertySchema("ThemeSelector").size() == 25);
+  CHECK(controlPropertySchema("ThemeSelector").size() == 30);
   const auto native = ui::detail::controlThemeSelectorOptions({}, {});
 
   CHECK(native.title.resolve(WidthPolicy{}).value().bytes() == "Themes");
@@ -1423,8 +1423,30 @@ TEST_CASE("ThemeSelector view literals preserve actual options and optional shor
 TEST_CASE("ThemeSelectorCatalog keeps finite constructor options and optional activation semantics") {
   ControlContext controls;
   take(ui::detail::ControlContextAccess::installThemeCatalogSchema(controls));
-  CHECK(controlPropertySchema("ThemeSelector").size() == 25);
-  CHECK(controlPropertySchema("ThemeSelectorCatalog").size() == 41);
+  CHECK(controlPropertySchema("ThemeSelector").size() == 30);
+  CHECK(controlPropertySchema("ThemeSelectorCatalog").size() == 46);
+  constexpr std::array<std::pair<std::string_view, ControlPropertyKind>, 5> FRAME_KEYS{
+    {{"dialog.titlePlacement", ControlPropertyKind::ENUMERATION},
+     {"dialog.frame.pattern", ControlPropertyKind::ENUMERATION},
+     {"dialog.frame.titleDecoration", ControlPropertyKind::ENUMERATION},
+     {"dialog.frame.titleAlignment", ControlPropertyKind::ENUMERATION},
+     {"dialog.frame.maxTitleBytes", ControlPropertyKind::UNSIGNED_INTEGER}}};
+
+  for (const auto type : {"Dialog", "MessageBox", "ThemeSelector", "ThemeSelectorCatalog"}) {
+    const auto schema = controlPropertySchema(type);
+
+    REQUIRE(schema.size() >= FRAME_KEYS.size());
+
+    for (std::size_t index = 0; index < FRAME_KEYS.size(); ++index) {
+      const auto &[path, kind] = FRAME_KEYS[index];
+      const auto &descriptor = schema[schema.size() - FRAME_KEYS.size() + index];
+
+      CHECK(std::ranges::count(schema, path, &ControlPropertyDescriptor::path) == 1);
+      CHECK(descriptor.path == path);
+      CHECK(descriptor.kind == kind);
+      CHECK(descriptor.depth == (index == 0 ? 2 : 3));
+    }
+  }
   const ControlSettings all{
     .themeCatalog = {
       .maxChoices = 3,
