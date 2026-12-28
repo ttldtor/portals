@@ -98,8 +98,14 @@ void nativeFramePolicy() {
   HiddenDialogExecutor executor;
   ui::SceneOptions options;
   ui::ControlSettings appearance;
+  FileDialogOptions chooserOptions;
+  ui::ThemeSelectorCatalog catalog;
 
   options.application.backgroundExecutor = &executor;
+  chooserOptions.initialDirectory = ".";
+  catalog.choices = {{"base", "Base", [] {
+                        return StyleSheet{};
+                      }}};
   appearance.dialog.titlePlacement = DialogTitlePlacement::FRAME;
   appearance.dialog.frame.pattern = FramePattern::ROUNDED;
   appearance.dialog.frame.titleDecoration = TitleDecoration::SQUARE;
@@ -113,25 +119,20 @@ void nativeFramePolicy() {
   ui::Ref<Dialog> plain, fileView, themes;
   ui::FileDialog files;
   ui::Ref<ThemeSelector> selector;
-  auto owner =
-    ui::scene(ui::overlayHost(ui::button("Body",
-                                         [] {
-                                         }),
-                              ui::dialog(plain, "Plain",
-                                         ui::button("Close",
+  auto owner = ui::scene(ui::overlayHost(ui::button("Body",
                                                     [] {
-                                                    })),
-                              ui::fileDialog(files, {.initialDirectory = "."},
-                                             [](FileDialogResult) {
-                                             })
-                                .reference(fileView)
-                                .settings({.title = TextValue{"Open book"}}),
-                              ui::themeSelector(selector, ui::ThemeSelectorCatalog{.choices = {{"base", "Base",
-                                                                                                [] {
-                                                                                                  return StyleSheet{};
-                                                                                                }}}})
-                                .reference(themes)),
-              options);
+                                                    }),
+                                         ui::dialog(plain, "Plain",
+                                                    ui::button("Close",
+                                                               [] {
+                                                               })),
+                                         ui::fileDialog(files, chooserOptions,
+                                                        [](FileDialogResult) {
+                                                        })
+                                           .reference(fileView)
+                                           .settings({.title = TextValue{"Open book"}}),
+                                         ui::themeSelector(selector, catalog).reference(themes)),
+                         options);
   Application *app{};
 
   owner.configure([&](ManagedScene &, Application &current) {
