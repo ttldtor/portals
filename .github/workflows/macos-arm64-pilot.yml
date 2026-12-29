@@ -19,7 +19,7 @@ jobs:
     env:
       CMAKE_BUILD_PARALLEL_LEVEL: '2'
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
-      READER_REF: d2dbdcdf350ac26cea609e245137631a7ad30bd9
+      READER_REF: 90fcae5fdea49ac6c96a1dee7507d93bbc4385c0
     steps:
       - uses: actions/checkout@v7
         with:
@@ -95,7 +95,7 @@ jobs:
             -DPORTALS_BUILD_TOOLS=OFF -DPORTALS_BUILD_DOCS=OFF \
             -DPORTALS_ENABLE_GZIP=OFF -DPORTALS_ENABLE_SIXEL=ON -DPORTALS_ENABLE_DRAWING=ON \
             2>&1 | tee pilot-evidence/portals-configure.log
-      - name: Compile the affected POSIX units first
+      - name: Compile the affected POSIX and numeric units first
         # Later library/test targets reuse these exact objects in the same tree.
         shell: bash
         run: |
@@ -103,8 +103,23 @@ jobs:
           cmake --build build/macos-arm64-pilot --parallel 2 --target \
             CMakeFiles/portals_core.dir/src/terminal/posix.cpp.o \
             CMakeFiles/portals_core.dir/src/terminal/posix_io.cpp.o \
+            CMakeFiles/portals_core.dir/src/text/floating_parse.cpp.o \
+            CMakeFiles/portals_core.dir/src/widgets/spin_box.cpp.o \
+            CMakeFiles/portals_core.dir/src/widgets/ui_scene_resource_parse.cpp.o \
             CMakeFiles/portals_terminal_posix.dir/tests/terminal_posix.cpp.o \
             2>&1 | tee pilot-evidence/posix-compile.log
+      - name: Check floating conversion before the full SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Link the same conversion object that the SDK will subsequently reuse.
+          xcrun clang++ -std=c++23 -O2 -arch arm64 -mmacosx-version-min=15.0 \
+            -Iinclude -Isrc/text -Ivendor/fast_float/include \
+            tests/floating_parse_contract.cpp \
+            build/macos-arm64-pilot/CMakeFiles/portals_core.dir/src/text/floating_parse.cpp.o \
+            -o build/macos-arm64-pilot/floating-parse-contract
+          build/macos-arm64-pilot/floating-parse-contract \
+            2>&1 | tee pilot-evidence/floating-parse-contract.log
       - name: Build one SDK and the selected terminal executable
         shell: bash
         run: |
@@ -115,6 +130,7 @@ jobs:
           build/macos-arm64-pilot/portals_terminal_posix --darwin-signals-only \
             2>&1 | tee pilot-evidence/darwin-signals.log
           cmake --install build/macos-arm64-pilot 2>&1 | tee pilot-evidence/portals-install.log
+          cmp vendor/fast_float/LICENSE-MIT "$RUNNER_TEMP/portals-sdk/share/Portals/licenses/fast_float-LICENSE-MIT.txt"
       - name: Qualify the installed public SDK with a small consumer
         shell: bash
         run: |
@@ -130,6 +146,7 @@ jobs:
           cat > "$RUNNER_TEMP/sdk-consumer/main.cpp" <<'CPP'
           #include <portals/terminal.hpp>
           #include <portals/drawing.hpp>
+          #include <portals/ui_model_form.hpp>
           int main() {
             if (portals::TerminalSession::open({-1, -1})) {
               return 1;
@@ -143,7 +160,13 @@ jobs:
 
             auto font = portals::drawing::Font::builtinSans(*budget);
 
-            return font ? 0 : 3;
+            if (!font) {
+              return 3;
+            }
+
+            const auto number = portals::ui::detail::parseFormScalar<double>("0.125");
+
+            return number && *number == 0.125 ? 0 : 4;
           }
           CPP
           cmake -S "$RUNNER_TEMP/sdk-consumer" -B build/sdk-consumer -G Ninja \
@@ -182,11 +205,19 @@ jobs:
           cmake -S reader-source -B build/reader-macos-arm64 -G Ninja \
             -DCMAKE_C_COMPILER="$(xcrun --find clang)" -DCMAKE_CXX_COMPILER="$(xcrun --find clang++)" \
             -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 \
-            -DREADER_BUILD_TESTS=OFF -DREADER_BUILD_DOCS=OFF \
+            -DREADER_BUILD_TESTS=ON -DREADER_BUILD_DOCS=OFF \
             -DREADER_PORTALS_PROVIDER=PACKAGE -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/portals-sdk" \
             -DREADER_ENABLE_NATIVE_MATH=ON -DREADER_ENABLE_NATIVE_DIAGRAMS=ON \
             -DREADER_ENABLE_NATIVE_PLOTS=ON \
             2>&1 | tee pilot-evidence/reader-configure.log
+      - name: Check decimal positions before the full Reader
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake --build build/reader-macos-arm64 --parallel 2 --target reader_position_decimal_tests \
+            2>&1 | tee pilot-evidence/reader-position-build.log
+          ctest --test-dir build/reader-macos-arm64 -R '^reader.position_decimal$' --output-on-failure \
+            2>&1 | tee pilot-evidence/reader-position-test.log
       - name: Build Reader once and exercise original samples
         shell: bash
         run: |
