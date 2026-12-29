@@ -19,7 +19,7 @@ jobs:
     env:
       CMAKE_BUILD_PARALLEL_LEVEL: '2'
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
-      READER_REF: 90fcae5fdea49ac6c96a1dee7507d93bbc4385c0
+      READER_REF: f54538f48012cc05a832a9dadef7ac5800b65381
     steps:
       - uses: actions/checkout@v7
         with:
@@ -202,21 +202,24 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          cmp vendor/fast_float/LICENSE-MIT reader-source/licenses/fast_float-LICENSE-MIT.txt
           cmake -S reader-source -B build/reader-macos-arm64 -G Ninja \
             -DCMAKE_C_COMPILER="$(xcrun --find clang)" -DCMAKE_CXX_COMPILER="$(xcrun --find clang++)" \
             -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 \
             -DREADER_BUILD_TESTS=ON -DREADER_BUILD_DOCS=OFF \
             -DREADER_PORTALS_PROVIDER=PACKAGE -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/portals-sdk" \
+            -DFETCHCONTENT_SOURCE_DIR_READER_EXPRESSION_FAST_FLOAT="$PWD/vendor/fast_float" \
             -DREADER_ENABLE_NATIVE_MATH=ON -DREADER_ENABLE_NATIVE_DIAGRAMS=ON \
             -DREADER_ENABLE_NATIVE_PLOTS=ON \
             2>&1 | tee pilot-evidence/reader-configure.log
-      - name: Check decimal positions before the full Reader
+      - name: Check Reader decimal components before the full application
         shell: bash
         run: |
           set -euo pipefail
-          cmake --build build/reader-macos-arm64 --parallel 2 --target reader_position_decimal_tests \
+          cmake --build build/reader-macos-arm64 --parallel 2 \
+            --target reader_position_decimal_tests reader_expression_tests reader_plots_component_tests \
             2>&1 | tee pilot-evidence/reader-position-build.log
-          ctest --test-dir build/reader-macos-arm64 -R '^reader.position_decimal$' --output-on-failure \
+          ctest --test-dir build/reader-macos-arm64 -R '^reader\.(position_decimal|expression|plots_component)$' --output-on-failure \
             2>&1 | tee pilot-evidence/reader-position-test.log
       - name: Build Reader once and exercise original samples
         shell: bash
