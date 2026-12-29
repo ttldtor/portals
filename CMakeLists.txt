@@ -45,13 +45,15 @@ include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 
 include("${CMAKE_CURRENT_SOURCE_DIR}/vendor/utf8proc/verify.cmake")
+include("${CMAKE_CURRENT_SOURCE_DIR}/vendor/fast_float/verify.cmake")
 add_library(portals_utf8proc STATIC vendor/utf8proc/utf8proc.c)
 set_target_properties(portals_utf8proc PROPERTIES C_STANDARD 99 C_STANDARD_REQUIRED YES C_EXTENSIONS OFF)
 target_compile_definitions(portals_utf8proc PRIVATE UTF8PROC_STATIC)
 target_include_directories(portals_utf8proc PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/vendor/utf8proc")
 
 add_library(portals_core STATIC src/version.cpp src/geometry.cpp src/text.cpp src/input.cpp src/cell_buffer.cpp src/render.cpp src/render/diff.cpp src/terminal/writer.cpp src/runtime/scheduler.cpp src/runtime/application.cpp src/runtime/native_application.cpp src/runtime/diagnostics.cpp src/widgets/widget.cpp src/layout/linear.cpp src/layout/grid.cpp src/layout/overlay.cpp src/widgets/focus.cpp src/widgets/event_routing.cpp src/models/model.cpp src/widgets/radio_group.cpp src/widgets/basic_controls.cpp src/widgets/numeric.cpp src/widgets/slider.cpp src/widgets/spin_box.cpp src/widgets/line_edit.cpp src/widgets/ui_ref.cpp src/widgets/managed.cpp src/views/virtual_list.cpp src/views/virtual_table.cpp src/views/scroll.cpp src/styles/style.cpp src/styles/pss.cpp src/charts/canvas.cpp src/charts/chart.cpp src/charts/chart_fine.cpp)
-target_sources(portals_core PRIVATE src/terminal/legacy.cpp)
+target_sources(portals_core PRIVATE src/terminal/legacy.cpp src/text/floating_parse.cpp)
+target_include_directories(portals_core PRIVATE vendor/fast_float/include)
 target_sources(portals_core PRIVATE src/widgets/input_mask.cpp src/widgets/masked_input.cpp)
 target_sources(portals_core PRIVATE src/widgets/text_area_layout.cpp src/widgets/text_area.cpp src/widgets/ui_text_area.cpp)
 target_sources(portals_core PRIVATE src/text/text_annotations.cpp src/text/text_annotation_scan.cpp)
@@ -263,6 +265,10 @@ install(TARGETS portals_core portals_utf8proc portals_aggregate portals_lyra EXP
   ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}/$<CONFIG>"
 )
 install(DIRECTORY include/portals DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}")
+install(FILES vendor/fast_float/LICENSE-MIT
+  DESTINATION "${CMAKE_INSTALL_DATADIR}/Portals/licenses" RENAME fast_float-LICENSE-MIT.txt)
+install(FILES vendor/fast_float/manifest.json vendor/fast_float/README.md
+  DESTINATION "${CMAKE_INSTALL_DATADIR}/Portals/fast_float")
 install(FILES vendor/code-language-data/LICENSE.txt
   DESTINATION "${CMAKE_INSTALL_DATADIR}/Portals/licenses" RENAME code-language-data-LICENSE.txt)
 install(FILES vendor/code-language-data/lexilla-LICENSE.txt
@@ -1804,6 +1810,15 @@ if(PORTALS_BUILD_TESTS)
   portals_enable_warnings(portals_input_mask_oom)
   add_test(NAME portals.input-mask-oom COMMAND portals_input_mask_oom)
   set_tests_properties(portals.input-mask-oom PROPERTIES TIMEOUT 30)
+
+  add_executable(portals_floating_parse tests/floating_parse_contract.cpp)
+  target_include_directories(portals_floating_parse PRIVATE src/text vendor/fast_float/include)
+  target_link_libraries(portals_floating_parse PRIVATE portals::core)
+  portals_enable_warnings(portals_floating_parse)
+  add_test(NAME portals.floating-parse COMMAND portals_floating_parse)
+  set_tests_properties(portals.floating-parse PROPERTIES TIMEOUT 10)
+  add_test(NAME portals.floating-parse-provenance COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_SOURCE_DIR}/vendor/fast_float/verify.cmake")
+  set_tests_properties(portals.floating-parse-provenance PROPERTIES TIMEOUT 10)
 
   add_executable(portals_spin_box tests/spin_box.cpp)
   target_link_libraries(portals_spin_box PRIVATE portals::core)

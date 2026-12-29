@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: BSL-1.0
 #include "ui_scene_resource_internal.hpp"
 
+#include <portals/detail/floating_parse.hpp>
 #include <utf8proc.h>
 
 #include <algorithm>
@@ -423,7 +424,7 @@ private:
     const auto *first = document_.bytes.data() + begin;
     const auto *last = document_.bytes.data() + position_;
     double value{};
-    const auto parsed = std::from_chars(first, last, value, std::chars_format::general);
+    const auto parsed = ::portals::detail::parseFloatingPoint(first, last, value);
 
     if (parsed.ec != std::errc{} || first == last || !std::isfinite(value)) {
       return std::unexpected(document_.failure(Code::INVALID_VALUE, begin));

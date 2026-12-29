@@ -6,6 +6,7 @@
 #include <array>
 #include <charconv>
 #include <cmath>
+#include <portals/detail/floating_parse.hpp>
 #include <portals/spin_box.hpp>
 
 namespace portals {
@@ -24,7 +25,7 @@ std::expected<double, NumericError> detail::parseSpinBoxText(std::string_view te
     return std::unexpected(NumericError::INVALID_TEXT);
   }
   double value{};
-  auto parsed = std::from_chars(text.data(), text.data() + text.size(), value, std::chars_format::general);
+  auto parsed = detail::parseFloatingPoint(text.data(), text.data() + text.size(), value);
   if (parsed.ptr != text.data() + text.size()) {
     return std::unexpected(NumericError::INVALID_TEXT);
   }

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: BSL-1.0
 #pragma once
 
+#include <portals/detail/floating_parse.hpp>
 #include <portals/ui_model_edit.hpp>
 
 #include <array>
@@ -14,10 +15,9 @@ namespace detail {
 template <class T>
 concept DefaultFormScalar =
   std::same_as<T, std::string> || (((std::integral<T> || std::floating_point<T>) && !std::same_as<T, bool>) &&
-                                   requires(T value, char *output, const char *input) {
-                                     std::to_chars(output, output, value);
-                                     std::from_chars(input, input, value);
-                                   });
+                                   requires(T value, char *output) { std::to_chars(output, output, value); } &&
+                                   (std::same_as<T, float> || std::same_as<T, double> ||
+                                    requires(T value, const char *input) { std::from_chars(input, input, value); }));
 
 template <DefaultFormScalar Value> std::expected<std::string, TreeError> formatFormScalar(const Value &value) {
   if constexpr (std::same_as<Value, std::string>) {
@@ -57,7 +57,13 @@ template <DefaultFormScalar Value> std::expected<Value, TreeError> parseFormScal
     }
     Value value{};
 
-    const auto converted = std::from_chars(text.data(), text.data() + text.size(), value);
+    const auto converted = [&] {
+      if constexpr (std::same_as<Value, float> || std::same_as<Value, double>) {
+        return ::portals::detail::parseFloatingPoint(text.data(), text.data() + text.size(), value);
+      } else {
+        return std::from_chars(text.data(), text.data() + text.size(), value);
+      }
+    }();
 
     if (converted.ec != std::errc{} || converted.ptr != text.data() + text.size()) {
       return std::unexpected(TreeError::INVALID_ARGUMENT);
