@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <array>
+#include <limits>
 #include <source_location>
 #include <type_traits>
 
@@ -1490,5 +1491,172 @@ TEST_CASE("legacy HEADING caption limits remain independent of FRAME limits") {
 
     CHECK(static_cast<bool>(result) == (placement == DialogTitlePlacement::HEADING));
     CHECK((view.node() != Node<Dialog>{}) == (placement == DialogTitlePlacement::HEADING));
+  }
+}
+
+TEST_CASE("progress snapshots reject invalid inputs and use bounded deterministic phases") {
+  using namespace std::chrono_literals;
+  ProgressState state{ProgressMode::DETERMINATE, .3};
+
+  CHECK(state.valid());
+  CHECK(progressCellActive(state, 2, 10));
+  CHECK_FALSE(progressCellActive(state, 3, 10));
+  CHECK(progressPhase(1250ms, 1s) == .25);
+  const auto longest = std::chrono::nanoseconds{std::numeric_limits<std::int64_t>::max()};
+
+  REQUIRE(progressPhase(longest - 1ns, longest));
+  CHECK(*progressPhase(longest - 1ns, longest) < 1.);
+  CHECK(*progressPhase(longest - 1ns, longest) > .99);
+  CHECK_FALSE(progressPhase(-1ns, 1s));
+  CHECK_FALSE(progressPhase(1s, 0ns));
+  CHECK_FALSE(progressCellActive(state, 0, 0));
+  CHECK_FALSE(progressCellActive(state, 0, std::numeric_limits<std::uint64_t>::max()));
+
+  for (const auto invalid :
+       {-1., 1.01, std::numeric_limits<double>::infinity(), std::numeric_limits<double>::quiet_NaN()}) {
+    state.value = invalid;
+    CHECK_FALSE(state.valid());
+    CHECK_FALSE(progressCellActive(state, 0, 10));
+  }
+
+  state = {ProgressMode::INDETERMINATE, 0, .9, .2};
+  CHECK(progressCellActive(state, 9, 10));
+  CHECK(progressCellActive(state, 0, 10));
+  CHECK_FALSE(progressCellActive(state, 1, 10));
+  state.phase = 1;
+  CHECK(progressCellActive(state, 0, 10));
+  state.segment = 0;
+  CHECK_FALSE(state.valid());
+}
+
+TEST_CASE("frame progress follows the clockwise path without replacing rounded corners") {
+  Fixture fixture;
+  ui::Ref<Border> frame;
+  FrameOptions options;
+
+  options.pattern = FramePattern::ROUNDED;
+  options.progress = {ProgressMode::DETERMINATE, .5};
+  options.progressStyle = CellStyle{RgbColor{12, 144, 166}, {}, true};
+  take(ui::mount(*fixture.scene, ui::label("content").framed(frame, options).width(8).height(5)));
+  fixture.arrange({8, 5});
+
+  const auto filled = paint(fixture.app->tree(), frame.node());
+
+  REQUIRE(filled.runs.size() == 22);
+  for (const auto &run : filled.runs) {
+    const auto point = run.origin;
+    const bool active = point.y == 0 || (point.x == 7 && point.y <= 3);
+
+    CHECK((run.style == *options.progressStyle) == active);
+  }
+  CHECK(filled.runs.front().text == "╭");
+  take(setBorderProgress(fixture.app->tree(), frame.node(), {}));
+  const auto ordinary = paint(fixture.app->tree(), frame.node());
+
+  REQUIRE(ordinary.runs.size() == filled.runs.size());
+  for (std::size_t i = 0; i != ordinary.runs.size(); ++i) {
+    CHECK(ordinary.runs[i].text == filled.runs[i].text);
+    CHECK(ordinary.runs[i].origin == filled.runs[i].origin);
+  }
+}
+
+TEST_CASE("frame progress preserves the title, content geometry and checked mutation boundary") {
+  Fixture fixture;
+  ui::Ref<Border> frame;
+  ui::Ref<Button> button;
+  FrameOptions options;
+
+  options.title = "Work";
+  options.titleDecoration = TitleDecoration::SQUARE;
+  options.pattern = FramePattern::ROUNDED;
+  take(ui::mount(*fixture.scene, ui::button(button, "Pause").framed(frame, options).width(24).height(6)));
+  fixture.arrange({24, 6});
+
+  const auto geometry = take(button.geometry());
+  const auto original = paint(fixture.app->tree(), frame.node());
+
+  take(setBorderProgress(fixture.app->tree(), frame.node(), {ProgressMode::SUCCEEDED}));
+  const auto completed = paint(fixture.app->tree(), frame.node());
+
+  REQUIRE(completed.runs.size() == original.runs.size());
+  for (std::size_t i = 0; i != completed.runs.size(); ++i) {
+    CHECK(completed.runs[i].text == original.runs[i].text);
+    CHECK(completed.runs[i].origin == original.runs[i].origin);
+  }
+  CHECK(take(button.geometry()).local == geometry.local);
+  take(fixture.app->tree().consumeFrameRequest());
+  take(setBorderProgress(fixture.app->tree(), frame.node(), {ProgressMode::SUCCEEDED}));
+  CHECK_FALSE(take(fixture.app->tree().consumeFrameRequest()));
+
+  auto invalid = ProgressState{ProgressMode::DETERMINATE, -1};
+  CHECK(setBorderProgress(fixture.app->tree(), frame.node(), invalid) == std::unexpected(TreeError::INVALID_ARGUMENT));
+  CHECK_FALSE(take(fixture.app->tree().consumeFrameRequest()));
+
+  take(fixture.app->tree().frame([&] {
+    CHECK_FALSE(setBorderProgress(fixture.app->tree(), frame.node(), {}));
+  }));
+}
+
+TEST_CASE("progress paths collapse correctly for narrow and degenerate frame allocations") {
+  for (const auto size : {CellSize{1, 1}, CellSize{1, 5}, CellSize{5, 1}, CellSize{2, 2}, CellSize{32, 12}}) {
+    Fixture fixture;
+    ui::Ref<Border> frame;
+    FrameOptions options;
+
+    options.progress = {ProgressMode::SUCCEEDED};
+    options.progressStyle = CellStyle{RgbColor{3, 100, 160}, {}, true};
+    take(ui::mount(*fixture.scene, ui::label("").framed(frame, options).width(size.width).height(size.height)));
+    fixture.arrange(size);
+    const auto sink = paint(fixture.app->tree(), frame.node());
+
+    for (const auto &run : sink.runs) {
+      CHECK(run.style == *options.progressStyle);
+      CHECK(run.origin.x >= 0);
+      CHECK(run.origin.x < size.width);
+      CHECK(run.origin.y >= 0);
+      CHECK(run.origin.y < size.height);
+    }
+  }
+}
+
+TEST_CASE("terminal progress states preserve completed work and existing paint caps") {
+  for (const auto mode : {ProgressMode::FAILED, ProgressMode::CANCELLED}) {
+    CHECK(progressCellActive({mode, .5}, 4, 10));
+    CHECK_FALSE(progressCellActive({mode, .5}, 5, 10));
+  }
+
+  Fixture fixture;
+  ui::Ref<Border> frame;
+  FrameOptions options;
+
+  options.border.maxPaintCells = 4;
+  options.progress = {ProgressMode::SUCCEEDED};
+  take(ui::mount(*fixture.scene, ui::label("").framed(frame, options).width(8).height(4)));
+  fixture.arrange({8, 4});
+  FrameSink sink;
+
+  take(fixture.app->tree().frame([&] {
+    CHECK(fixture.app->tree().paint(frame.node(), sink) == std::unexpected(TreeError::WOULD_BLOCK));
+  }));
+  CHECK(sink.runs.empty());
+  options.progress.mode = static_cast<ProgressMode>(99);
+  CHECK_FALSE(Border::validateFrame(options));
+}
+
+TEST_CASE("progress color overrides preserve the resolved frame background") {
+  Fixture fixture;
+  ui::Ref<Border> frame;
+  FrameOptions options;
+  options.progress = {ProgressMode::SUCCEEDED};
+  options.progressStyle = CellStyle{RgbColor{10, 140, 180}, {}, true};
+  take(ui::mount(*fixture.scene, ui::label("").framed(frame, options).width(8).height(4)));
+  take(fixture.scene->theme(take(parsePss("Border { background: #1e2832; foreground: #bec3cd; }"))));
+  fixture.arrange({8, 4});
+  const auto sink = paint(fixture.app->tree(), frame.node());
+
+  REQUIRE_FALSE(sink.runs.empty());
+  for (const auto &run : sink.runs) {
+    CHECK(run.style.foreground == options.progressStyle->foreground);
+    CHECK(run.style.background == RgbColor{30, 40, 50});
   }
 }
