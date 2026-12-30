@@ -4,6 +4,7 @@
 
 #include <portals/controls.hpp>
 #include <portals/frame.hpp>
+#include <portals/progress.hpp>
 
 #include <array>
 #include <memory>
@@ -69,6 +70,10 @@ struct FrameOptions {
   std::size_t maxTitleBytes{4096}; ///< Positive maximum complete title source bytes, including clipped text.
   TitleDecoration titleDecoration{TitleDecoration::NONE};       ///< Opt-in title ends; NONE keeps the literal title.
   std::optional<CustomTitleDecoration> customTitleDecoration{}; ///< Owning ends overriding the preset.
+
+  ProgressState progress{}; ///< Optional perimeter presentation; HIDDEN preserves legacy paint.
+  std::optional<CellStyle>
+    progressStyle{}; ///< Filled-cell overrides; unset colors inherit the line, absent uses bold emphasis.
 
   /** @brief Destroy owned sources; copy construction preserves checked allocation failures in MSVC Debug. */
   ~FrameOptions() = default;
@@ -178,6 +183,7 @@ private:
   friend struct detail::GlyphProfileAccess;
   friend std::expected<void, TreeError> syncBorder(WidgetTree &, Node<Border>);
   friend std::expected<void, TreeError> syncBorder(WidgetTree &, Node<Border>, Node<Widget>);
+  friend std::expected<void, TreeError> setBorderProgress(WidgetTree &, Node<Border>, ProgressState);
   friend std::expected<void, TreeError> setBorderTitle(WidgetTree &, Node<Border>, const GraphemeText &);
   Column layout_;
   FrameOptions options_;
@@ -264,6 +270,15 @@ std::expected<void, TreeError> adjustGaugeValue(WidgetTree &tree, Node<Gauge> no
  * @return Tree boundary error or success; unchanged presentation requests no redraw.
  */
 std::expected<void, TreeError> syncBorder(WidgetTree &tree, Node<Border> node);
+/** @brief Publish progress through the checked UI mutation boundary.
+ * @param tree Borrowed UI owner, between frames.
+ * @param node Live frame; its title, geometry, content and focus eligibility are unchanged.
+ * @param progress Finite normalized presentation. HIDDEN restores ordinary decoration.
+ * @return Boundary/identity error, INVALID_ARGUMENT without mutation, or success.
+ * Equal states do not invalidate; changed states invalidate PAINT before nonthrowing publication.
+ * Animation is caller-driven through the existing scheduler; this setter starts no timer.
+ */
+std::expected<void, TreeError> setBorderProgress(WidgetTree &tree, Node<Border> node, ProgressState progress);
 /** @param tree Borrowed UI owner; synchronization is allowed only between frames.
  * @param node Live frame receiving disabled/focused/normal presentation without becoming a focus target.
  * @param focused Empty observer, this frame, or another live node in tree; descendants project focused appearance.

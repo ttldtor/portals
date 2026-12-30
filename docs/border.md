@@ -36,3 +36,27 @@ Border:focused { frame-ends-bold: true; }
 Runtime PSS also accepts `width` and `height` as nonnegative cells, `auto`, `fit-content` or `flex(positive weight)`, and `min-width`, `max-width`, `min-height`, `max-height` as nonnegative cell bounds. Size selectors cannot include state or `:read-only`; conflicting bounds reject the update. Compile-time PSS supports `min-width` among these size properties. See [layout](layout.md) and [cascade](styling-guide.md).
 
 See `portals::Border`, `BorderOptions`, `FrameOptions`, `ui::border`, and `ui::frame` for exact signatures.
+
+## Perimeter progress
+
+![Dark and light, 32 columns](images/perimeter-progress-themes.png)
+
+![Animation and resizing](images/perimeter-progress.gif)
+
+These are real xterm pixels replaying captured Portals VT output; they are not Windows Terminal screenshots. GIF timing is illustrative.
+
+The [native perimeter example](../examples/perimeter_progress/main.cpp) animates an existing rounded frame without replacing its content. Build only `portals_perimeter_progress`; run with `--theme dark` or `--theme light`. `--help` opens no terminal. `--seconds 20` makes a bounded unattended session. F2 changes theme, Space pauses, F5 restarts determinate progress, F6 selects unknown duration, F7 fails, F8 cancels and F10 exits.
+
+`FrameOptions::progress` accepts a `ProgressState`. Its default `HIDDEN` preserves ordinary frame painting. Between frames, publish through `setBorderProgress(tree, borderNode, state)`; an equal state requests no redraw. Rejected state or tree-boundary checks preserve the previous presentation. This is display state, not a task executor or cancellation mechanism.
+
+The clockwise path starts at the top-left, continues right, down, left and up. Rounded/custom/ASCII glyphs, title decoration, clipping, exclusions, child geometry and focus behavior remain unchanged. The geometric path retains gaps for title text, exclusions and absent sides. One-row/one-column allocations visit each cell only once. The existing perimeter paint cap still applies before submission.
+
+Filled cells use the resolved line appearance with bold emphasis by default. An optional owning `progressStyle` supplies the filled-cell style; choose its colors from the application's palette, and leave the background unset to inherit the resolved frame-line background. Title text and its ends retain their own styles.
+
+All fractions are finite and in [0,1]; the indeterminate segment must be positive. `SUCCEEDED` fills the path; `FAILED` and `CANCELLED` retain the completed fraction. An indeterminate segment wraps around the path, covering at least one cell. `progressPhase(elapsed, period)` computes the phase without reading a clock and rejects negative elapsed time or a nonpositive period. The shared helper accepts paths through 2^53 cells; larger paths select no cells.
+
+Drive animation through the existing application scheduler and close its UI scope before captured state retires, as the example does. No widget-owned timer, thread, JavaScript runtime or screen takeover is introduced. Stop scheduling when paused or terminal; hidden controls should not be animated by an application timer.
+
+`--check` prepares and closes the selected theme and keyboard bindings without opening a terminal; it does not replace viewport checks.
+
+If a theme already makes the line bold, supply a contrasting palette foreground in `progressStyle` so completion remains distinguishable.

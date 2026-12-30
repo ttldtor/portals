@@ -1,0 +1,12 @@
+add_executable(portals_perimeter_progress main.cpp)
+target_link_libraries(portals_perimeter_progress PRIVATE portals::core portals::lyra)
+portals_enable_warnings(portals_perimeter_progress)
+
+if(PORTALS_BUILD_TESTS)
+  enable_testing()
+  add_test(NAME portals.perimeter-progress-dark-prepare COMMAND portals_perimeter_progress --theme dark --check)
+  add_test(NAME portals.perimeter-progress-light-prepare COMMAND portals_perimeter_progress --theme light --check)
+  set_tests_properties(portals.perimeter-progress-dark-prepare portals.perimeter-progress-light-prepare PROPERTIES TIMEOUT 10)
+  add_test(NAME portals.perimeter-progress-help COMMAND portals_perimeter_progress --help)
+  set_tests_properties(portals.perimeter-progress-help PROPERTIES PASS_REGULAR_EXPRESSION "Perimeter progress" TIMEOUT 10)
+endif()

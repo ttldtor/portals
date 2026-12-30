@@ -218,6 +218,69 @@ std::uint64_t perimeterCells(FrameSides sides, CellSize size, std::span<const Ce
 
   return cells;
 }
+
+// The path includes title/exclusion/absent-side gaps, keeping animation stationary across updates.
+bool frameProgressActive(const ProgressState &progress, CellSize size, CellPoint point) noexcept {
+  if (progress.mode == ProgressMode::HIDDEN) {
+    return false;
+  }
+
+  const auto width = static_cast<std::uint64_t>(size.width);
+  const auto height = static_cast<std::uint64_t>(size.height);
+  const auto x = static_cast<std::uint64_t>(point.x);
+  const auto y = static_cast<std::uint64_t>(point.y);
+
+  if (width == 1) {
+    return progressCellActive(progress, y, height);
+  }
+
+  if (height == 1) {
+    return progressCellActive(progress, x, width);
+  }
+
+  const auto count = 2 * width + 2 * height - 4;
+  std::uint64_t position{};
+
+  if (point.y == 0) {
+    position = x;
+  } else if (point.x == size.width - 1) {
+    position = width - 1 + y;
+  } else if (point.y == size.height - 1) {
+    position = width + height - 2 + width - 1 - x;
+  } else {
+    position = 2 * width + height - 3 + height - 1 - y;
+  }
+
+  return progressCellActive(progress, position, count);
+}
+
+CellStyle frameProgressStyle(CellStyle line, const FrameOptions &options, CellSize size, CellPoint point) noexcept {
+  if (!frameProgressActive(options.progress, size, point)) {
+    return line;
+  }
+
+  if (!options.progressStyle) {
+    line.bold = true;
+
+    return line;
+  }
+
+  const auto &active = *options.progressStyle;
+
+  if (active.foreground) {
+    line.foreground = active.foreground;
+  }
+
+  if (active.background) {
+    line.background = active.background;
+  }
+
+  line.bold = active.bold;
+  line.italic = active.italic;
+  line.underline = active.underline;
+
+  return line;
+}
 } // namespace
 
 namespace detail {
@@ -377,6 +440,10 @@ std::expected<void, TreeError> paintFrame(PaintContext &context, const PreparedF
     return std::unexpected(TreeError::WOULD_BLOCK);
   }
 
+  if (!options.progress.valid()) {
+    return std::unexpected(TreeError::INVALID_ARGUMENT);
+  }
+
   const auto placement = titlePlacement(text, options, bounds.size(), exclusions, titleInset);
   const auto sides = options.sides;
   auto draw = [&](std::int32_t x, std::int32_t y, std::size_t index) {
@@ -386,7 +453,9 @@ std::expected<void, TreeError> paintFrame(PaintContext &context, const PreparedF
       }
     }
 
-    return submitGlyph(context, {x, y}, text.glyphs[index], bounds, appearance.line.value_or(style));
+    const auto lineStyle = frameProgressStyle(appearance.line.value_or(style), options, bounds.size(), {x, y});
+
+    return submitGlyph(context, {x, y}, text.glyphs[index], bounds, lineStyle);
   };
   auto row = [&](std::int32_t y, bool top) -> std::expected<void, TreeError> {
     for (std::int32_t x = 0; x < width;) {
@@ -544,6 +613,10 @@ std::expected<void, TreeError> Border::validate(BorderOptions options) {
 }
 
 std::expected<void, TreeError> Border::validateFrame(const FrameOptions &options) noexcept {
+  if (!options.progress.valid()) {
+    return std::unexpected(TreeError::INVALID_ARGUMENT);
+  }
+
   if (!validGlyphs(options.border.glyphs) || options.border.maxPaintCells == 0 || options.maxTitleBytes == 0 ||
       options.title.size() > options.maxTitleBytes ||
       (options.titleAlignment != FrameTitleAlignment::START && options.titleAlignment != FrameTitleAlignment::CENTER &&
@@ -800,6 +873,30 @@ std::expected<void, TreeError> adjustGaugeValue(WidgetTree &tree, Node<Gauge> no
 
 std::expected<void, TreeError> syncBorder(WidgetTree &tree, Node<Border> node) {
   return syncBorder(tree, node, {});
+}
+
+std::expected<void, TreeError> setBorderProgress(WidgetTree &tree, Node<Border> node, ProgressState progress) {
+  std::expected<void, TreeError> result;
+
+  const auto edited = tree.edit(node, [&](Border &border) {
+    if (!progress.valid()) {
+      result = std::unexpected(TreeError::INVALID_ARGUMENT);
+
+      return;
+    }
+
+    if (border.options_.progress == progress) {
+      return;
+    }
+
+    result = tree.invalidate(node, Invalidation::PAINT);
+
+    if (result) {
+      border.options_.progress = progress;
+    }
+  });
+
+  return edited ? result : edited;
 }
 
 std::expected<void, TreeError> setBorderTitle(WidgetTree &tree, Node<Border> node, const GraphemeText &title) try {
