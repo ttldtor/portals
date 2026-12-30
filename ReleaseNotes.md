@@ -5,6 +5,8 @@ planned work is not included. An **Unreleased** heading has no publication date.
 
 ## Unreleased
 
+## v0.17.0 (2026-12-31)
+
 ### Added
 
 - Opt-in clockwise perimeter progress on existing frames: determinate work, an indeterminate moving segment, success, failure and cancellation preserve frame glyphs, captions and child content.
