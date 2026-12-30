@@ -5,6 +5,16 @@ planned work is not included. An **Unreleased** heading has no publication date.
 
 ## Unreleased
 
+### Added
+
+- Opt-in clockwise perimeter progress on existing frames: determinate work, an indeterminate moving segment, success, failure and cancellation preserve frame glyphs, captions and child content.
+- Reusable native C++ progress snapshots and configurable one-cell animation helpers. Cadence follows path length and explicit rate limits; delayed callbacks slow motion instead of skipping cells. Animation uses the application's scheduler, without a JavaScript runtime or widget-owned threads.
+- A perimeter-progress example with dark/light themes, pause, resize and headless preparation checks, accompanied by real-time terminal captures.
+
+### Compatibility
+
+- Existing frame calls keep progress disabled by default. FrameOptions has additional presentation fields; rebuild installed consumers and use headers and libraries from the same SDK.
+
 ## v0.16.0 (2026-12-28)
 
 ### Added
