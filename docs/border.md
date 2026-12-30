@@ -39,11 +39,11 @@ See `portals::Border`, `BorderOptions`, `FrameOptions`, `ui::border`, and `ui::f
 
 ## Perimeter progress
 
-![Dark and light, 32 columns](images/perimeter-progress-themes.png)
+![Dark and light, 32 columns](images/perimeter-progress-realtime-themes.png)
 
-![Animation and resizing](images/perimeter-progress.gif)
+![Animation and resizing](images/perimeter-progress-realtime.gif)
 
-These are real xterm pixels replaying captured Portals VT output; they are not Windows Terminal screenshots. GIF timing is illustrative.
+These are real xterm pixels replaying captured Portals VT output; they are not Windows Terminal screenshots. The GIF uses the recorded wall-clock tempo.
 
 The [native perimeter example](../examples/perimeter_progress/main.cpp) animates an existing rounded frame without replacing its content. Build only `portals_perimeter_progress`; run with `--theme dark` or `--theme light`. `--help` opens no terminal. `--seconds 20` makes a bounded unattended session. F2 changes theme, Space pauses, F5 restarts determinate progress, F6 selects unknown duration, F7 fails, F8 cancels and F10 exits.
 
@@ -60,3 +60,15 @@ Drive animation through the existing application scheduler and close its UI scop
 `--check` prepares and closes the selected theme and keyboard bindings without opening a terminal; it does not replace viewport checks.
 
 If a theme already makes the line bold, supply a contrasting palette foreground in `progressStyle` so completion remains distinguishable.
+
+### One-cell pacing
+
+Use [progress_animation.hpp](../include/portals/progress_animation.hpp) for a length-aware update interval and one-cell phase steps. progressPerimeterCells counts the current geometric allocation; progressAnimationInterval combines its length with an explicit preferred revolution and rate limits. advanceProgressPhase takes one step per delivered update, preserving normalized position when the path changes.
+
+The helper creates no timer. Schedule the next callback from the current scheduler time, not an expired deadline: a delayed terminal slows the motion instead of triggering catch-up jumps. Invalid or unavailable geometry should wait for a completed layout before stepping. Authoritative determinate values remain unchanged; a real work-completion jump must not be hidden by presentation smoothing.
+
+The example permits 60 rendering FPS and requests 17–31 ms updates (33..60 FPS policy before integer rounding and host latency). On the checked Windows host, the visible step was one cell with typical intervals around31ms; narrow-window p95 was about46ms. These are observations, not a guarantee of60 physically distinct frames per second.
+
+This GIF uses the recorded wall-clock tempo. It is derived at50FPS from60FPS native xterm pixel captures of timed ConPTY output; frame delays are not extended for demonstration.
+
+Keep the application render-rate cap at least as high as the chosen animation policy. A slower renderer or terminal may coalesce updates; one cell per callback does not guarantee a separate physical display frame.

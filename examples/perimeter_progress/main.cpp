@@ -1,6 +1,7 @@
 // Copyright (c) 2026 ttldtor.
 // SPDX-License-Identifier: BSL-1.0
 #include "../gallery/common.hpp"
+#include <portals/progress_animation.hpp>
 #include <portals/ui_lyra.hpp>
 #include <portals/ui_style.hpp>
 
@@ -19,6 +20,13 @@ public:
       : light_(light), scene_(ui::scene([this](ManagedScene &, Application &) {
           return content();
         })) {
+    scene_.applicationOptions([] {
+      ApplicationOptions options;
+
+      options.framesPerSecond = 60;
+
+      return options;
+    });
     scene_.configure([this, seconds](ManagedScene &owner, Application &app) {
       app_ = &app;
       owner_ = &owner;
@@ -72,9 +80,10 @@ public:
   }
 
 private:
-  static constexpr SchedulerTime CADENCE_MS = 60;
+  // Keep the longest requested wait at 31 ms; the observed host coalesces longer waits.
+  static constexpr ProgressAnimationOptions ANIMATION_OPTIONS{std::chrono::milliseconds{6000}, 33, 60};
+  static constexpr SchedulerTime INITIAL_CADENCE_MS = 31;
   static constexpr SchedulerTime COMPLETION_MS = 12000;
-  static constexpr SchedulerTime REVOLUTION_MS = 2400;
 
   ui::Description<Column> content() {
     FrameOptions frame;
@@ -116,8 +125,28 @@ private:
       : std::format("{}: {}%{}", mode, static_cast<int>(state_.value * 100), suffix);
   }
 
+  std::uint64_t currentPathCells() {
+    const auto geometry = border_.geometry();
+
+    if (!geometry) {
+      const auto treeError = std::get_if<TreeError>(&geometry.error().cause);
+
+      if (treeError && *treeError == TreeError::INVALID_GEOMETRY) {
+        return 0;
+      }
+
+      example::take(geometry);
+    }
+
+    return progressPerimeterCells(geometry->local.size());
+  }
+
   void schedule() {
-    timer_ = example::take(app_->scheduler().at(scope_, app_->now() + CADENCE_MS, [this] {
+    const auto cells = currentPathCells();
+    const auto interval = progressAnimationInterval(cells, ANIMATION_OPTIONS);
+    const auto delay = interval ? static_cast<SchedulerTime>(interval->count()) : INITIAL_CADENCE_MS;
+
+    timer_ = example::take(app_->scheduler().at(scope_, app_->now() + delay, [this] {
       elapsed_ += app_->now() - last_;
       last_ = app_->now();
 
@@ -128,7 +157,11 @@ private:
           state_.mode = ProgressMode::SUCCEEDED;
         }
       } else {
-        state_.phase = *progressPhase(std::chrono::milliseconds(elapsed_), std::chrono::milliseconds(REVOLUTION_MS));
+        const auto next = advanceProgressPhase(state_.phase, currentPathCells());
+
+        if (next) {
+          state_.phase = *next;
+        }
       }
 
       publish();
