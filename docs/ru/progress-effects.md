@@ -91,15 +91,15 @@ F3/F4 выбирают предыдущий/следующий эффект; F2 
 
 | Семейство, 32 колонки | Тёмная тема | Светлая тема |
 |---|---|---|
-| LoadingState.water | ![Вода, тёмная](images/progress-effects/water-dark-narrow.gif) | ![Вода, светлая](images/progress-effects/water-light-narrow.gif) |
-| Animal.ducks | ![Утки, тёмная](images/progress-effects/ducks-dark-narrow.gif) | ![Утки, светлая](images/progress-effects/ducks-light-narrow.gif) |
-| BloodBar.pulse | ![Пульс, тёмная](images/progress-effects/pulse-dark-narrow.gif) | ![Пульс, светлая](images/progress-effects/pulse-light-narrow.gif) |
-| Toy.slinky | ![Пружина, тёмная](images/progress-effects/slinky-dark-narrow.gif) | ![Пружина, светлая](images/progress-effects/slinky-light-narrow.gif) |
+| LoadingState.water | ![Вода, тёмная](../images/progress-effects/water-dark-narrow.gif) | ![Вода, светлая](../images/progress-effects/water-light-narrow.gif) |
+| Animal.ducks | ![Утки, тёмная](../images/progress-effects/ducks-dark-narrow.gif) | ![Утки, светлая](../images/progress-effects/ducks-light-narrow.gif) |
+| BloodBar.pulse | ![Пульс, тёмная](../images/progress-effects/pulse-dark-narrow.gif) | ![Пульс, светлая](../images/progress-effects/pulse-light-narrow.gif) |
+| Toy.slinky | ![Пружина, тёмная](../images/progress-effects/slinky-dark-narrow.gif) | ![Пружина, светлая](../images/progress-effects/slinky-light-narrow.gif) |
 
-Полный каталог: [тёмная тема, 80 колонок](images/progress-effects/catalog-dark-wide.png),
-[светлая тема, 80 колонок](images/progress-effects/catalog-light-wide.png),
-[тёмная тема, 32 колонки](images/progress-effects/catalog-dark-narrow.png),
-[светлая тема, 32 колонки](images/progress-effects/catalog-light-narrow.png).
+Полный каталог: [тёмная тема, 80 колонок](../images/progress-effects/catalog-dark-wide.png),
+[светлая тема, 80 колонок](../images/progress-effects/catalog-light-wide.png),
+[тёмная тема, 32 колонки](../images/progress-effects/catalog-dark-narrow.png),
+[светлая тема, 32 колонки](../images/progress-effects/catalog-light-narrow.png).
 
 Это кадрированные нативные пиксели xterm, воспроизводящего записанный вывод
 Windows ConPTY с исходными временными отметками. Это не снимки физического
