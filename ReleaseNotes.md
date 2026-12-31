@@ -5,6 +5,20 @@ planned work is not included. An **Unreleased** heading has no publication date.
 
 ## Unreleased
 
+## v0.18.0 (2026-12-31)
+
+### Added
+
+- Twelve opt-in Gauge fill ramps with prepared Unicode cells and whole-ramp ASCII fallback for incompatible terminal widths. Existing solid fill remains the default.
+- Thirty-four owning activity-spinner sequences, with exact frame intervals and per-frame holds. Adjacent repeated frames are compressed without raising the default frame budget; pause, reduced motion and hidden-widget scheduling remain supported.
+- Explicitly prepared numeric heat maps, labeled horizontal signed bars and scalar progress rings. Visible-only preparation, finite budgets and transactional failure preserve bounded work; painting retains no source spans and performs no presentation allocation.
+- A themed `ui::chartSurface` recipe and native loading/value-chart galleries, with English/Russian guides and recorded-speed terminal examples in light and dark themes.
+
+### Compatibility
+
+- Existing Spinner presets, Gauge solid fill and model-backed Chart modes remain available. Public option and widget layouts have grown: rebuild consumers and use headers/libraries from the same SDK.
+- Activity frame data includes its MIT permission notice in source, installed SDKs and browser bundles. No JavaScript runtime is added to native controls.
+
 ## v0.17.0 (2026-12-31)
 
 ### Added
