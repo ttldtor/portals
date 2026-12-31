@@ -5,6 +5,19 @@ planned work is not included. An **Unreleased** heading has no publication date.
 
 ## Unreleased
 
+## v0.19.0 (2026-12-31)
+
+### Added
+
+- An owning prepared native progress-effect surface with fifty presets: all twenty-four LoadingState, ten Animal, six BloodBar and ten Toy effects from the pinned catalog. Applications supply progress and reference ticks through their existing scheduler; no JavaScript runtime or hidden worker is added.
+- Checked whole-frame replacement, finite cell budgets, allocation-free painting, theme-aware semantic accents and one-cell Unicode/ASCII fallback. Failed preparation preserves the previous complete frame; terminal states and reduced motion freeze animation without changing authoritative work progress.
+- A native progress-effect gallery with English/Russian guides, all fifty captured effects in dark/light themes at 80 and 32 columns, and original-speed animations.
+
+### Compatibility
+
+- Existing Gauge fills, Spinner presets, model-backed charts, prepared chart surfaces and frame progress remain available. Native progress effects use a separate opt-in API. Toy artwork uses two rows and merges details when the allocated viewport is very small.
+- The SDK includes the MIT permission notice for adapted artwork. Rebuild consumers and keep headers and libraries from the same SDK.
+
 ## v0.18.0 (2026-12-31)
 
 ### Added

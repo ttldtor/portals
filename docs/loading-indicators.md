@@ -198,3 +198,9 @@ recorded playback speed. Pixels come from xterm replaying captured Windows ConPT
 output with its original timestamps; this is not a Windows Terminal screenshot,
 and the terminal font may differ. The native session also exercises 80×25,
 resize, pause/resume and orderly exit. Glyph appearance depends on terminal support.
+
+## Procedural progress artwork
+
+For the fifty LoadingState, Animal, BloodBar and Toy variants, see
+[prepared progress effects](progress-effects.md). The application supplies progress
+and reference ticks; these effects do not start a timer or work themselves.
