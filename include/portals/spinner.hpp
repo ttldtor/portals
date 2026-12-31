@@ -98,6 +98,13 @@ struct SpinnerOptions {
   std::size_t maxFrameCells{64};                         ///< Positive maximum cells per frame.
   std::size_t maxPaintCells{16384};                      ///< Positive allocated-area paint budget.
 
+  /** @brief Optional positive interval multiples in resolved frame order; empty means one interval per frame.
+   * The vector owns its entries. A nonempty vector must match the prepared sequence exactly.
+   * Holds do not add frames or polling timers; pause/resume restarts the current frame's complete hold.
+   * Each product with interval must fit SchedulerTime. Reduced motion still selects static frame zero.
+   */
+  std::vector<std::uint32_t> frameHolds = std::vector<std::uint32_t>(0);
+
   /** @brief Preserve fallible owning copies, including MSVC Debug iterator proxy allocations. */
   ~SpinnerOptions() = default;
 };

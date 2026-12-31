@@ -135,6 +135,18 @@ std::shared_ptr<detail::SpinnerDefinition> compile(WidthPolicy width, SpinnerOpt
     }
     begin = end + 1;
   }
+  if (!config.frameHolds.empty()) {
+    if (config.frameHolds.size() != result->frames.size()) {
+      return fail(TreeError::INVALID_ARGUMENT);
+    }
+
+    for (const auto hold : config.frameHolds) {
+      if (hold == 0 || config.interval > std::numeric_limits<SchedulerTime>::max() / hold) {
+        return fail(TreeError::INVALID_ARGUMENT);
+      }
+    }
+  }
+
   auto label = resolver ? config.label.resolve(width, resolver) : config.label.resolve(width);
   if (!label) {
     result->textFailure = label.error();
@@ -373,24 +385,26 @@ std::expected<void, TreeError> ManagedScene::armSpinner(const std::shared_ptr<de
   }
   const auto &config = record->definition->options;
   const auto now = app_.now();
+  const auto hold = config.frameHolds.empty() ? 1 : config.frameHolds[record->frame];
+  const auto duration = config.interval * hold;
+
   if (record->generation == std::numeric_limits<std::uint64_t>::max() ||
-      config.interval > std::numeric_limits<SchedulerTime>::max() - now) {
+      duration > std::numeric_limits<SchedulerTime>::max() - now) {
     return std::unexpected(TreeError::IDENTITY_EXHAUSTED);
   }
   const auto generation = ++record->generation;
   const auto lifetime = std::weak_ptr(lifetime_);
   std::expected<Subscription, SchedulerError> reserved = std::unexpected(SchedulerError::CLOSED);
   auto checked = app_.tree().withScope(record->node, [&](const UiScope &scope) {
-    reserved =
-      app_.scheduler().at(scope, now + config.interval,
-                          [this, weak = std::weak_ptr(record), lifetime = std::weak_ptr(lifetime_), generation] {
-                            if (lifetime.expired()) {
-                              return;
-                            }
-                            if (auto entered = weak.lock()) {
-                              tickSpinner(entered, generation);
-                            }
-                          });
+    reserved = app_.scheduler().at(
+      scope, now + duration, [this, weak = std::weak_ptr(record), lifetime = std::weak_ptr(lifetime_), generation] {
+        if (lifetime.expired()) {
+          return;
+        }
+        if (auto entered = weak.lock()) {
+          tickSpinner(entered, generation);
+        }
+      });
   });
   if (lifetime.expired()) {
     return std::unexpected(TreeError::CLOSED);

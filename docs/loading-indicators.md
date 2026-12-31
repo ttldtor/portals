@@ -95,6 +95,21 @@ per frame and 16384 allocated paint cells. The corresponding methods are
 `.maxFrames(...)`, `.maxFrameBytes(...)`, `.maxFrameCells(...)` and
 `.maxPaintCells(...)`. Invalid settings produce typed preparation errors.
 
+## Hold individual frames
+
+`SpinnerOptions::frameHolds` is an optional owning vector of positive multiples
+of `interval`, in prepared frame order. Empty preserves uniform timing. For
+`frames = "a\nb\nc"`, `interval = 100` and `frameHolds = {3, 1, 2}`, the
+three frames remain visible for 300, 100 and 200 ms. The sequence still stores
+three frames and schedules one deadline per visible change, without polling.
+
+The vector must match the resolved frame count, including any built-in fallback.
+Zero holds and multiplication overflow are configuration errors; the existing
+frame and source-byte budgets still apply. Reverse traversal holds the current
+frame before moving backward. Pause/resume starts a fresh complete hold for the
+current frame; delayed delivery never catches up. Reduced motion remains static.
+Set holds through `SpinnerOptions`; there is no corresponding resource leaf.
+
 ## Labels, styles and resources
 
 The [complete resource program](examples/guide_loading_resource.cpp) declares a Spinner in configuration and connects buttons in C++. Build `portals_docs_loading_resource` with tests enabled and run it in a terminal.

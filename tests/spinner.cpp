@@ -693,3 +693,99 @@ TEST_CASE("Ref label resolver may remove its scene before staged publication") {
   f.now = 10000;
   CHECK(take(f.app->scheduler().dispatch()).timers == 0);
 }
+
+TEST_CASE("owning frame holds preserve timing without polling or catch-up") {
+  Fixture f;
+  SpinnerOptions options;
+  options.frames = "a\nb\nc";
+  options.interval = 10;
+  options.frameHolds = {3, 1, 2};
+
+  const auto node = take(ui::mount(*f.scene, ui::spinner(options)));
+
+  f.prepare();
+  CHECK(f.advance(29).timers == 0);
+  CHECK(f.frame(node) == 0);
+  CHECK(f.advance(30).timers == 1);
+  CHECK(f.frame(node) == 1);
+  CHECK(f.advance(40).timers == 1);
+  CHECK(f.frame(node) == 2);
+  CHECK(f.advance(59).timers == 0);
+  CHECK(f.advance(60).timers == 1);
+  CHECK(f.frame(node) == 0);
+  CHECK(f.advance(1000).timers == 1);
+  CHECK(f.frame(node) == 1);
+  CHECK(f.advance(1000).timers == 0);
+
+  take(setSpinnerActive(f.app->tree(), node, false));
+  f.prepare();
+  CHECK(f.advance(2000).timers == 0);
+
+  take(setSpinnerActive(f.app->tree(), node, true));
+  f.prepare();
+  CHECK(f.advance(2009).timers == 0);
+  CHECK(f.advance(2010).timers == 1);
+  CHECK(f.frame(node) == 2);
+
+  take(f.scene->remove(node));
+  CHECK(f.advance(3000).timers == 0);
+}
+
+TEST_CASE("reverse traversal retains the current frame hold and pauses while clipped") {
+  Fixture f;
+  SpinnerOptions options;
+  options.frames = "a\nb\nc";
+  options.interval = 10;
+  options.direction = SpinnerDirection::REVERSE;
+  options.frameHolds = {3, 1, 2};
+
+  const auto node = take(ui::mount(*f.scene, ui::spinner(options)));
+
+  f.prepare();
+  CHECK(f.advance(30).timers == 1);
+  CHECK(f.frame(node) == 2);
+  CHECK(f.advance(49).timers == 0);
+  CHECK(f.advance(50).timers == 1);
+  CHECK(f.frame(node) == 1);
+
+  take(f.app->tree().setVisible(node, false));
+  f.prepare();
+  CHECK(f.advance(1000).timers == 0);
+
+  take(f.app->tree().setVisible(node, true));
+  f.prepare();
+  CHECK(f.advance(1009).timers == 0);
+  CHECK(f.advance(1010).timers == 1);
+  CHECK(f.frame(node) == 0);
+}
+
+TEST_CASE("frame hold validation rejects mismatches zero and overflow transactionally") {
+  SpinnerOptions options;
+  options.frames = "a\nb";
+  options.interval = 10;
+  options.frameHolds = {1};
+  CHECK(Spinner::validate({}, options).error() == TreeError::INVALID_ARGUMENT);
+
+  options.frameHolds = {1, 0};
+  CHECK(Spinner::validate({}, options).error() == TreeError::INVALID_ARGUMENT);
+
+  options.interval = std::numeric_limits<SchedulerTime>::max();
+  options.frameHolds = {1, 2};
+  CHECK(Spinner::validate({}, options).error() == TreeError::INVALID_ARGUMENT);
+
+  Fixture f;
+  const auto node = take(ui::mount(*f.scene, ui::spinner()));
+
+  f.prepare();
+  CHECK(setSpinner(f.app->tree(), node, options).error() == TreeError::INVALID_ARGUMENT);
+  CHECK(f.advance(100).timers == 1);
+  CHECK(f.frame(node) == 1);
+
+  options.interval = 10;
+  options.frameHolds = {3, 1};
+  options.reducedMotion = true;
+  take(setSpinner(f.app->tree(), node, options));
+  f.prepare();
+  CHECK(f.advance(1000).timers == 0);
+  CHECK(f.frame(node) == 0);
+}
