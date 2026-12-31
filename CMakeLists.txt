@@ -163,7 +163,7 @@ target_sources(portals_core PRIVATE src/widgets/ui_style.cpp)
 target_sources(portals_core PRIVATE src/styles/style_snapshot.cpp src/shadow_texture.cpp src/styles/shadow_texture_pss.cpp)
 target_sources(portals_core PRIVATE src/widgets/ui_app.cpp)
 
-target_sources(portals_core PRIVATE src/widgets/primitives.cpp src/widgets/glyph_profiles.cpp src/widgets/data_presentation.cpp src/widgets/spinner.cpp)
+target_sources(portals_core PRIVATE src/widgets/primitives.cpp src/widgets/glyph_profiles.cpp src/widgets/data_presentation.cpp src/widgets/spinner.cpp src/widgets/spinner_presets.cpp)
 
 target_sources(portals_core PRIVATE src/views/scroll_controller.cpp)
 
@@ -265,6 +265,8 @@ install(TARGETS portals_core portals_utf8proc portals_aggregate portals_lyra EXP
   ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}/$<CONFIG>"
 )
 install(DIRECTORY include/portals DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}")
+install(FILES vendor/cli-kit/LICENSE.txt
+  DESTINATION "${CMAKE_INSTALL_DATADIR}/Portals/licenses" RENAME cli-kit-LICENSE.txt)
 install(FILES vendor/code-language-data/LICENSE.txt
   DESTINATION "${CMAKE_INSTALL_DATADIR}/Portals/licenses" RENAME code-language-data-LICENSE.txt)
 install(FILES vendor/code-language-data/lexilla-LICENSE.txt

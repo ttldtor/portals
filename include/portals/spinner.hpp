@@ -6,8 +6,10 @@
 #include <portals/text_value.hpp>
 
 #include <array>
+#include <cstdint>
 #include <initializer_list>
 #include <string_view>
+#include <vector>
 
 namespace portals {
 /** @brief Owning synchronous label lookup, invoked only while staging a configuration. */

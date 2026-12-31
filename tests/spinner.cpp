@@ -1,7 +1,9 @@
 // Copyright (c) 2026 ttldtor.
 // SPDX-License-Identifier: BSL-1.0
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
+#include "fixtures/spinner_activity_expected.hpp"
 #include <doctest.h>
+#include <portals/spinner_presets.hpp>
 #include <portals/ui_scene_resource.hpp>
 #include <portals/ui_style.hpp>
 
@@ -787,5 +789,108 @@ TEST_CASE("frame hold validation rejects mismatches zero and overflow transactio
   take(setSpinner(f.app->tree(), node, options));
   f.prepare();
   CHECK(f.advance(1000).timers == 0);
+  CHECK(f.frame(node) == 0);
+}
+
+namespace {
+std::vector<std::string_view> splitActivityFrames(std::string_view source) {
+  std::vector<std::string_view> result(0);
+
+  for (std::size_t begin = 0;;) {
+    const auto end = source.find('\n', begin);
+
+    result.push_back(source.substr(begin, end == std::string_view::npos ? end : end - begin));
+
+    if (end == std::string_view::npos) {
+      return result;
+    }
+
+    begin = end + 1;
+  }
+}
+} // namespace
+
+TEST_CASE("all34 activity sequences preserve every original tick through owning compressed holds") {
+  REQUIRE(ACTIVITY_SPINNER_NAMES.size() == activityExpected::SEQUENCES.size());
+
+  for (std::size_t index = 0; index < activityExpected::SEQUENCES.size(); ++index) {
+    const auto &expected = activityExpected::SEQUENCES[index];
+    const auto original = splitActivityFrames(expected.frames);
+    auto options = take(activitySpinnerOptions(expected.name));
+    const auto prepared = splitActivityFrames(options.frames);
+
+    INFO(expected.name);
+    CHECK(ACTIVITY_SPINNER_NAMES[index] == expected.name);
+    CHECK(options.interval == expected.interval);
+    CHECK(options.maxFrames == 64);
+    CHECK(prepared.size() <= options.maxFrames);
+    CHECK(Spinner::validate({}, options));
+
+    WidthPolicy wide;
+
+    wide.ambiguous = AmbiguousWidth::WIDE;
+    CHECK(Spinner::validate(wide, options));
+
+    Fixture f;
+    const auto node = take(ui::mount(*f.scene, ui::spinner(options)));
+
+    f.prepare();
+
+    for (std::size_t tick = 0; tick <= original.size() * 2; ++tick) {
+      if (tick != 0) {
+        CHECK(f.advance(expected.interval * tick).timers <= 1);
+      }
+
+      CHECK(prepared[f.frame(node)] == original[tick % original.size()]);
+    }
+
+    take(f.scene->remove(node));
+    CHECK(f.advance(expected.interval * (original.size() * 2 + 100)).timers == 0);
+
+    auto ascii = take(activitySpinnerOptions(expected.name, true));
+
+    CHECK(ascii.frames.empty());
+    CHECK(ascii.frameHolds.empty());
+    CHECK(ascii.preset == SpinnerPreset::LINE);
+    CHECK(ascii.interval == expected.interval);
+    CHECK(Spinner::validate(wide, ascii));
+  }
+}
+
+TEST_CASE("activity options report unknown names and allocation failure without raising budgets") {
+  for (const auto name : {"", "Thinking", "not-an-activity"}) {
+    const auto missing = activitySpinnerOptions(name);
+
+    REQUIRE_FALSE(missing);
+    CHECK(missing.error() == TreeError::INVALID_ARGUMENT);
+  }
+
+  bool completed{};
+
+  for (std::ptrdiff_t budget = 0; budget < 256 && !completed; ++budget) {
+    allocationTest::remaining = budget;
+    auto options = activitySpinnerOptions("randomSelection");
+    allocationTest::remaining = -1;
+
+    if (!options) {
+      CHECK(options.error() == TreeError::NO_MEMORY);
+    } else {
+      completed = true;
+      CHECK(options->maxFrames == 64);
+      CHECK(options->frameHolds.size() == 32);
+    }
+  }
+
+  CHECK(completed);
+
+  Fixture f;
+  auto options = take(activitySpinnerOptions("randomSelection"));
+
+  options.reducedMotion = true;
+
+  const auto node = take(ui::mount(*f.scene, ui::spinner(options)));
+
+  f.prepare();
+  CHECK(f.advance(100000).timers == 0);
   CHECK(f.frame(node) == 0);
 }
