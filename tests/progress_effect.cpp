@@ -1,0 +1,281 @@
+// Copyright (c) 2026 ttldtor.
+// SPDX-License-Identifier: BSL-1.0
+#define DOCTEST_CONFIG_USE_STD_HEADERS
+#include <array>
+#include <cstdlib>
+#include <doctest.h>
+#include <limits>
+#include <new>
+#include <portals/layout.hpp>
+#include <portals/progress_effect.hpp>
+#include <portals/ui_mount.hpp>
+#include <portals/ui_progress_effect.hpp>
+#include <stdexcept>
+#include <type_traits>
+#include <vector>
+
+namespace allocation_test {
+thread_local std::ptrdiff_t remaining = -1;
+thread_local std::size_t allocations{};
+thread_local void (*hook)(void *){};
+thread_local void *hookContext{};
+} // namespace allocation_test
+
+void *operator new(std::size_t size) {
+  ++allocation_test::allocations;
+  if (const auto hook = std::exchange(allocation_test::hook, nullptr))
+    hook(allocation_test::hookContext);
+  if (allocation_test::remaining == 0)
+    throw std::bad_alloc();
+  if (allocation_test::remaining > 0)
+    --allocation_test::remaining;
+  if (auto *pointer = std::malloc(size ? size : 1))
+    return pointer;
+  throw std::bad_alloc();
+}
+
+void *operator new[](std::size_t size) {
+  return ::operator new(size);
+}
+
+void operator delete(void *pointer) noexcept {
+  std::free(pointer);
+}
+
+void operator delete[](void *pointer) noexcept {
+  std::free(pointer);
+}
+
+void operator delete(void *pointer, std::size_t) noexcept {
+  std::free(pointer);
+}
+
+void operator delete[](void *pointer, std::size_t) noexcept {
+  std::free(pointer);
+}
+
+namespace {
+using namespace portals;
+
+template <class T, class E> T take(std::expected<T, E> result) {
+  if (!result)
+    throw std::runtime_error("Unexpected checked API failure");
+  if constexpr (!std::is_void_v<T>)
+    return std::move(*result);
+}
+
+struct Fixture {
+  std::unique_ptr<Scheduler> scheduler = take(Scheduler::create());
+  std::unique_ptr<WidgetTree> tree = take(WidgetTree::create(*scheduler));
+  Node<Widget> root = take(tree->root());
+};
+
+struct Sink : PaintContext {
+  std::vector<RenderCommand> commands = std::vector<RenderCommand>(std::initializer_list<RenderCommand>{});
+
+  std::expected<void, TreeError> submit(std::span<const RenderCommand> values) override {
+    for (const auto &value : values)
+      commands.push_back(value);
+    return {};
+  }
+};
+
+std::string pixels(Fixture &fixture, Node<ProgressEffect> node, CellSize size) {
+  std::string result(0, '\0');
+  take(fixture.tree->frame([&] {
+    const auto bounds = take(CellRect::from({}, size));
+    take(fixture.tree->arrange(fixture.root, bounds, bounds));
+    take(fixture.tree->arrange(node, bounds, bounds));
+    Sink sink;
+    take(fixture.tree->paint(node, sink));
+    const auto buffer = take(renderFullFrame(size, sink.commands));
+    for (int y = 0; y < size.height; ++y)
+      for (int x = 0; x < size.width; ++x)
+        result += take(buffer.at({x, y})).glyph;
+  }));
+  return result;
+}
+} // namespace
+
+TEST_CASE("progress effect stable names and finite geometry") {
+  using namespace portals;
+  CHECK(PROGRESS_EFFECT_NAMES.size() == 50);
+  for (std::size_t i = 0; i < PROGRESS_EFFECT_NAMES.size(); ++i)
+    CHECK(progressEffectPreset(PROGRESS_EFFECT_NAMES[i]) == static_cast<ProgressEffectPreset>(i));
+  CHECK_FALSE(progressEffectPreset("unknown"));
+  Fixture f;
+  auto node = take(f.tree->emplace<ProgressEffect>(
+    f.root, ProgressEffectOptions{.glyphs = PrimitiveGlyphs::ASCII, .maxPreparedCells = 32}));
+  ProgressEffectState state;
+  state.progress.value = .5;
+  CHECK(prepareProgressEffect(*f.tree, node, ProgressEffectPreset::LOADING_SMOOTH, state, {8, 1}));
+  CHECK(pixels(f, node, {8, 1}) == "####....");
+  const auto invalid = prepareProgressEffect(*f.tree, node, ProgressEffectPreset::LOADING_SMOOTH, state, {33, 1});
+  REQUIRE_FALSE(invalid);
+  CHECK(invalid.error() == TreeError::WOULD_BLOCK);
+  CHECK(pixels(f, node, {8, 1}) == "####....");
+  state.progress.value = std::numeric_limits<double>::quiet_NaN();
+  CHECK_FALSE(prepareProgressEffect(*f.tree, node, ProgressEffectPreset::LOADING_SMOOTH, state, {8, 1}));
+  CHECK(pixels(f, node, {8, 1}) == "####....");
+  state.progress.value = .5;
+  CHECK(prepareProgressEffect(*f.tree, node, ProgressEffectPreset::LOADING_SMOOTH, state, {INT32_MAX, 0}));
+  CHECK(prepareProgressEffect(*f.tree, node, ProgressEffectPreset::LOADING_SMOOTH, state, {0, INT32_MAX}));
+}
+
+TEST_CASE("progress effect publishes atomically under allocation failure") {
+  Fixture f;
+  auto node = take(f.tree->emplace<ProgressEffect>(f.root, ProgressEffectOptions{.glyphs = PrimitiveGlyphs::ASCII}));
+  ProgressEffectState state;
+  state.progress.value = .5;
+  take(prepareProgressEffect(*f.tree, node, ProgressEffectPreset::LOADING_SMOOTH, state, {8, 1}));
+  const auto original = pixels(f, node, {8, 1});
+  state.progress.value = .75;
+  bool succeeded = false;
+  for (std::ptrdiff_t budget = 0; budget < 64; ++budget) {
+    allocation_test::remaining = budget;
+    const auto result = prepareProgressEffect(*f.tree, node, ProgressEffectPreset::LOADING_SMOOTH, state, {8, 1});
+    allocation_test::remaining = -1;
+    if (result) {
+      succeeded = true;
+      break;
+    }
+    CHECK(result.error() == TreeError::NO_MEMORY);
+    CHECK(pixels(f, node, {8, 1}) == original);
+  }
+  CHECK(succeeded);
+  CHECK(pixels(f, node, {8, 1}) == "######..");
+  auto counted = take(f.tree->emplace<ProgressEffect>(f.root));
+  const auto before = allocation_test::allocations;
+  take(prepareProgressEffect(*f.tree, counted, ProgressEffectPreset::LOADING_SMOOTH, state, {8, 1}));
+  const auto coldAllocations = allocation_test::allocations - before;
+  REQUIRE(coldAllocations > 0);
+  INFO("Complete successful cold-atlas allocation count: " << coldAllocations);
+  auto fresh = take(f.tree->emplace<ProgressEffect>(f.root));
+  bool coldSucceeded = false;
+  // The measured successful path gives a finite exact sweep bound, without increasing production caps.
+  for (std::size_t budget = 0; budget <= coldAllocations; ++budget) {
+    allocation_test::remaining = static_cast<std::ptrdiff_t>(budget);
+    const auto result = prepareProgressEffect(*f.tree, fresh, ProgressEffectPreset::LOADING_SMOOTH, state, {8, 1});
+    allocation_test::remaining = -1;
+    if (result) {
+      coldSucceeded = true;
+      break;
+    }
+    CHECK(result.error() == TreeError::NO_MEMORY);
+    std::optional<CellSize> prepared;
+    take(f.tree->edit(fresh, [&](const ProgressEffect &effect) {
+      prepared = effect.preparedSize();
+    }));
+    CHECK_FALSE(prepared);
+  }
+  CHECK(coldSucceeded);
+}
+
+TEST_CASE("progress effect paint borrows owned glyphs without allocating") {
+  Fixture f;
+  const auto node = take(f.tree->emplace<ProgressEffect>(f.root));
+  ProgressEffectState state;
+  state.progress.value = .5;
+  take(prepareProgressEffect(*f.tree, node, ProgressEffectPreset::LOADING_SMOOTH, state, {8, 1}));
+  take(f.tree->frame([&] {
+    const auto bounds = take(CellRect::from({}, {8, 1}));
+    take(f.tree->arrange(f.root, bounds, bounds));
+    take(f.tree->arrange(node, bounds, bounds));
+    Sink sink;
+    sink.commands.reserve(9);
+    allocation_test::remaining = 0;
+    const auto painted = f.tree->paint(node, sink);
+    allocation_test::remaining = -1;
+    CHECK(painted);
+    CHECK(sink.commands.size() == 9);
+  }));
+}
+
+TEST_CASE("progress effect recipe remains cold and observes a checked node") {
+  auto app = take(Application::create());
+  auto scene = take(ManagedScene::create(*app));
+  portals::ui::Ref<ProgressEffect> reference;
+  const auto node = take(portals::ui::mount(*scene, portals::ui::progressEffect(reference)));
+  CHECK(reference.node() == node);
+}
+
+TEST_CASE("progress effect rejects frame mutation and same-surface reentry, and survives removal") {
+  Fixture f;
+  const auto surface = take(f.tree->emplace<ProgressEffect>(f.root));
+  ProgressEffectState state;
+  state.progress.value = .5;
+  take(prepareProgressEffect(*f.tree, surface, ProgressEffectPreset::LOADING_SMOOTH, state, {8, 1}));
+  take(f.tree->frame([&] {
+    const auto blocked = prepareProgressEffect(*f.tree, surface, ProgressEffectPreset::LOADING_SMOOTH, state, {8, 1});
+    CHECK(blocked == std::unexpected(TreeError::WOULD_BLOCK));
+  }));
+
+  struct Context {
+    WidgetTree *tree;
+    Node<ProgressEffect> node;
+    std::expected<void, TreeError> result;
+  };
+
+  Context context{f.tree.get(), surface, {}};
+  allocation_test::hookContext = &context;
+  allocation_test::hook = [](void *pointer) {
+    auto &c = *static_cast<Context *>(pointer);
+    c.result = prepareProgressEffect(*c.tree, c.node, ProgressEffectPreset::LOADING_SMOOTH, {}, {8, 1});
+  };
+  take(prepareProgressEffect(*f.tree, surface, ProgressEffectPreset::LOADING_SMOOTH, state, {8, 1}));
+  CHECK(context.result == std::unexpected(TreeError::WOULD_BLOCK));
+  allocation_test::hook = [](void *pointer) {
+    auto &c = *static_cast<Context *>(pointer);
+    c.result = c.tree->remove(c.node);
+  };
+  const auto removed = prepareProgressEffect(*f.tree, surface, ProgressEffectPreset::LOADING_SMOOTH, state, {8, 1});
+  allocation_test::hook = nullptr;
+  allocation_test::hookContext = nullptr;
+  CHECK(context.result);
+  CHECK(removed == std::unexpected(TreeError::STALE_NODE));
+}
+
+TEST_CASE("progress effect palette follows both themes without preparing again") {
+  auto app = take(Application::create());
+  auto scene = take(ManagedScene::create(*app));
+  const auto surface =
+    take(portals::ui::mount(*scene, portals::ui::progressEffect(ProgressEffectOptions{.preferredWidth = 8})));
+  ProgressEffectState state;
+  state.progress.value = .5;
+  take(prepareProgressEffect(app->tree(), surface, ProgressEffectPreset::LOADING_SMOOTH, state, {8, 1}));
+  for (const bool light : {false, true}) {
+    take(scene->theme(light ? catppuccinLatteTheme() : nordTheme()));
+    take(scene->prepare(*app, {8, 1}));
+    take(app->tree().frame([&] {
+      const auto bounds = take(CellRect::from({}, {8, 1}));
+      take(layoutTree(app->tree(), take(app->tree().root()), bounds, bounds));
+      Sink sink;
+      take(app->tree().paint(surface, sink));
+      const auto frame = take(renderFullFrame({8, 1}, sink.commands));
+      const auto expectedBackground = light ? RgbColor{0xEF, 0xF1, 0xF5} : RgbColor{0x2E, 0x34, 0x40};
+      const auto expectedForeground = light ? RgbColor{0x4C, 0x4F, 0x69} : RgbColor{0xD8, 0xDE, 0xE9};
+      for (int x = 0; x < 8; ++x)
+        CHECK(take(frame.at({x, 0})).style.background == expectedBackground);
+      CHECK(take(frame.at({0, 0})).style.foreground == expectedForeground);
+    }));
+  }
+}
+
+TEST_CASE("progress effect shared state keeps phase separate from authoritative value") {
+  Fixture f;
+  const auto node =
+    take(f.tree->emplace<ProgressEffect>(f.root, ProgressEffectOptions{.glyphs = PrimitiveGlyphs::ASCII}));
+  ProgressEffectState state;
+  state.progress.value = .25;
+  state.progress.phase = .75;
+  for (const auto mode : {ProgressMode::DETERMINATE, ProgressMode::INDETERMINATE, ProgressMode::SUCCEEDED,
+                          ProgressMode::FAILED, ProgressMode::CANCELLED, ProgressMode::HIDDEN}) {
+    state.progress.mode = mode;
+    take(prepareProgressEffect(*f.tree, node, ProgressEffectPreset::LOADING_SMOOTH, state, {8, 1}));
+    const auto row = pixels(f, node, {8, 1});
+    CHECK(row == (mode == ProgressMode::HIDDEN          ? "        "
+                  : mode == ProgressMode::SUCCEEDED     ? "########"
+                  : mode == ProgressMode::INDETERMINATE ? "######.."
+                                                        : "##......"));
+  }
+}
