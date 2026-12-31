@@ -1570,32 +1570,99 @@ void labeledBarsAndProgressRings() {
         "visible label-byte budget rejects before copying an oversized label");
 }
 
-void surfaceAllocationFailures() {
+void numericSurfaceLabels() {
   Fixture f;
-  const auto surface = take(f.tree->emplace<ChartSurface>(f.root));
-  const std::array<double, 2> heat{1, 2};
+  ChartSurfaceOptions options;
 
-  take(prepareHeatMap(*f.tree, surface, {heat, 1, 2}, {12, 2}));
+  options.maxLabelCells = 0;
 
-  const auto baseline = drawSurface(f, surface, {12, 2});
-  const std::array<ChartBar, 2> bars{{{"negative", -2}, {"positive", 3}}};
-  bool completed{};
+  const auto surface = take(f.tree->emplace<ChartSurface>(f.root, options));
+  const std::array<ChartBar, 8> values{{{"", 1.234567},
+                                        {"", -0.0},
+                                        {"", 1e20},
+                                        {"", 1e-20},
+                                        {"", std::numeric_limits<double>::max()},
+                                        {"", std::numeric_limits<double>::quiet_NaN()},
+                                        {"", .0001234},
+                                        {"", 999.9}}};
+  const std::array<std::string_view, 8> expected{"1.23",     "-0",  "1e+20",    "1e-20",
+                                                 "1.8e+308", "n/a", "0.000123", "1e+03"};
 
-  for (std::ptrdiff_t budget = 0; budget < 512 && !completed; ++budget) {
-    allocation_test::remaining = budget;
-    const auto result = prepareHorizontalBars(*f.tree, surface, bars, {12, 2});
-    allocation_test::remaining = -1;
+  take(prepareHorizontalBars(*f.tree, surface, values, {48, 8}));
 
-    if (result) {
-      completed = true;
-    } else {
-      check(result.error() == TreeError::NO_MEMORY, "surface allocation failure retains the precise cause");
-      check(sameSurface(baseline, drawSurface(f, surface, {12, 2})),
-            "failed surface staging preserves the prior presentation");
+  const auto numbers = drawSurface(f, surface, {48, 8});
+
+  for (std::size_t row = 0; row < expected.size(); ++row) {
+    for (std::size_t cell = 0; cell < expected[row].size(); ++cell) {
+      check(take(numbers.at({36 + static_cast<std::int32_t>(cell), static_cast<std::int32_t>(row)})).glyph ==
+              expected[row].substr(cell, 1),
+            "bar numbers retain three significant digits, exponent spelling and signed zero after staging");
     }
   }
 
-  check(completed, "surface allocation sweep reaches successful preparation");
+  struct Percentage {
+    double fraction;
+    std::string_view label;
+    std::int32_t left;
+  };
+
+  for (const auto value :
+       {Percentage{0, "0%", 2}, Percentage{.5, "50%", 2}, Percentage{.999, "99%", 2}, Percentage{1, "100%", 1}}) {
+    take(prepareProgressRing(*f.tree, surface, value.fraction, {7, 5}));
+
+    const auto rendered = drawSurface(f, surface, {7, 5});
+
+    for (std::size_t cell = 0; cell < value.label.size(); ++cell) {
+      check(take(rendered.at({value.left + static_cast<std::int32_t>(cell), 2})).glyph == value.label.substr(cell, 1),
+            "ring percentages retain their owned text and centered placement");
+    }
+  }
+}
+
+void surfaceAllocationFailures() {
+  Fixture f;
+  const auto surface = take(f.tree->emplace<ChartSurface>(f.root));
+  const CellSize viewport{12, 5};
+  const std::array<double, 2> heat{1, 2};
+  const std::array<double, 2> replacementHeat{7, 3};
+  const std::array<ChartBar, 2> bars{{{"negative", -2}, {"positive", 3}}};
+
+  take(prepareHeatMap(*f.tree, surface, {heat, 1, 2}, viewport));
+
+  const auto sweep = [&](const char *scenario, auto prepare) {
+    const auto baseline = drawSurface(f, surface, viewport);
+    bool completed{};
+
+    for (std::ptrdiff_t budget = 0; budget < 512 && !completed; ++budget) {
+      allocation_test::scenario = scenario;
+      allocation_test::budget = static_cast<std::size_t>(budget);
+      allocation_test::remaining = budget;
+
+      const auto result = prepare();
+
+      allocation_test::remaining = -1;
+
+      if (result) {
+        completed = true;
+      } else {
+        check(result.error() == TreeError::NO_MEMORY, "surface allocation failure retains the precise cause");
+        check(sameSurface(baseline, drawSurface(f, surface, viewport)),
+              "failed surface staging preserves the prior presentation");
+      }
+    }
+
+    check(completed, "each surface allocation sweep reaches successful preparation without raising its budget");
+  };
+
+  sweep("value-surface-heat", [&] {
+    return prepareHeatMap(*f.tree, surface, {replacementHeat, 1, 2}, viewport);
+  });
+  sweep("value-surface-bars", [&] {
+    return prepareHorizontalBars(*f.tree, surface, bars, viewport);
+  });
+  sweep("value-surface-ring", [&] {
+    return prepareProgressRing(*f.tree, surface, .75, viewport);
+  });
 
   struct NoAllocationSink final : PaintContext {
     std::size_t commands{};
@@ -1609,6 +1676,8 @@ void surfaceAllocationFailures() {
   std::expected<void, TreeError> painted;
 
   take(f.tree->frame([&] {
+    allocation_test::scenario = "value-surface-paint";
+    allocation_test::budget = 0;
     allocation_test::remaining = 0;
     painted = f.tree->paint(surface, sink);
     allocation_test::remaining = -1;
@@ -1665,6 +1734,7 @@ int main() {
   valueSurfaceRangeAndLabels();
   boundedHeatSurfaces();
   labeledBarsAndProgressRings();
+  numericSurfaceLabels();
   surfaceAllocationFailures();
   surfaceReentryAndRemoval();
   canvasOracle();

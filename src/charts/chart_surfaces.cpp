@@ -3,9 +3,12 @@
 #include <portals/chart_surfaces.hpp>
 
 #include <algorithm>
-#include <format>
+#include <array>
+#include <charconv>
 #include <limits>
 #include <numbers>
+#include <string_view>
+#include <system_error>
 
 namespace portals::detail {
 struct ChartSurfaceData {
@@ -62,6 +65,10 @@ namespace portals {
 namespace {
 using Staged = std::expected<std::unique_ptr<detail::ChartSurfaceData>, TreeError>;
 constexpr std::int32_t MAX_VALUE_COLUMN_CELLS = 12;
+constexpr int VALUE_SIGNIFICANT_DIGITS = 3;
+// A signed three-significant-digit double and decimal exponent fit without heap storage.
+constexpr std::size_t MAX_NUMBER_TEXT_BYTES = 32;
+constexpr std::size_t MAX_PERCENT_TEXT_BYTES = 4; // Includes every character in "100%"; no terminator is needed.
 
 std::expected<void, TreeError> validSurface(const ChartSurfaceOptions &options, CellSize viewport) {
   if (viewport.width < 0 || viewport.height < 0 || options.maxPreparedCells == 0 || options.maxLabelBytes == 0 ||
@@ -273,7 +280,20 @@ Staged horizontalBars(const ChartSurfaceOptions &options, std::span<const ChartB
     }
 
     if (numberCells != 0) {
-      const auto number = std::isfinite(bar.value) ? std::format("{:.3g}", bar.value) : std::string{"n/a"};
+      std::array<char, MAX_NUMBER_TEXT_BYTES> numberStorage{};
+      std::string_view number = "n/a";
+
+      if (std::isfinite(bar.value)) {
+        const auto formatted = std::to_chars(numberStorage.data(), numberStorage.data() + numberStorage.size(),
+                                             bar.value, std::chars_format::general, VALUE_SIGNIFICANT_DIGITS);
+
+        if (formatted.ec != std::errc{}) {
+          return std::unexpected(TreeError::INVALID_ARGUMENT);
+        }
+
+        number = {numberStorage.data(), static_cast<std::size_t>(formatted.ptr - numberStorage.data())};
+      }
+
       auto glyph = labelGlyph(plot, number, numberCells, options.widthPolicy, remaining);
 
       if (!glyph) {
@@ -317,7 +337,18 @@ Staged progressRing(const ChartSurfaceOptions &options, double fraction, CellSiz
   std::size_t labelIndex{};
 
   if (viewport.width >= 3 && viewport.height >= 3) {
-    const auto label = std::format("{}%", static_cast<int>(std::floor(fraction * 100)));
+    std::array<char, MAX_PERCENT_TEXT_BYTES> labelStorage{};
+    const auto percent = static_cast<int>(std::floor(fraction * 100));
+    const auto formatted = std::to_chars(labelStorage.data(), labelStorage.data() + labelStorage.size() - 1, percent);
+
+    if (formatted.ec != std::errc{}) {
+      return std::unexpected(TreeError::INVALID_ARGUMENT);
+    }
+
+    *formatted.ptr = '%';
+
+    const std::string_view label{labelStorage.data(),
+                                 static_cast<std::size_t>(formatted.ptr - labelStorage.data()) + 1};
     auto glyph = labelGlyph(plot, label, viewport.width, options.widthPolicy, remaining);
 
     if (!glyph) {
