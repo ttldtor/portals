@@ -9,8 +9,9 @@ import { fileURLToPath } from 'node:url';
 
 const builder = fileURLToPath(new URL('../../examples/wasm_gallery/web/build.mjs', import.meta.url));
 const license = new URL('../../vendor/textual/LICENSE', import.meta.url);
+const spinnerLicense = new URL('../../vendor/cli-kit/LICENSE.txt', import.meta.url);
 
-test('web bundle retains the complete Textual palette notice and indexes it', async () => {
+test('web bundle retains complete palette and activity spinner notices and indexes them', async () => {
   const output = await mkdtemp(join(tmpdir(), 'portals-web-licenses-'));
   try {
     // The host packager only hashes these inputs; no WASM compiler or runtime is needed.
@@ -20,6 +21,8 @@ test('web bundle retains the complete Textual palette notice and indexes it', as
     assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
     assert.deepEqual(await readFile(join(output, 'TEXTUAL-LICENSE.txt')), await readFile(license));
     assert.match(await readFile(join(output, 'LICENSES.txt'), 'utf8'), /Textual.*TEXTUAL-LICENSE\.txt/);
+    assert.deepEqual(await readFile(join(output, 'CLI-KIT-LICENSE.txt')), await readFile(spinnerLicense));
+    assert.match(await readFile(join(output, 'LICENSES.txt'), 'utf8'), /cli-kit.*CLI-KIT-LICENSE\.txt/);
     assert.equal(await readFile(join(output, 'portals-gallery.js'), 'utf8'), '// packaging fixture\n');
   } finally {
     await rm(output, { recursive: true, force: true });

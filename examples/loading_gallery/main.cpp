@@ -19,6 +19,13 @@ constexpr std::array<std::string_view, 12> FILL_NAMES{
 // Keep callback targets stationary until the scene has closed its scheduler scope.
 class LoadingGallery {
 public:
+  /** @brief Own four pages of bounded loading indicators and their scheduler scope.
+   * @param light Select the light palette instead of the dark palette.
+   * @param ascii Use portable ASCII fallback for all indicators.
+   * @param reduced Keep indicators stationary for reduced motion.
+   * @param seconds Automatic exit delay; zero disables the deadline.
+   * @param page Initial page in the range zero through three.
+   */
   LoadingGallery(bool light, bool ascii, bool reduced, int seconds, int page)
       : light_(light), ascii_(ascii), reduced_(reduced), page_(page), scene_(ui::scene([this](ManagedScene &, Application &) {
           return content();
@@ -77,6 +84,9 @@ public:
   LoadingGallery(const LoadingGallery &) = delete;
   LoadingGallery &operator=(const LoadingGallery &) = delete;
 
+  /** @brief Borrow the owned scene for checking or running the example.
+   * @return Scene whose callbacks remain valid for this stationary gallery's lifetime.
+   */
   ui::Scene &scene() noexcept {
     return scene_;
   }

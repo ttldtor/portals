@@ -186,3 +186,15 @@ construction supplies animation. Existing session constraints still apply:
 destroy the ManagedScene outside callbacks and tree frames, and keep the clock
 reader nonblocking and non-reentrant. Removing a widget from a supported callback
 does not require destroying its scene. See [managed lifecycle](managed-controls.md).
+
+## Native gallery captures
+
+![Twelve fill ramps in dark and light themes](images/loading-gallery-bars-themes.png)
+
+![Loading-gallery excerpts at recorded speed](images/loading-gallery-excerpts.gif)
+
+These excerpts show all four pages at 32 columns in both themes. They retain the
+recorded playback speed. Pixels come from xterm replaying captured Windows ConPTY
+output with its original timestamps; this is not a Windows Terminal screenshot,
+and the terminal font may differ. The native session also exercises 80×25,
+resize, pause/resume and orderly exit. Glyph appearance depends on terminal support.
