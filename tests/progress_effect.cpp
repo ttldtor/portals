@@ -81,7 +81,7 @@ struct Sink : PaintContext {
   }
 };
 
-std::string pixels(Fixture &fixture, Node<ProgressEffect> node, CellSize size) {
+std::string pixels(Fixture &fixture, Node<ProgressEffect> node, CellSize size, WidthPolicy policy = {}) {
   std::string result(0, '\0');
   take(fixture.tree->frame([&] {
     const auto bounds = take(CellRect::from({}, size));
@@ -89,7 +89,7 @@ std::string pixels(Fixture &fixture, Node<ProgressEffect> node, CellSize size) {
     take(fixture.tree->arrange(node, bounds, bounds));
     Sink sink;
     take(fixture.tree->paint(node, sink));
-    const auto buffer = take(renderFullFrame(size, sink.commands));
+    const auto buffer = take(renderFullFrame(size, sink.commands, policy));
     for (int y = 0; y < size.height; ++y)
       for (int x = 0; x < size.width; ++x)
         result += take(buffer.at({x, y})).glyph;
@@ -315,8 +315,9 @@ void checkEffectBounds(ProgressEffectPreset first, ProgressEffectPreset last) {
           for (const auto frame : {0u, 31u, UINT32_MAX}) {
             std::array<portals::detail::EffectCell, 162> cells{};
             cells.front().glyph = SENTINEL;
-            cells.back().glyph = SENTINEL;
             const auto count = static_cast<std::size_t>(size.width) * static_cast<std::size_t>(size.height);
+            for (auto index = count + 1; index < cells.size(); ++index)
+              cells[index].glyph = SENTINEL;
             portals::detail::EffectCanvas canvas{size.width, size.height, std::span(cells).subspan(1, count)};
             const auto before = allocation_test::allocations;
             allocation_test::remaining = 0;
@@ -327,7 +328,8 @@ void checkEffectBounds(ProgressEffectPreset first, ProgressEffectPreset last) {
             REQUIRE(rendered);
             CHECK(noAllocation);
             CHECK(cells.front().glyph == SENTINEL);
-            CHECK(cells.back().glyph == SENTINEL);
+            for (auto index = count + 1; index < cells.size(); ++index)
+              CHECK(cells[index].glyph == SENTINEL);
             for (const auto &cell : canvas.cells) {
               CHECK(cell.glyph >= U' ');
               CHECK(cell.glyph <= 0x10ffff);
@@ -385,4 +387,71 @@ TEST_CASE("BloodBar independent source snapshots retain fractions and tiny clipp
   CHECK(rawRow(ProgressEffectPreset::BLOOD_STITCH, 5, .5) == U"┼┼┼──");
   CHECK(rawRow(ProgressEffectPreset::BLOOD_VEIN, 8, .5) == U"● · ────");
   CHECK(rawRow(ProgressEffectPreset::BLOOD_VIALS, 5, 1) == U"|█| |");
+}
+
+TEST_CASE("all10 Toy effects stay bounded without procedural allocations") {
+  checkEffectBounds(ProgressEffectPreset::TOY_JINGLEBELLS, ProgressEffectPreset::TOY_PRESENTS);
+}
+
+TEST_CASE("Toy independent dot coordinates and complete tiny-plane projection") {
+  using namespace portals::detail;
+  std::array<EffectCell, 44> cells{};
+  EffectCanvas canvas{22, 2, cells};
+  REQUIRE(renderToyEffect(canvas, ProgressEffectPreset::TOY_TREES, {0, 0, 0}));
+  CHECK(cells[23].glyph == 0x2880);
+  CHECK(cells[23].tone == EffectTone::DIM);
+  cells = {};
+  REQUIRE(renderToyEffect(canvas, ProgressEffectPreset::TOY_TREES, {1, 0, 0}));
+  CHECK(cells[3].glyph == 0x28e7);
+  CHECK(cells[3].tone == EffectTone::NORMAL);
+  cells = {};
+  REQUIRE(renderToyEffect(canvas, ProgressEffectPreset::TOY_CANDYCANE, {0, 0, 0}));
+  CHECK(cells[23].glyph == 0x28f6);
+  CHECK(cells[23].tone == EffectTone::DIM);
+  cells = {};
+  REQUIRE(renderToyEffect(canvas, ProgressEffectPreset::TOY_CANDYCANE, {1, 0, 0}));
+  CHECK(cells[23].glyph == 0x28f6);
+  CHECK(cells[23].tone == EffectTone::NORMAL);
+  CHECK(cells[24].tone == EffectTone::RED);
+  std::array<EffectCell, 1> tiny{};
+  EffectCanvas small{1, 1, tiny};
+  REQUIRE(renderToyEffect(small, ProgressEffectPreset::TOY_SLEIGH, {1, 0, 0}));
+  CHECK(((tiny[0].glyph - 0x2800) & 0x80) != 0);
+  tiny = {};
+  REQUIRE(renderToyEffect(small, ProgressEffectPreset::TOY_TREES, {0, 0, 0}));
+  CHECK(tiny[0].glyph == 0x28c0);
+  tiny = {};
+  REQUIRE(renderToyEffect(small, ProgressEffectPreset::TOY_REINDEER, {1, 0, 0}));
+  CHECK(tiny[0].tone == EffectTone::RED);
+  CHECK(tiny[0].glyph == 0x2810);
+}
+
+TEST_CASE("progress glyph fallback honors the full ambiguous-width policy") {
+  const WidthPolicy policy{.ambiguous = AmbiguousWidth::WIDE};
+  REQUIRE(take(GraphemeText::from("█", policy)).measure() == 2);
+  Fixture f;
+  const auto surface = take(f.tree->emplace<ProgressEffect>(f.root, ProgressEffectOptions{.widthPolicy = policy}));
+  ProgressEffectState state;
+  state.progress.value = .5;
+  take(prepareProgressEffect(*f.tree, surface, ProgressEffectPreset::LOADING_SMOOTH, state, {8, 1}));
+  CHECK(pixels(f, surface, {8, 1}, policy) == "####....");
+}
+
+TEST_CASE("progress animation freezes only the reference tick for reduced and terminal states") {
+  Fixture f;
+  const auto surface = take(f.tree->emplace<ProgressEffect>(f.root));
+  ProgressEffectState state;
+  state.progress.value = .5;
+  take(prepareProgressEffect(*f.tree, surface, ProgressEffectPreset::LOADING_WATER, state, {12, 1}));
+  const auto stationary = pixels(f, surface, {12, 1});
+  state.frame = 10;
+  take(prepareProgressEffect(*f.tree, surface, ProgressEffectPreset::LOADING_WATER, state, {12, 1}));
+  CHECK(pixels(f, surface, {12, 1}) != stationary);
+  state.reducedMotion = true;
+  take(prepareProgressEffect(*f.tree, surface, ProgressEffectPreset::LOADING_WATER, state, {12, 1}));
+  CHECK(pixels(f, surface, {12, 1}) == stationary);
+  state.reducedMotion = false;
+  state.progress.mode = ProgressMode::FAILED;
+  take(prepareProgressEffect(*f.tree, surface, ProgressEffectPreset::LOADING_WATER, state, {12, 1}));
+  CHECK(pixels(f, surface, {12, 1}) == stationary);
 }

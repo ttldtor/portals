@@ -61,3 +61,55 @@ Recipe задаёт style identity: фон и основной текст сле
 ## Семейство BloodBar
 
 `pulse`, `drip`, `donor`, `stitch`, `vein`, `vials`.
+
+## Семейство Toy
+
+`jinglebells`, `sleigh`, `toytrain`, `trees`, `candycane`, `snowfall`, `slinky`, `reindeer`, `fidget`, `presents`.
+
+## Нативная галерея
+
+Пример `portals_progress_effect_gallery` собирается при `PORTALS_BUILD_EXAMPLES=ON`.
+Он использует обычное managed-приложение, существующий scheduler и одну видимую
+подготовленную поверхность. Пример не запускает работу и не обращается к файлам
+или сети.
+
+```powershell
+.\portals_progress_effect_gallery.exe --theme dark
+.\portals_progress_effect_gallery.exe --theme light --mode 46 --progress 0.55
+.\portals_progress_effect_gallery.exe --theme dark --mode 46 --reduced-motion
+.\portals_progress_effect_gallery.exe --help
+```
+
+F3/F4 выбирают предыдущий/следующий эффект; F2 меняет тему. Space приостанавливает
+и возобновляет анимацию; F5 переключает работу, успех, ошибку и отмену. F10 завершает
+пример. `--ascii` выбирает переносимые глифы, `--seconds N` ограничивает длительность
+показа. `--progress` фиксирует значение работы, `--mode` выбирает номер 0–49
+в порядке семейств выше. `--check` проверяет подготовку без открытия терминала.
+`--help` описывает параметры, значения по умолчанию, ограничения и коды завершения.
+
+### Записанные примеры
+
+| Семейство, 32 колонки | Тёмная тема | Светлая тема |
+|---|---|---|
+| LoadingState.water | ![Вода, тёмная](images/progress-effects/water-dark-narrow.gif) | ![Вода, светлая](images/progress-effects/water-light-narrow.gif) |
+| Animal.ducks | ![Утки, тёмная](images/progress-effects/ducks-dark-narrow.gif) | ![Утки, светлая](images/progress-effects/ducks-light-narrow.gif) |
+| BloodBar.pulse | ![Пульс, тёмная](images/progress-effects/pulse-dark-narrow.gif) | ![Пульс, светлая](images/progress-effects/pulse-light-narrow.gif) |
+| Toy.slinky | ![Пружина, тёмная](images/progress-effects/slinky-dark-narrow.gif) | ![Пружина, светлая](images/progress-effects/slinky-light-narrow.gif) |
+
+Полный каталог: [тёмная тема, 80 колонок](images/progress-effects/catalog-dark-wide.png),
+[светлая тема, 80 колонок](images/progress-effects/catalog-light-wide.png),
+[тёмная тема, 32 колонки](images/progress-effects/catalog-dark-narrow.png),
+[светлая тема, 32 колонки](images/progress-effects/catalog-light-narrow.png).
+
+Это кадрированные нативные пиксели xterm, воспроизводящего записанный вывод
+Windows ConPTY с исходными временными отметками. Это не снимки физического
+Windows Terminal; терминальный шрифт может отличаться. GIF сохраняют записанную
+скорость: 1,6 секунды, 32 кадра с частотой 20 кадров/с. Листы каталога содержат все
+пятьдесят снятых эффектов, а не нарисованные макеты. Сессии проверяют 80×25 и 32×18,
+resize, паузу/возобновление и штатный выход. Пауза, конечные состояния и reduced
+motion не создают вывода в покое. Минимальные размеры, Unicode/ASCII, смена темы,
+ошибки выделения памяти и paint без выделений отдельно проверены нативными тестами.
+
+Пятьдесят пресетов образуют четыре полных семейства сохранённого reference;
+остальные семейства cli-kit остаются вне этого API. Это нативная адаптация с явными
+контрактами ресурсов и времени, а не обещание совпадения с браузерным рендером.

@@ -61,3 +61,54 @@ Each variant keeps its own procedural behavior and completion cues. The train re
 ## BloodBar family
 
 `pulse`, `drip`, `donor`, `stitch`, `vein`, `vials`.
+
+## Toy family
+
+`jinglebells`, `sleigh`, `toytrain`, `trees`, `candycane`, `snowfall`, `slinky`, `reindeer`, `fidget`, `presents`.
+
+## Native gallery
+
+Build the `portals_progress_effect_gallery` example with `PORTALS_BUILD_EXAMPLES=ON`.
+It uses the ordinary managed application, existing scheduler and one visible
+prepared surface. It starts no work and accesses no files or network.
+
+```powershell
+.\portals_progress_effect_gallery.exe --theme dark
+.\portals_progress_effect_gallery.exe --theme light --mode 46 --progress 0.55
+.\portals_progress_effect_gallery.exe --theme dark --mode 46 --reduced-motion
+.\portals_progress_effect_gallery.exe --help
+```
+
+F3/F4 select the previous/next effect; F2 changes theme. Space pauses or resumes;
+F5 cycles running, success, failure and cancellation. F10 exits. `--ascii` requests
+the portable glyph fallback; `--seconds N` closes after a bounded demonstration.
+`--progress` fixes the authoritative value, while `--mode` chooses ordinal 0–49
+in the family order above. `--check` performs preparation checks without opening
+a terminal. `--help` describes all defaults, limits and exit codes.
+
+### Recorded examples
+
+| Family at 32 columns | Dark | Light |
+|---|---|---|
+| LoadingState.water | ![Water, dark](images/progress-effects/water-dark-narrow.gif) | ![Water, light](images/progress-effects/water-light-narrow.gif) |
+| Animal.ducks | ![Ducks, dark](images/progress-effects/ducks-dark-narrow.gif) | ![Ducks, light](images/progress-effects/ducks-light-narrow.gif) |
+| BloodBar.pulse | ![Pulse, dark](images/progress-effects/pulse-dark-narrow.gif) | ![Pulse, light](images/progress-effects/pulse-light-narrow.gif) |
+| Toy.slinky | ![Slinky, dark](images/progress-effects/slinky-dark-narrow.gif) | ![Slinky, light](images/progress-effects/slinky-light-narrow.gif) |
+
+Full catalogs: [dark, 80 columns](images/progress-effects/catalog-dark-wide.png),
+[light, 80 columns](images/progress-effects/catalog-light-wide.png),
+[dark, 32 columns](images/progress-effects/catalog-dark-narrow.png),
+[light, 32 columns](images/progress-effects/catalog-light-narrow.png).
+
+These are cropped native pixels from xterm replaying captured Windows ConPTY
+output with its original timestamps, rather than a physical Windows Terminal
+capture. The terminal font may differ. GIF excerpts retain recorded speed:
+1.6 seconds, 32 frames at 20 fps. Catalog sheets collect all fifty captured effects;
+they are not hand-drawn previews. The sessions exercise 80×25 and 32×18, resize,
+pause/resume and orderly exit. Paused, terminal and reduced-motion states produce
+no idle output. Tiny bounds, Unicode/ASCII fallback, theme changes, allocation
+failure and allocation-free paint are covered separately by native unit tests.
+
+The fifty presets form four complete families from the pinned reference;
+other cli-kit families remain outside this API. This is native adaptation with
+explicit resource and timing contracts, not a promise of browser-rendering parity.
