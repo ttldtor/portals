@@ -354,3 +354,19 @@ TEST_CASE("LoadingState independent source snapshots and tiny battery bounds") {
   CHECK(rawRow(ProgressEffectPreset::LOADING_FUSE, 5, 1, 0, 0) == U"  *  ");
   CHECK(rawRow(ProgressEffectPreset::LOADING_BARCODE, 6, .5) == U"▌▏█···");
 }
+
+TEST_CASE("all10 Animal effects stay bounded without procedural allocations") {
+  checkEffectBounds(ProgressEffectPreset::ANIMAL_BUNNY, ProgressEffectPreset::ANIMAL_CRAB);
+}
+
+TEST_CASE("Animal independent source snapshots and unsigned duck phase") {
+  CHECK(rawRow(ProgressEffectPreset::ANIMAL_BUNNY, 5, 1, 0, 1) == U"(^.^)");
+  CHECK(rawRow(ProgressEffectPreset::ANIMAL_WORM, 10, 0) == U"----o·····");
+  CHECK(rawRow(ProgressEffectPreset::ANIMAL_WORM, 10, 1) == U"_____----o");
+  CHECK(rawRow(ProgressEffectPreset::ANIMAL_FROG, 8, 0) == U" @     o");
+  CHECK(rawRow(ProgressEffectPreset::ANIMAL_SPIDER, 10, 0) == U"ж·········");
+  CHECK(rawRow(ProgressEffectPreset::ANIMAL_MOUSE, 10, 1, 0, 1) == U"    ~(_)°>");
+  CHECK(rawRow(ProgressEffectPreset::ANIMAL_CRAB, 7, 1) == U"V(;,;)V");
+  CHECK(rawRow(ProgressEffectPreset::ANIMAL_WORM, 1, 0) == U"-");
+  CHECK(rawRow(ProgressEffectPreset::ANIMAL_DUCKS, 26, 0, 0x80000000u)[2] == U'-');
+}

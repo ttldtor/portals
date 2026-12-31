@@ -53,3 +53,7 @@ to the native C++ component, without a JavaScript runtime.
 `smooth`, `fade`, `water`, `bricks`, `snake`, `train`, `domino`, `zip`, `mow`, `lights`, `fuse`, `almost`, `pacman`, `classic`, `pong`, `decode`, `fish`, `hearts`, `barcode`, `battery`, `disco`, `bowling`, `popcorn`, `volume`.
 
 Each variant keeps its own procedural behavior and completion cues. The train repeats carriages beyond the reference backing string so a wide allocation is filled completely. Popcorn uses two bounded in-place sorts instead of quadratic rank lookup; its deterministic order is unchanged.
+
+## Animal family
+
+`bunny`, `worm`, `frog`, `lizard`, `spider`, `ducks`, `snail`, `bat`, `mouse`, `crab`.

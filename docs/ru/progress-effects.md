@@ -53,3 +53,7 @@ Recipe задаёт style identity: фон и основной текст сле
 `smooth`, `fade`, `water`, `bricks`, `snake`, `train`, `domino`, `zip`, `mow`, `lights`, `fuse`, `almost`, `pacman`, `classic`, `pong`, `decode`, `fish`, `hearts`, `barcode`, `battery`, `disco`, `bowling`, `popcorn`, `volume`.
 
 У каждого варианта собственное процедурное поведение и реакция на завершение. Поезд повторяет вагоны за пределами исходной backing string, заполняя широкую область полностью. Popcorn использует две ограниченные сортировки на месте вместо квадратичного поиска рангов; детерминированный порядок сохранён.
+
+## Семейство Animal
+
+`bunny`, `worm`, `frog`, `lizard`, `spider`, `ducks`, `snail`, `bat`, `mouse`, `crab`.
