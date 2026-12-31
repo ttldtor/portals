@@ -7,10 +7,16 @@
 #include <limits>
 #include <portals/canvas.hpp>
 #include <portals/chart.hpp>
+#include <portals/chart_surfaces.hpp>
+#include <portals/layout.hpp>
 #include <portals/style.hpp>
+#include <portals/ui_chart_surfaces.hpp>
+#include <portals/ui_mount.hpp>
 #include <portals/virtual_table.hpp>
 #include <set>
+#include <source_location>
 #include <stdexcept>
+#include <utility>
 
 #ifdef _WIN32
 #  ifndef WIN32_LEAN_AND_MEAN
@@ -26,6 +32,8 @@
 
 namespace allocation_test {
 thread_local std::ptrdiff_t remaining{-1};
+thread_local void (*hook)(void *){};
+thread_local void *hookContext{};
 const char *scenario = "startup";
 std::size_t budget{};
 #ifdef _WIN32
@@ -82,6 +90,10 @@ void writeNumber(std::size_t value, unsigned base = 10) noexcept {
 } // namespace allocation_test
 
 void *operator new(std::size_t size) {
+  if (const auto callback = std::exchange(allocation_test::hook, nullptr)) {
+    callback(allocation_test::hookContext);
+  }
+
   if (allocation_test::remaining == 0) {
 #ifdef _WIN32
     allocation_test::failureFrameCount = CaptureStackBackTrace(0, 32, allocation_test::failureFrames, nullptr);
@@ -156,9 +168,16 @@ void check(bool value, const char *message) {
   }
 }
 
-template <class T, class E> T take(std::expected<T, E> result) {
+template <class T, class E>
+T take(std::expected<T, E> result, std::source_location origin = std::source_location::current()) {
   if (!result) {
-    std::cerr << "fixture failure\n";
+    std::cerr << "fixture failure at chart.cpp:" << origin.line();
+
+    if constexpr (std::is_enum_v<E>) {
+      std::cerr << " cause=" << static_cast<int>(result.error());
+    }
+
+    std::cerr << '\n';
     std::abort();
   }
 
@@ -1281,6 +1300,423 @@ void allocationFailuresPreservePresentation(bool fine = false, bool projections 
 }
 } // namespace
 
+namespace {
+CellBuffer drawSurface(Fixture &f, Node<ChartSurface> node, CellSize size, WidthPolicy policy = {}) {
+  std::optional<CellBuffer> result;
+
+  take(f.tree->frame([&] {
+    const auto bounds = take(CellRect::from({}, size));
+
+    take(f.tree->arrange(f.root, bounds, bounds));
+    take(f.tree->arrange(node, bounds, bounds));
+
+    Sink sink;
+
+    take(f.tree->paint(node, sink));
+    result.emplace(take(renderFullFrame(size, sink.commands, policy)));
+  }));
+
+  return std::move(*result);
+}
+
+bool sameSurface(const CellBuffer &left, const CellBuffer &right) {
+  if (left.size() != right.size()) {
+    return false;
+  }
+
+  for (int y = 0; y < left.size().height; ++y) {
+    for (int x = 0; x < left.size().width; ++x) {
+      const auto a = take(left.at({x, y}));
+      const auto b = take(right.at({x, y}));
+
+      if (a.glyph != b.glyph || a.style != b.style) {
+        return false;
+      }
+    }
+  }
+
+  return true;
+}
+
+void themedChartSurfaceRecipes() {
+  static_assert(requires { ui::chartSurface({}); });
+
+  auto app = take(Application::create());
+  auto scene = take(ManagedScene::create(*app));
+  ui::Ref<ChartSurface> reference;
+
+  const auto surface = take(ui::mount(*scene, ui::chartSurface(reference)));
+  const CellSize size{8, 5};
+
+  check(reference.node() == surface, "themed chart recipe publishes its original typed observation");
+  take(prepareProgressRing(app->tree(), surface, .5, size));
+
+  for (const auto light : {false, true}) {
+    take(scene->theme(light ? catppuccinLatteTheme() : nordTheme()));
+    take(scene->prepare(*app, size));
+
+    const auto background = light ? RgbColor{0xEF, 0xF1, 0xF5} : RgbColor{0x2E, 0x34, 0x40};
+    const auto foreground = light ? RgbColor{0x4C, 0x4F, 0x69} : RgbColor{0xD8, 0xDE, 0xE9};
+
+    take(app->tree().frame([&] {
+      const auto bounds = take(CellRect::from({}, size));
+
+      take(layoutTree(app->tree(), take(app->tree().root()), bounds, bounds));
+
+      Sink sink;
+
+      take(app->tree().paint(surface, sink));
+
+      const auto rendered = take(renderFullFrame(size, sink.commands));
+
+      for (int y = 0; y < size.height; ++y) {
+        for (int x = 0; x < size.width; ++x) {
+          check(take(rendered.at({x, y})).style.background == background,
+                "themed chart recipe fills every cell from the active theme without restaging data");
+        }
+      }
+
+      check(take(rendered.at({2, 2})).style.foreground == foreground,
+            "ring percentage inherits the active theme foreground without restaging data");
+    }));
+  }
+}
+
+void valueSurfaceRangeAndLabels() {
+  Fixture f;
+  ChartSurfaceOptions fixed;
+
+  fixed.range = ChartRange{0, 2};
+  fixed.heatLow = {0, 0, 0};
+  fixed.heatHigh = {200, 200, 200};
+
+  const auto heat = take(f.tree->emplace<ChartSurface>(f.root, fixed));
+  const std::array<double, 3> values{-1, 1, 3};
+
+  take(prepareHeatMap(*f.tree, heat, {values, 1, 3}, {3, 1}));
+
+  const auto frame = drawSurface(f, heat, {3, 1});
+
+  check(take(frame.at({0, 0})).style.foreground == fixed.heatLow &&
+          take(frame.at({1, 0})).style.foreground == RgbColor{100, 100, 100} &&
+          take(frame.at({2, 0})).style.foreground == fixed.heatHigh,
+        "fixed heat scale clips finite values at both endpoints");
+
+  ChartSurfaceOptions wide;
+
+  wide.widthPolicy.ambiguous = AmbiguousWidth::WIDE;
+  wide.glyphSet = ChartGlyphSet::BOX_DRAWING;
+
+  const auto bars = take(f.tree->emplace<ChartSurface>(f.root, wide));
+  const std::array<ChartBar, 1> names{{{"界界界 cafe\u0301", 1}}};
+
+  take(prepareHorizontalBars(*f.tree, bars, names, {12, 1}));
+
+  const auto labels = drawSurface(f, bars, {12, 1}, wide.widthPolicy);
+
+  check(take(labels.at({0, 0})).glyph == "界" && take(labels.at({2, 0})).glyph == "界" &&
+          take(labels.at({4, 0})).glyph == " ",
+        "bar labels never cut a wide grapheme into the plot column");
+  check(take(labels.at({6, 0})).glyph == "#", "wide Unicode policy selects the complete existing ASCII chart brush");
+
+  const std::array<ChartBar, 2> gaps{
+    {{"nan", std::numeric_limits<double>::quiet_NaN()}, {"infinite", std::numeric_limits<double>::infinity()}}};
+
+  take(prepareHorizontalBars(*f.tree, bars, gaps, {24, 2}));
+
+  const auto missing = drawSurface(f, bars, {24, 2}, wide.widthPolicy);
+
+  check(take(missing.at({18, 0})).glyph == "n" && take(missing.at({18, 1})).glyph == "n",
+        "nonfinite horizontal values retain labels and explicit n/a numeric fields");
+
+  const std::array<ChartBar, 1> control{{{"\x1b[31m", 1}}};
+
+  check(prepareHorizontalBars(*f.tree, bars, control, {12, 1}) == std::unexpected(TreeError::INVALID_ARGUMENT),
+        "terminal controls in a visible label are rejected before publication");
+}
+
+void boundedHeatSurfaces() {
+  Fixture f;
+  ChartSurfaceOptions options;
+
+  options.heatLow = {0, 0, 0};
+  options.heatHigh = {200, 200, 200};
+  options.maxPreparedCells = 16;
+
+  const auto surface = take(f.tree->emplace<ChartSurface>(f.root, options));
+  std::vector<double> values(1000000, 1e300);
+
+  values[0] = 0;
+  values[1] = 1;
+  values[1000] = std::numeric_limits<double>::quiet_NaN();
+  values[1001] = 2;
+
+  take(prepareHeatMap(*f.tree, surface, {values, 1000, 1000}, {2, 2}));
+
+  const auto initial = drawSurface(f, surface, {2, 2});
+
+  check(take(initial.at({0, 0})).style.foreground == RgbColor{0, 0, 0} &&
+          take(initial.at({1, 0})).style.foreground == RgbColor{100, 100, 100} &&
+          take(initial.at({1, 1})).style.foreground == RgbColor{200, 200, 200},
+        "heat scale reads only the visible finite cells of a million-value source");
+  check(take(initial.at({0, 1})).glyph == " ", "nonfinite heat cells are gaps");
+
+  values[0] = 2;
+  check(sameSurface(initial, drawSurface(f, surface, {2, 2})), "heat paint never rereads the borrowed matrix");
+  check(prepareHeatMap(*f.tree, surface, {values, 1000, 1000}, {5, 5}) == std::unexpected(TreeError::WOULD_BLOCK),
+        "viewport area budget rejects before replacing old heat presentation");
+  check(sameSurface(initial, drawSurface(f, surface, {2, 2})), "over-budget heat staging preserves old cells");
+
+  const std::array<double, 2> extremes{-std::numeric_limits<double>::max(), std::numeric_limits<double>::max()};
+
+  take(prepareHeatMap(*f.tree, surface, {extremes, 1, 2}, {2, 1}));
+
+  const auto extremeFrame = drawSurface(f, surface, {2, 1});
+
+  check(take(extremeFrame.at({0, 0})).style.foreground == options.heatLow &&
+          take(extremeFrame.at({1, 0})).style.foreground == options.heatHigh,
+        "finite opposite extreme bounds do not overflow the heat scale");
+  check(prepareHeatMap(*f.tree, surface, {extremes, 2, 2}, {2, 1}) == std::unexpected(TreeError::INVALID_ARGUMENT),
+        "insufficient matrix storage is rejected");
+  check(prepareHeatMap(*f.tree, surface,
+                       {extremes, std::numeric_limits<std::size_t>::max(), 2, std::numeric_limits<std::size_t>::max()},
+                       {2, 1}) == std::unexpected(TreeError::INVALID_ARGUMENT),
+        "matrix extent and stride validation does not overflow");
+
+  take(prepareHeatMap(*f.tree, surface, {values, 1000, 1000}, {0, std::numeric_limits<std::int32_t>::max()}));
+  take(prepareHorizontalBars(*f.tree, surface, {}, {0, std::numeric_limits<std::int32_t>::max()}));
+  take(prepareProgressRing(*f.tree, surface, .5, {0, std::numeric_limits<std::int32_t>::max()}));
+  check(prepareProgressRing(*f.tree, surface, .5, {-1, 2}) == std::unexpected(TreeError::INVALID_ARGUMENT),
+        "negative extents are typed errors");
+}
+
+void labeledBarsAndProgressRings() {
+  Fixture f;
+  ChartSurfaceOptions options;
+
+  options.positive.foreground = RgbColor{1, 2, 3};
+  options.negative.foreground = RgbColor{4, 5, 6};
+
+  const auto surface = take(f.tree->emplace<ChartSurface>(f.root, options));
+  std::string firstLabel = "A long visible caption";
+  const std::array<ChartBar, 4> bars{
+    {{firstLabel, -2}, {"positive", 2}, {"zero", 0}, {"hidden", std::numeric_limits<double>::max()}}};
+
+  take(prepareHorizontalBars(*f.tree, surface, bars, {24, 3}));
+
+  const auto frame = drawSurface(f, surface, {24, 3});
+  bool positive{}, negative{};
+
+  for (int x = 0; x < frame.size().width; ++x) {
+    positive = positive || take(frame.at({x, 1})).style.foreground == options.positive.foreground;
+    negative = negative || take(frame.at({x, 0})).style.foreground == options.negative.foreground;
+  }
+
+  check(positive && negative, "horizontal signed bars retain both directions with hidden extremes excluded");
+  check(take(frame.at({0, 0})).glyph == "A" && take(frame.at({23, 1})).glyph == " ",
+        "bounded labels and numeric fields remain in their reserved columns");
+
+  firstLabel.assign(firstLabel.size(), 'X');
+  check(sameSurface(frame, drawSurface(f, surface, {24, 3})), "bar labels are owned after preparation");
+
+  for (const auto fraction : {0.0, .25, .75, .999, 1.0}) {
+    take(prepareProgressRing(*f.tree, surface, fraction, {15, 7}));
+
+    const auto ring = drawSurface(f, surface, {15, 7});
+    bool active{};
+
+    for (int y = 0; y < ring.size().height; ++y) {
+      for (int x = 0; x < ring.size().width; ++x) {
+        active = active || take(ring.at({x, y})).style.foreground == options.positive.foreground;
+      }
+    }
+
+    check(active == (fraction > 0), "ring completion colors the clockwise arc including exact endpoints");
+  }
+
+  check(prepareProgressRing(*f.tree, surface, std::numeric_limits<double>::infinity(), {15, 7}) ==
+          std::unexpected(TreeError::INVALID_ARGUMENT),
+        "nonfinite ring values are rejected");
+  check(prepareProgressRing(*f.tree, surface, -1, {15, 7}) == std::unexpected(TreeError::INVALID_ARGUMENT),
+        "negative ring values are rejected");
+
+  for (const auto size : {CellSize{1, 1}, CellSize{2, 1}, CellSize{2, 2}, CellSize{3, 3}}) {
+    take(prepareProgressRing(*f.tree, surface, .5, size));
+    static_cast<void>(drawSurface(f, surface, size));
+  }
+
+  const auto bounds = take(CellRect::from({}, {4, 3}));
+
+  take(f.tree->arrange(f.root, bounds, bounds));
+  take(f.tree->arrange(surface, bounds, bounds));
+
+  Sink stale;
+  std::expected<void, TreeError> painted;
+
+  take(f.tree->frame([&] {
+    painted = f.tree->paint(surface, stale);
+  }));
+  check(painted == std::unexpected(TreeError::INVALID_GEOMETRY) && stale.commands.empty(),
+        "surface paint rejects stale size before submitting commands");
+
+  ChartSurfaceOptions budget;
+
+  budget.maxLabelBytes = 4;
+
+  const auto limited = take(f.tree->emplace<ChartSurface>(f.root, budget));
+  const std::array<ChartBar, 1> oversized{{{"a visible label beyond budget", 1}}};
+
+  check(prepareHorizontalBars(*f.tree, limited, oversized, {12, 1}) == std::unexpected(TreeError::WOULD_BLOCK),
+        "visible label-byte budget rejects before copying an oversized label");
+}
+
+void numericSurfaceLabels() {
+  Fixture f;
+  ChartSurfaceOptions options;
+
+  options.maxLabelCells = 0;
+
+  const auto surface = take(f.tree->emplace<ChartSurface>(f.root, options));
+  const std::array<ChartBar, 8> values{{{"", 1.234567},
+                                        {"", -0.0},
+                                        {"", 1e20},
+                                        {"", 1e-20},
+                                        {"", std::numeric_limits<double>::max()},
+                                        {"", std::numeric_limits<double>::quiet_NaN()},
+                                        {"", .0001234},
+                                        {"", 999.9}}};
+  const std::array<std::string_view, 8> expected{"1.23",     "-0",  "1e+20",    "1e-20",
+                                                 "1.8e+308", "n/a", "0.000123", "1e+03"};
+
+  take(prepareHorizontalBars(*f.tree, surface, values, {48, 8}));
+
+  const auto numbers = drawSurface(f, surface, {48, 8});
+
+  for (std::size_t row = 0; row < expected.size(); ++row) {
+    for (std::size_t cell = 0; cell < expected[row].size(); ++cell) {
+      check(take(numbers.at({36 + static_cast<std::int32_t>(cell), static_cast<std::int32_t>(row)})).glyph ==
+              expected[row].substr(cell, 1),
+            "bar numbers retain three significant digits, exponent spelling and signed zero after staging");
+    }
+  }
+
+  struct Percentage {
+    double fraction;
+    std::string_view label;
+    std::int32_t left;
+  };
+
+  for (const auto value :
+       {Percentage{0, "0%", 2}, Percentage{.5, "50%", 2}, Percentage{.999, "99%", 2}, Percentage{1, "100%", 1}}) {
+    take(prepareProgressRing(*f.tree, surface, value.fraction, {7, 5}));
+
+    const auto rendered = drawSurface(f, surface, {7, 5});
+
+    for (std::size_t cell = 0; cell < value.label.size(); ++cell) {
+      check(take(rendered.at({value.left + static_cast<std::int32_t>(cell), 2})).glyph == value.label.substr(cell, 1),
+            "ring percentages retain their owned text and centered placement");
+    }
+  }
+}
+
+void surfaceAllocationFailures() {
+  Fixture f;
+  const auto surface = take(f.tree->emplace<ChartSurface>(f.root));
+  const CellSize viewport{12, 5};
+  const std::array<double, 2> heat{1, 2};
+  const std::array<double, 2> replacementHeat{7, 3};
+  const std::array<ChartBar, 2> bars{{{"negative", -2}, {"positive", 3}}};
+
+  take(prepareHeatMap(*f.tree, surface, {heat, 1, 2}, viewport));
+
+  const auto sweep = [&](const char *scenario, auto prepare) {
+    const auto baseline = drawSurface(f, surface, viewport);
+    bool completed{};
+
+    for (std::ptrdiff_t budget = 0; budget < 512 && !completed; ++budget) {
+      allocation_test::scenario = scenario;
+      allocation_test::budget = static_cast<std::size_t>(budget);
+      allocation_test::remaining = budget;
+
+      const auto result = prepare();
+
+      allocation_test::remaining = -1;
+
+      if (result) {
+        completed = true;
+      } else {
+        check(result.error() == TreeError::NO_MEMORY, "surface allocation failure retains the precise cause");
+        check(sameSurface(baseline, drawSurface(f, surface, viewport)),
+              "failed surface staging preserves the prior presentation");
+      }
+    }
+
+    check(completed, "each surface allocation sweep reaches successful preparation without raising its budget");
+  };
+
+  sweep("value-surface-heat", [&] {
+    return prepareHeatMap(*f.tree, surface, {replacementHeat, 1, 2}, viewport);
+  });
+  sweep("value-surface-bars", [&] {
+    return prepareHorizontalBars(*f.tree, surface, bars, viewport);
+  });
+  sweep("value-surface-ring", [&] {
+    return prepareProgressRing(*f.tree, surface, .75, viewport);
+  });
+
+  struct NoAllocationSink final : PaintContext {
+    std::size_t commands{};
+
+    std::expected<void, TreeError> submit(std::span<const RenderCommand> values) override {
+      commands += values.size();
+      return {};
+    }
+  } sink;
+
+  std::expected<void, TreeError> painted;
+
+  take(f.tree->frame([&] {
+    allocation_test::scenario = "value-surface-paint";
+    allocation_test::budget = 0;
+    allocation_test::remaining = 0;
+    painted = f.tree->paint(surface, sink);
+    allocation_test::remaining = -1;
+  }));
+  check(painted.has_value() && sink.commands != 0, "surface paint does not allocate owning storage");
+}
+
+void surfaceReentryAndRemoval() {
+  Fixture f;
+  const auto surface = take(f.tree->emplace<ChartSurface>(f.root));
+
+  struct Context {
+    WidgetTree *tree;
+    Node<ChartSurface> surface;
+    std::expected<void, TreeError> nested;
+  } context{f.tree.get(), surface, {}};
+
+  allocation_test::hookContext = &context;
+  allocation_test::hook = [](void *value) {
+    auto &entered = *static_cast<Context *>(value);
+    entered.nested = prepareProgressRing(*entered.tree, entered.surface, .5, {7, 5});
+  };
+
+  take(prepareProgressRing(*f.tree, surface, .25, {7, 5}));
+  check(context.nested == std::unexpected(TreeError::WOULD_BLOCK), "same-surface reentrant staging is rejected");
+
+  allocation_test::hook = [](void *value) {
+    auto &entered = *static_cast<Context *>(value);
+    entered.nested = entered.tree->remove(entered.surface);
+  };
+
+  const auto removed = prepareProgressRing(*f.tree, surface, .75, {7, 5});
+
+  check(context.nested.has_value() && removed == std::unexpected(TreeError::STALE_NODE),
+        "nested removal retains widget storage through staging and returns stale identity");
+  allocation_test::hookContext = nullptr;
+}
+} // namespace
+
 int main() {
   std::set_terminate(allocation_test::terminateDiagnostic);
 
@@ -1294,6 +1730,13 @@ int main() {
   allocationFailuresPreservePresentation(true);
   allocationFailuresPreservePresentation(true, true);
   retainedLatestSurvivesSaturation();
+  themedChartSurfaceRecipes();
+  valueSurfaceRangeAndLabels();
+  boundedHeatSurfaces();
+  labeledBarsAndProgressRings();
+  numericSurfaceLabels();
+  surfaceAllocationFailures();
+  surfaceReentryAndRemoval();
   canvasOracle();
   bucket();
   charts();

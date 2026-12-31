@@ -1,5 +1,8 @@
 # Draw prices, OHLC bars and volume
 
+For a numeric heat map, horizontal labeled bars or a scalar progress ring, see
+[value charts](value-charts.md). These reuse the same prepared plot painter.
+
 [Russian version](ru/chart.md)
 
 `Chart<T>` projects a bounded range of an immutable model into a plot. Use a line for closing values, candles or OHLC bars for open/high/low/close, and zero-based bars for volume or signed measurements. Navigation and application commands belong to surrounding controls.

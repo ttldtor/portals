@@ -1382,6 +1382,115 @@ void lowLevelClipCompatibility() {
         "additive four-argument clip narrows node and all inherited descendants");
 }
 
+void gaugeRampPreparationFailures() {
+  GaugeOptions options;
+
+  options.fill = ProgressFill::EIGHTHS;
+
+  bool completed{};
+  constexpr std::ptrdiff_t MAX_RAMP_ALLOCATION_ATTEMPTS = 512;
+
+  for (std::ptrdiff_t budget = 0; budget < MAX_RAMP_ALLOCATION_ATTEMPTS && !completed; ++budget) {
+    auto app = take(Application::create());
+    const auto root = take(app->tree().root());
+
+    allocation_test::remaining = budget;
+    const auto created = app->tree().emplace<Gauge>(root, .375, WidthPolicy{}, options);
+    allocation_test::remaining = -1;
+
+    if (created) {
+      take(app->tree().edit(*created, [](Gauge &gauge) {
+        take(gauge.measure({4, 1}));
+      }));
+      completed = true;
+    } else {
+      check(created.error() == TreeError::NO_MEMORY, "ramp preparation translates allocation failure");
+      check(take(app->tree().inspect(root)).children.empty(), "failed ramp publishes no partial child");
+    }
+  }
+
+  check(completed, "bounded ramp preparation failure sweep reaches success");
+}
+
+void gaugeFillRamps() {
+  const std::array<std::string_view, 12> sources{" ▏▎▍▌▋▊▉█", " >=", "○◔◑◕●", " ░▒▓█",     "▱▰",  " .oO@",
+                                                 " ⠁⠃⠇⡇⣇⣧⣷⣿", "-=≡", "☆★",    " ▁▂▃▄▅▆▇█", "·•●", "_/|"};
+
+  for (std::size_t i = 0; i < sources.size(); ++i) {
+    GaugeOptions options;
+
+    options.fill = static_cast<ProgressFill>(i + 1);
+
+    const auto source = take(GraphemeText::from(sources[i]));
+    const auto symbols = source.graphemes();
+    const auto steps = static_cast<std::uint32_t>(symbols.size() - 1);
+
+    for (const auto fraction : {0.0, .125, .375, .5, .99, 1.0}) {
+      Gauge gauge(fraction, {}, options);
+      FrameCommands sink;
+
+      take(gauge.arrange(take(CellRect::from({}, {4, 1}))));
+      take(gauge.paint(sink));
+
+      const auto buffer = take(renderFullFrame({4, 1}, sink.commands));
+
+      for (int x = 0; x < 4; ++x) {
+        const auto expected =
+          static_cast<std::size_t>(std::clamp(std::floor((fraction * 4 - x) * steps), 0.0, static_cast<double>(steps)));
+        const auto part = symbols[expected];
+
+        check(take(buffer.at({x, 0})).glyph == source.bytes().substr(part.byte_begin, part.byte_end - part.byte_begin),
+              "every ramp preserves its empty, fractional and full glyphs");
+      }
+    }
+  }
+
+  GaugeOptions options;
+
+  options.fill = ProgressFill::PIES;
+  options.glyphs = PrimitiveGlyphs::ASCII;
+
+  Gauge ascii(.5, {}, options);
+  FrameCommands sink;
+
+  take(ascii.arrange(take(CellRect::from({}, {4, 1}))));
+  take(ascii.paint(sink));
+  check(row(take(renderFullFrame({4, 1}, sink.commands)), 0) == "##  ", "ASCII selects a complete fallback ramp");
+
+  WidthPolicy wide;
+
+  wide.ambiguous = AmbiguousWidth::WIDE;
+  options.glyphs = PrimitiveGlyphs::UNICODE;
+
+  Gauge fallback(.5, wide, options);
+  FrameCommands wideSink;
+
+  take(fallback.arrange(take(CellRect::from({}, {4, 1}))));
+  take(fallback.paint(wideSink));
+  check(row(take(renderFullFrame({4, 1}, wideSink.commands, wide)), 0) == "##  ",
+        "one incompatible Unicode width falls back for the complete ramp");
+
+  options.fill = static_cast<ProgressFill>(-1);
+  check(Gauge::validate(.5, options) == std::unexpected(TreeError::INVALID_ARGUMENT),
+        "unknown ramp rejects configuration");
+
+  options.fill = ProgressFill::EIGHTHS;
+
+  Gauge prepared(.375, {}, options);
+  CountingSink counting;
+
+  take(prepared.arrange(take(CellRect::from({}, {4, 1}))));
+  allocation_test::remaining = 0;
+  const auto painted = prepared.paint(counting);
+  allocation_test::remaining = -1;
+
+  check(painted.has_value() && counting.commands == 5, "ramp paint borrows owned glyphs without allocation");
+  check(progressFillIndex(.375, 4, 8, 1) == std::uint32_t{4}, "partial-cell index is measured in ramp steps");
+  check(!progressFillIndex(-.1, 4, 8, 0) && !progressFillIndex(.5, 0, 8, 0) && !progressFillIndex(.5, 4, 0, 0) &&
+          !progressFillIndex(.5, 4, 8, 4) && !progressFillIndex(std::numeric_limits<double>::quiet_NaN(), 4, 8, 0),
+        "invalid index inputs do not produce a glyph index");
+}
+
 void invalidCustomClip() {
   Fixture fixture;
 
@@ -1418,6 +1527,8 @@ int main(int argc, char **argv) {
     zeroBasisFlexWeights();
     buttonTextErrorsMatch();
     gaugeValidationAndNoop();
+    gaugeFillRamps();
+    gaugeRampPreparationFailures();
     primitiveScalarPaintParity();
     chromeAcrossCaptionFactories();
     primitiveScopedNamesAndRollback();

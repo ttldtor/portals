@@ -24,6 +24,38 @@ GraphemeText glyph(std::string_view unicode, std::string_view ascii, WidthPolicy
   return text;
 }
 
+// Glyph ramps are static descriptions; each Gauge owns its prepared glyph text.
+std::string_view fillRamp(ProgressFill fill) noexcept {
+  static constexpr std::array<std::string_view, 13> RAMPS{
+    "", " ▏▎▍▌▋▊▉█", " >=", "○◔◑◕●", " ░▒▓█", "▱▰", " .oO@", " ⠁⠃⠇⡇⣇⣧⣷⣿", "-=≡", "☆★", " ▁▂▃▄▅▆▇█", "·•●", "_/|"};
+
+  const auto index = static_cast<std::size_t>(fill);
+
+  return index < RAMPS.size() ? RAMPS[index] : std::string_view{};
+}
+
+void prepareFillRamp(std::vector<GraphemeText> &result, ProgressFill fill, PrimitiveGlyphs mode, WidthPolicy policy) {
+  if (fill < ProgressFill::EIGHTHS || fill > ProgressFill::STICKS) {
+    return;
+  }
+
+  auto text = GraphemeText::from(mode == PrimitiveGlyphs::ASCII ? " #" : fillRamp(fill), policy).value();
+  const auto incompatible = std::ranges::any_of(text.graphemes(), [](const Grapheme &part) {
+    return part.cells != 1 || part.display != TextDisplay::PRINTABLE;
+  });
+
+  if (incompatible) {
+    text = GraphemeText::from(" #", policy).value();
+  }
+
+  result.reserve(text.graphemes().size());
+
+  for (const auto &part : text.graphemes()) {
+    result.push_back(
+      GraphemeText::from(text.bytes().substr(part.byte_begin, part.byte_end - part.byte_begin), policy).value());
+  }
+}
+
 using GlyphSources = std::array<std::string_view, 6>;
 constexpr GlyphSources ASCII_FRAME{"+", "+", "+", "+", "-", "|"};
 constexpr std::size_t MAX_CUSTOM_GLYPH_BYTES = 64;
@@ -732,13 +764,14 @@ ComputedStyle Border::styleDefaults() const {
 Gauge::Gauge(double value, WidthPolicy width, GaugeOptions options, ControlStyle style, SizePolicy policy)
     : SizedWidget(policy), value_(value), options_(options), style_(style),
       glyph_(glyph("\xe2\x96\x88", "#", width, options.glyphs)) {
+  prepareFillRamp(ramp_, options.fill, options.glyphs, width);
 }
 
 std::expected<void, TreeError> Gauge::validate(double value, GaugeOptions options) {
   if (!std::isfinite(value) || !std::isfinite(options.minimum) || !std::isfinite(options.maximum) ||
       options.minimum >= options.maximum || !std::isfinite(options.maximum - options.minimum) ||
       value < options.minimum || value > options.maximum || options.preferredWidth < 0 || options.maxPaintCells == 0 ||
-      !validGlyphs(options.glyphs)) {
+      !validGlyphs(options.glyphs) || options.fill < ProgressFill::SOLID || options.fill > ProgressFill::STICKS) {
     return std::unexpected(TreeError::INVALID_ARGUMENT);
   }
 
@@ -800,8 +833,15 @@ std::expected<void, TreeError> Gauge::paint(PaintContext &context) {
     static_cast<std::int32_t>(std::clamp(std::floor(fraction * width), 0.0, static_cast<double>(width)));
 
   for (std::int32_t y = 0; y < height; ++y) {
-    for (std::int32_t x = 0; x < filled; ++x) {
-      result = submitGlyph(context, {x, y}, glyph_, bounds_, style);
+    const auto columns = ramp_.empty() ? filled : width;
+
+    for (std::int32_t x = 0; x < columns; ++x) {
+      const auto step =
+        ramp_.empty() ? 0 : *progressFillIndex(fraction, width, static_cast<std::uint32_t>(ramp_.size() - 1), x);
+      const auto &symbol = ramp_.empty() ? glyph_ : ramp_[step];
+      const auto tone = enabled_ && !ramp_.empty() && step == 0 ? resolved.disabled : style;
+
+      result = submitGlyph(context, {x, y}, symbol, bounds_, tone);
 
       if (!result) {
         return result;

@@ -95,6 +95,50 @@ per frame and 16384 allocated paint cells. The corresponding methods are
 `.maxFrames(...)`, `.maxFrameBytes(...)`, `.maxFrameCells(...)` and
 `.maxPaintCells(...)`. Invalid settings produce typed preparation errors.
 
+## Hold individual frames
+
+`SpinnerOptions::frameHolds` is an optional owning vector of positive multiples
+of `interval`, in prepared frame order. Empty preserves uniform timing. For
+`frames = "a\nb\nc"`, `interval = 100` and `frameHolds = {3, 1, 2}`, the
+three frames remain visible for 300, 100 and 200 ms. The sequence still stores
+three frames and schedules one deadline per stored-frame transition, without polling.
+
+The vector must match the resolved frame count, including any built-in fallback.
+Zero holds and multiplication overflow are configuration errors; the existing
+frame and source-byte budgets still apply. Reverse traversal holds the current
+frame before moving backward. Pause/resume starts a fresh complete hold for the
+current frame; delayed delivery never catches up. Reduced motion remains static.
+Set holds through `SpinnerOptions`; there is no corresponding resource leaf.
+
+## Additional activity sequences
+
+Include `<portals/spinner_presets.hpp>` and call
+`activitySpinnerOptions("compiling")` for an owning checked configuration.
+The 34 case-sensitive names are listed in `ACTIVITY_SPINNER_NAMES`; they are
+separate from the twelve original `SpinnerPreset` values. Check the returned
+`expected` before passing the options to `ui::spinner(...)`. No timer starts
+until the receiving managed scene prepares the widget.
+
+Every original interval and repeated-frame hold is retained. For example,
+`randomSelection` has an 80-tick cycle but stores only 32 adjacent-frame groups,
+so the default 64-frame budget is unchanged. The second factory argument,
+`true`, selects the complete ASCII LINE cycle at that activity's interval;
+it deliberately does not claim the same Unicode artwork. Other options remain
+customizable, including labels, reverse traversal, pause and reduced motion.
+Unknown names return `INVALID_ARGUMENT`; allocation failure returns `NO_MEMORY`.
+Custom Unicode frames follow the receiving width policy without font detection.
+
+Build `portals_loading_gallery`: page 0 contains all twelve fill ramps;
+pages 1–3 contain all 34 activities. F3/F4 change page, Space pauses, F2 changes
+theme and F10 exits. Hidden pages do not keep an animation timer running.
+`--page`, `--theme`, `--ascii`, `--reduced-motion`, `--seconds`, `--check` and
+`--help` support deterministic preparation and native-terminal demonstrations.
+
+The frame data is adapted under the MIT license from
+[cli-kit](https://github.com/benjilx/cli-kit/blob/2b892172d279584452d2340d90168ed527df89b2/spinners.json).
+The installed SDK includes its permission notice under `share/Portals/licenses`.
+There is no JavaScript runtime or external command runner.
+
 ## Labels, styles and resources
 
 The [complete resource program](examples/guide_loading_resource.cpp) declares a Spinner in configuration and connects buttons in C++. Build `portals_docs_loading_resource` with tests enabled and run it in a terminal.
@@ -142,3 +186,15 @@ construction supplies animation. Existing session constraints still apply:
 destroy the ManagedScene outside callbacks and tree frames, and keep the clock
 reader nonblocking and non-reentrant. Removing a widget from a supported callback
 does not require destroying its scene. See [managed lifecycle](managed-controls.md).
+
+## Native gallery captures
+
+![Twelve fill ramps in dark and light themes](images/loading-gallery-bars-themes.png)
+
+![Loading-gallery excerpts at recorded speed](images/loading-gallery-excerpts.gif)
+
+These excerpts show all four pages at 32 columns in both themes. They retain the
+recorded playback speed. Pixels come from xterm replaying captured Windows ConPTY
+output with its original timestamps; this is not a Windows Terminal screenshot,
+and the terminal font may differ. The native session also exercises 80×25,
+resize, pause/resume and orderly exit. Glyph appearance depends on terminal support.

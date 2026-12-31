@@ -5,6 +5,7 @@
 #include <portals/controls.hpp>
 #include <portals/frame.hpp>
 #include <portals/progress.hpp>
+#include <portals/progress_fill.hpp>
 
 #include <array>
 #include <memory>
@@ -100,6 +101,7 @@ struct GaugeOptions {
   std::int32_t preferredWidth{10};                  ///< Nonnegative intrinsic width in cells; height is one.
   PrimitiveGlyphs glyphs{PrimitiveGlyphs::UNICODE}; ///< Block or ASCII fill, with one-cell fallback.
   std::size_t maxPaintCells{16384};                 ///< Positive cap on allocated area cells, even when clipped.
+  ProgressFill fill{ProgressFill::SOLID}; ///< Optional one-cell ramp; incompatible widths select a complete ASCII ramp.
 };
 
 /** @brief Frame using the existing vertical LinearLayout with one-cell insets for each present side.
@@ -248,6 +250,7 @@ private:
   GaugeOptions options_;
   ControlStyle style_;
   GraphemeText glyph_;
+  std::vector<GraphemeText> ramp_ = std::vector<GraphemeText>(std::initializer_list<GraphemeText>{});
   CellRect bounds_;
   bool enabled_{true};
 };

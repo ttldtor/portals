@@ -152,6 +152,15 @@ must be finite and inside the inclusive range. Invalid values, NaN/infinity,
 negative preferred widths and zero paint caps fail with `INVALID_ARGUMENT`.
 The fill covers `floor(width * fraction)` columns across the allocated height.
 
+`GaugeOptions::fill` adds twelve partial-cell appearances: `EIGHTHS`, `ARROW`,
+`PIES`, `SHADE`, `TILES`, `BUBBLES`, `BRAILLE`, `LINES`, `STARS`, `RISE`, `DOTS`
+and `STICKS`. The default `SOLID` keeps the original whole-cell fill rule.
+Each ramp is prepared into widget-owned text once. Empty cells use the disabled
+appearance; partial and full cells use the active appearance. Explicit ASCII,
+or any incompatible one-cell Unicode width, selects the complete ` #` fallback.
+The pure `progressFillIndex` helper selects a ramp step without timers or allocation.
+Build `portals_loading_gallery` for all twelve ramps, pause, theme and resize checks.
+
 Use `setGaugeValue(tree, node, value)` or `adjustGaugeValue(tree, node, delta)`
 between frames: each validates before changing
 state, requests only paint, and requests no redraw for an equal value. Inside an
