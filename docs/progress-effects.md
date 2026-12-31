@@ -57,3 +57,7 @@ Each variant keeps its own procedural behavior and completion cues. The train re
 ## Animal family
 
 `bunny`, `worm`, `frog`, `lizard`, `spider`, `ducks`, `snail`, `bat`, `mouse`, `crab`.
+
+## BloodBar family
+
+`pulse`, `drip`, `donor`, `stitch`, `vein`, `vials`.

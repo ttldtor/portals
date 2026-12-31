@@ -370,3 +370,19 @@ TEST_CASE("Animal independent source snapshots and unsigned duck phase") {
   CHECK(rawRow(ProgressEffectPreset::ANIMAL_WORM, 1, 0) == U"-");
   CHECK(rawRow(ProgressEffectPreset::ANIMAL_DUCKS, 26, 0, 0x80000000u)[2] == U'-');
 }
+
+TEST_CASE("all6 BloodBar effects stay bounded without procedural allocations") {
+  checkEffectBounds(ProgressEffectPreset::BLOOD_PULSE, ProgressEffectPreset::BLOOD_VIALS);
+}
+
+TEST_CASE("BloodBar independent source snapshots retain fractions and tiny clipping") {
+  CHECK(rawRow(ProgressEffectPreset::BLOOD_PULSE, 6, 1) == UR"(__/\__)");
+  CHECK(rawRow(ProgressEffectPreset::BLOOD_DRIP, 5, 0) == U"•····");
+  CHECK(rawRow(ProgressEffectPreset::BLOOD_DRIP, 5, 1) == U"●●●●●");
+  CHECK(rawRow(ProgressEffectPreset::BLOOD_DONOR, 12, 0) == U"[████][    ]");
+  CHECK(rawRow(ProgressEffectPreset::BLOOD_DONOR, 12, 1) == U"[    ][████]");
+  CHECK(rawRow(ProgressEffectPreset::BLOOD_DONOR, 5, 0) == U"[████");
+  CHECK(rawRow(ProgressEffectPreset::BLOOD_STITCH, 5, .5) == U"┼┼┼──");
+  CHECK(rawRow(ProgressEffectPreset::BLOOD_VEIN, 8, .5) == U"● · ────");
+  CHECK(rawRow(ProgressEffectPreset::BLOOD_VIALS, 5, 1) == U"|█| |");
+}

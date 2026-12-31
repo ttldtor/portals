@@ -57,3 +57,7 @@ Recipe задаёт style identity: фон и основной текст сле
 ## Семейство Animal
 
 `bunny`, `worm`, `frog`, `lizard`, `spider`, `ducks`, `snail`, `bat`, `mouse`, `crab`.
+
+## Семейство BloodBar
+
+`pulse`, `drip`, `donor`, `stitch`, `vein`, `vials`.
