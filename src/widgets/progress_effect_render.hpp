@@ -23,6 +23,7 @@ struct EffectCell {
   char32_t glyph{U' '};
   EffectTone tone{EffectTone::NORMAL};
   std::uint8_t intensity{255};
+  std::uint32_t sourceIndex{}; // Bounded scratch ordinal for stable popcorn permutation; ignored by paint.
 };
 
 struct EffectInput {

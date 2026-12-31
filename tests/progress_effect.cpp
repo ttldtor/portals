@@ -1,6 +1,7 @@
 // Copyright (c) 2026 ttldtor.
 // SPDX-License-Identifier: BSL-1.0
 #define DOCTEST_CONFIG_USE_STD_HEADERS
+#include "../src/widgets/progress_effect_render.hpp"
 #include <array>
 #include <cstdlib>
 #include <doctest.h>
@@ -278,4 +279,78 @@ TEST_CASE("progress effect shared state keeps phase separate from authoritative 
                   : mode == ProgressMode::INDETERMINATE ? "######.."
                                                         : "##......"));
   }
+}
+
+namespace {
+bool renderRaw(portals::detail::EffectCanvas &canvas, ProgressEffectPreset preset, portals::detail::EffectInput input) {
+  if (preset <= ProgressEffectPreset::LOADING_VOLUME)
+    return portals::detail::renderLoadingEffect(canvas, preset, input);
+  if (preset <= ProgressEffectPreset::ANIMAL_CRAB)
+    return portals::detail::renderAnimalEffect(canvas, preset, input);
+  if (preset <= ProgressEffectPreset::BLOOD_VIALS)
+    return portals::detail::renderBloodEffect(canvas, preset, input);
+  return portals::detail::renderToyEffect(canvas, preset, input);
+}
+
+std::u32string rawRow(ProgressEffectPreset preset, int width, double progress, std::uint32_t frame = 0,
+                      double completion = 0) {
+  std::array<portals::detail::EffectCell, 80> cells{};
+  REQUIRE(width > 0);
+  REQUIRE(width <= static_cast<int>(cells.size()));
+  portals::detail::EffectCanvas canvas{width, 1, std::span(cells).first(static_cast<std::size_t>(width))};
+  REQUIRE(renderRaw(canvas, preset, {progress, frame, completion}));
+  std::u32string row(0, U' ');
+  for (int x = 0; x < width; ++x)
+    row += cells[static_cast<std::size_t>(x)].glyph;
+  return row;
+}
+
+void checkEffectBounds(ProgressEffectPreset first, ProgressEffectPreset last) {
+  constexpr std::array<CellSize, 5> SIZES{{{1, 1}, {2, 1}, {5, 1}, {26, 1}, {80, 2}}};
+  constexpr char32_t SENTINEL = 0x10ffff;
+  for (auto ordinal = static_cast<int>(first); ordinal <= static_cast<int>(last); ++ordinal) {
+    for (const auto size : SIZES)
+      for (const auto progress : {0., .5, 1.})
+        for (const auto completion : {0., 1.})
+          for (const auto frame : {0u, 31u, UINT32_MAX}) {
+            std::array<portals::detail::EffectCell, 162> cells{};
+            cells.front().glyph = SENTINEL;
+            cells.back().glyph = SENTINEL;
+            const auto count = static_cast<std::size_t>(size.width) * static_cast<std::size_t>(size.height);
+            portals::detail::EffectCanvas canvas{size.width, size.height, std::span(cells).subspan(1, count)};
+            const auto before = allocation_test::allocations;
+            allocation_test::remaining = 0;
+            const auto rendered =
+              renderRaw(canvas, static_cast<ProgressEffectPreset>(ordinal), {progress, frame, completion});
+            allocation_test::remaining = -1;
+            const bool noAllocation = before == allocation_test::allocations;
+            REQUIRE(rendered);
+            CHECK(noAllocation);
+            CHECK(cells.front().glyph == SENTINEL);
+            CHECK(cells.back().glyph == SENTINEL);
+            for (const auto &cell : canvas.cells) {
+              CHECK(cell.glyph >= U' ');
+              CHECK(cell.glyph <= 0x10ffff);
+              const bool surrogate = cell.glyph >= 0xd800 && cell.glyph <= 0xdfff;
+              CHECK_FALSE(surrogate);
+            }
+          }
+  }
+}
+} // namespace
+
+TEST_CASE("all24 LoadingState effects stay bounded and allocate no procedural storage") {
+  checkEffectBounds(ProgressEffectPreset::LOADING_SMOOTH, ProgressEffectPreset::LOADING_VOLUME);
+}
+
+TEST_CASE("LoadingState independent source snapshots and tiny battery bounds") {
+  CHECK(rawRow(ProgressEffectPreset::LOADING_SMOOTH, 5, .5) == U"██▌··");
+  CHECK(rawRow(ProgressEffectPreset::LOADING_TRAIN, 5, 1) == U"-[##>");
+  CHECK(rawRow(ProgressEffectPreset::LOADING_BATTERY, 1, 0) == U"[");
+  CHECK(rawRow(ProgressEffectPreset::LOADING_BATTERY, 2, 0) == U"[]");
+  CHECK(rawRow(ProgressEffectPreset::LOADING_DOMINO, 6, .5) == U"▁▁//||");
+  CHECK(rawRow(ProgressEffectPreset::LOADING_CLASSIC, 6, 1) == U"[####]");
+  CHECK(rawRow(ProgressEffectPreset::LOADING_PONG, 6, 0) == U"o    |");
+  CHECK(rawRow(ProgressEffectPreset::LOADING_FUSE, 5, 1, 0, 0) == U"  *  ");
+  CHECK(rawRow(ProgressEffectPreset::LOADING_BARCODE, 6, .5) == U"▌▏█···");
 }

@@ -47,3 +47,9 @@ overrides. The surface adds no opaque panel of its own.
 The procedural artwork is adapted from the pinned MIT-licensed cli-kit source;
 the required notice is shipped with the SDK. Progress timing and ownership belong
 to the native C++ component, without a JavaScript runtime.
+
+## LoadingState family
+
+`smooth`, `fade`, `water`, `bricks`, `snake`, `train`, `domino`, `zip`, `mow`, `lights`, `fuse`, `almost`, `pacman`, `classic`, `pong`, `decode`, `fish`, `hearts`, `barcode`, `battery`, `disco`, `bowling`, `popcorn`, `volume`.
+
+Each variant keeps its own procedural behavior and completion cues. The train repeats carriages beyond the reference backing string so a wide allocation is filled completely. Popcorn uses two bounded in-place sorts instead of quadratic rank lookup; its deterministic order is unchanged.
