@@ -250,7 +250,7 @@ private:
   GaugeOptions options_;
   ControlStyle style_;
   GraphemeText glyph_;
-  std::vector<GraphemeText> ramp_ = std::vector<GraphemeText>(0);
+  std::vector<GraphemeText> ramp_ = std::vector<GraphemeText>(std::initializer_list<GraphemeText>{});
   CellRect bounds_;
   bool enabled_{true};
 };

@@ -1485,7 +1485,7 @@ void gaugeFillRamps() {
   allocation_test::remaining = -1;
 
   check(painted.has_value() && counting.commands == 5, "ramp paint borrows owned glyphs without allocation");
-  check(progressFillIndex(.375, 4, 8, 1) == 4, "partial-cell index is measured in ramp steps");
+  check(progressFillIndex(.375, 4, 8, 1) == std::uint32_t{4}, "partial-cell index is measured in ramp steps");
   check(!progressFillIndex(-.1, 4, 8, 0) && !progressFillIndex(.5, 0, 8, 0) && !progressFillIndex(.5, 4, 0, 0) &&
           !progressFillIndex(.5, 4, 8, 4) && !progressFillIndex(std::numeric_limits<double>::quiet_NaN(), 4, 8, 0),
         "invalid index inputs do not produce a glyph index");
