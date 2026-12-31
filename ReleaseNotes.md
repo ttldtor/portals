@@ -5,6 +5,8 @@ planned work is not included. An **Unreleased** heading has no publication date.
 
 ## Unreleased
 
+## v0.19.0 (2026-12-31)
+
 ### Added
 
 - An owning prepared native progress-effect surface with fifty presets: all twenty-four LoadingState, ten Animal, six BloodBar and ten Toy effects from the pinned catalog. Applications supply progress and reference ticks through their existing scheduler; no JavaScript runtime or hidden worker is added.
