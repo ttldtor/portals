@@ -156,7 +156,7 @@ std::expected<ChartPlot, TreeError> prepareChartPlot(CellSize viewport, const Ch
                                                      std::span<const ChartTraceValues> traces,
                                                      std::span<const CellStyle> primaryStyles = {});
 std::expected<void, TreeError> paintChartPlot(PaintContext &context, CellSize viewport, CellStyle background,
-                                              const ChartPlot &plot);
+                                              const ChartPlot &plot, bool inheritForeground = false);
 
 std::expected<ChartGlyphs, TreeError> chartGlyphs(WidthPolicy policy, ChartGlyphSet symbols = ChartGlyphSet::ASCII,
                                                   const ChartBrushes *brushes = nullptr);

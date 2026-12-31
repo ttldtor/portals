@@ -487,7 +487,7 @@ std::expected<ChartPlot, TreeError> prepareChartPlot(CellSize viewport, const Ch
 }
 
 std::expected<void, TreeError> paintChartPlot(PaintContext &context, CellSize viewport, CellStyle background,
-                                              const ChartPlot &plot) {
+                                              const ChartPlot &plot, bool inheritForeground) {
   const auto bounds = CellRect::from({}, viewport);
 
   if (!bounds) {
@@ -515,6 +515,10 @@ std::expected<void, TreeError> paintChartPlot(PaintContext &context, CellSize vi
 
     if (!style.background) {
       style.background = background.background;
+    }
+
+    if (inheritForeground && !style.foreground) {
+      style.foreground = background.foreground;
     }
 
     const std::array<RenderCommand, 1> command{TextCommand{cell.position, plot.glyphs[cell.glyph], *bounds, style}};

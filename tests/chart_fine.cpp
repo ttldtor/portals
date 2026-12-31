@@ -445,9 +445,47 @@ void budgetsErrorsAndOwnedGlyphs() {
   check(!result && result.error() == TreeError::WOULD_BLOCK && textFailure.calls == 2,
         "cell sink failure is propagated without further submits");
 }
+
+void optionalForegroundInheritance() {
+  detail::ChartPlot plot;
+
+  plot.glyphs.push_back(take(GraphemeText::from("L")));
+  plot.cells.push_back({{0, 0}, 0, {}});
+
+  CellStyle background;
+
+  background.foreground = RgbColor{12, 34, 56};
+  background.background = RgbColor{220, 230, 240};
+
+  const auto original = draw(plot, {1, 1}, background);
+
+  check(!take(original.at({0, 0})).style.foreground,
+        "existing prepared plots preserve their default foreground behavior");
+
+  Sink inheriting;
+
+  take(detail::paintChartPlot(inheriting, {1, 1}, background, plot, true));
+
+  const auto themed = take(renderFullFrame({1, 1}, inheriting.commands));
+
+  check(take(themed.at({0, 0})).style.foreground == background.foreground &&
+          take(themed.at({0, 0})).style.background == background.background,
+        "new label cells inherit absent foreground and background from the current surface theme");
+
+  plot.cells[0].style.foreground = RgbColor{90, 80, 70};
+  Sink explicitColor;
+
+  take(detail::paintChartPlot(explicitColor, {1, 1}, background, plot, true));
+
+  const auto colored = take(renderFullFrame({1, 1}, explicitColor.commands));
+
+  check(take(colored.at({0, 0})).style.foreground == plot.cells[0].style.foreground,
+        "surface theme inheritance preserves explicit series colors");
+}
 } // namespace
 
 int main() {
+  optionalForegroundInheritance();
   halfRowBodiesAndWicks();
   gapsClippingAndBoundedColumns();
   braillePrecisionAndLineClipping();
