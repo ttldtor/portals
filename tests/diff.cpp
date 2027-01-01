@@ -106,6 +106,45 @@ void put(CellBuffer &frame, int x, int y, const std::string &value, CellStyle st
   }
 }
 
+// Document text must produce exactly the same terminal bytes as visible placeholders.
+void checkControlText() {
+  const auto previous = buffer();
+  auto expected = buffer();
+
+  put(expected, 0, 0, "A");
+  put(expected, 1, 0, "?");
+  put(expected, 2, 0, "B");
+
+  const auto repaint = encodeDiff(nullptr, expected);
+  const auto update = encodeDiff(&previous, expected);
+
+  check(repaint && update, "reference frame encodes");
+
+  for (int code = 0; code <= 0x9f; ++code) {
+    if (code >= 0x20 && code < 0x7f) {
+      continue;
+    }
+
+    // C0, DEL and UTF-8 encoded C1, including embedded NUL.
+    auto frame = buffer();
+    std::string control;
+
+    if (code >= 0x80) {
+      control.push_back(static_cast<char>(0xc2));
+    }
+
+    control.push_back(static_cast<char>(code));
+    put(frame, 0, 0, "A");
+    put(frame, 1, 0, control);
+    put(frame, 2, 0, "B");
+
+    const auto label = "Control character " + std::to_string(code);
+
+    check(encodeDiff(nullptr, frame) == repaint, (label + " changes full terminal output").c_str());
+    check(encodeDiff(&previous, frame) == update, (label + " changes incremental terminal output").c_str());
+  }
+}
+
 void transition(const CellBuffer &old, const CellBuffer &next) {
   test_support::VtOracle terminal(next.size().width, next.size().height);
   auto initial = encodeDiff(nullptr, old);
@@ -126,6 +165,8 @@ void transition(const CellBuffer &old, const CellBuffer &next) {
 } // namespace
 
 int main() {
+  checkControlText();
+
   // Verify oracle behavior independently of the encoder before trusting it.
   test_support::VtOracle known(2, 1);
 
