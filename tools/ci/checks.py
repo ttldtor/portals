@@ -32,7 +32,7 @@ def hosted_profiles():
     """Read the explicit hosted policy, independently of local planner contracts."""
     matrix = json.loads(Path(__file__).with_name("check_contracts.json").read_text(encoding="utf-8"))
     profiles = matrix.get("hosted_profiles")
-    if matrix.get("schema") != 1 or not isinstance(profiles, dict) or set(profiles) != {"file-dialog", "sixel-tests", "windows-terminal"}:
+    if matrix.get("schema") != 1 or not isinstance(profiles, dict) or set(profiles) != {"file-dialog", "sixel-tests", "windows-terminal", "loading-gallery", "progress-effect-gallery"}:
         raise ValueError("Invalid hosted profile registry")
     for profile in profiles.values():
         if not isinstance(profile, dict):
@@ -212,10 +212,27 @@ def standalone_qualification(source):
                 if literal is None:
                     uncertainties.append(f"Macro include prevents standalone-source qualification: {path}")
                     continue
-                name = literal[1].replace("\\", "/").rsplit("/", 1)[-1]
+                include_name = literal[1].replace("\\", "/")
+                name = include_name.rsplit("/", 1)[-1]
                 if name.endswith(".cpp"):
+                    # A quoted, explicitly relative include resolves from this
+                    # file first. Ambiguous forms retain the basename fallback.
+                    if include[1].strip().startswith('"') and include_name.startswith(("./", "../")):
+                        target = (path.parent / include_name).resolve()
+                        try:
+                            relative = target.relative_to(source.resolve())
+                        except ValueError:
+                            relative = None
+                        if relative is not None and target.is_file():
+                            referenced.add(relative.as_posix().casefold())
+                            continue
                     referenced.add(name.casefold())
     return referenced, uncertainties
+
+
+def source_is_included(path, referenced):
+    """Match exact resolved includes and conservative unresolved basenames."""
+    return path.casefold() in referenced or PurePosixPath(path).name.casefold() in referenced
 
 
 def selected_profiles(changes, root):
@@ -243,7 +260,7 @@ def selected_profiles(changes, root):
     if "windows-terminal" in selected and len(selected) != 1:
         return []
     referenced, uncertainties = standalone_qualification(Path(root))
-    if uncertainties or any(PurePosixPath(path).name.casefold() in referenced
+    if uncertainties or any(source_is_included(path, referenced)
                             for name in selected for path in profiles[name]["paths"]):
         return []
     return sorted(selected)
@@ -298,15 +315,15 @@ def validate_results(needs):
     if mode == "full":
         if not isinstance(profile, str) or profile not in {"full", "related", *hosted_profiles()}:
             raise ValueError("Check selection returned a missing or invalid native profile")
-        if profile == "windows-terminal":
+        if profile in {"windows-terminal", "loading-gallery", "progress-effect-gallery"}:
             expected = profile_outputs(profile)
             for key in ("targets", "tests"):
                 if json.loads(outputs.get(key, "null")) != expected[key]:
-                    raise ValueError("Windows terminal outputs do not match registry")
+                    raise ValueError("Focused profile outputs do not match registry")
             if (outputs.get("ctest_regex") != expected["ctest_regex"]
                     or json.loads(outputs.get("related_profiles", "null")) != [profile]
                     or json.loads(outputs.get("native_matrix", "null")) != native_matrix(profile)):
-                raise ValueError("Windows terminal matrix or scope is invalid")
+                raise ValueError("Focused profile matrix or scope is invalid")
         if profile == "related":
             try:
                 selected = json.loads(outputs["related_profiles"])

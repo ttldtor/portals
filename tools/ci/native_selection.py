@@ -11,7 +11,7 @@ import json
 import sys
 from pathlib import Path
 
-from tools.ci.checks import hosted_profiles, leaf_profiles, standalone_qualification
+from tools.ci.checks import hosted_profiles, leaf_profiles, source_is_included, standalone_qualification
 
 
 def _read(path):
@@ -106,7 +106,7 @@ def verify_selection(build_dir, selection, inventory, source_dir, registry=None,
         scope = set(profile["required_targets"]) | set(profile["test_targets"].values())
         closure = _closure(scope, targets, identities)
         for path in profile["paths"]:
-            if Path(path).name.casefold() in referenced:
+            if source_is_included(path, referenced):
                 raise ValueError(f"Source is included by another translation unit: {path}")
             source_owners = owners.get(_identity(source, path), set())
             if not source_owners or not source_owners <= closure:
@@ -122,7 +122,7 @@ def verify_registry(build_dir, inventory, source_dir, require_executables=True):
     referenced, notes = standalone_qualification(Path(source_dir).resolve())
     for name, profile in registry.items():
         for path in profile["paths"]:
-            if Path(path).name.casefold() in referenced:
+            if source_is_included(path, referenced):
                 notes.append(f"{name}: source included by another translation unit: {path}")
     errors = {}
     for name, profile in registry.items():

@@ -56,6 +56,20 @@ class ConfiguredSelectionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "registration missing"):
             self.verify()
 
+    def test_explicit_relative_include_resolves_its_owner(self):
+        leaf = self.source / "tests/leaf.cpp"
+        leaf.parent.mkdir(exist_ok=True)
+        leaf.write_text("// fixture\n", encoding="utf-8")
+        other = self.source / "examples/other/leaf.cpp"
+        other.parent.mkdir(parents=True)
+        other.write_text("// fixture\n", encoding="utf-8")
+        wrapper = self.source / "tests/wrapper.cpp"
+        wrapper.write_text('#include "../examples/other/leaf.cpp"\n', encoding="utf-8")
+        self.assertEqual(self.verify()["targets"], ["leaf"])
+        wrapper.write_text('#include "./leaf.cpp"\n', encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "included by another translation unit"):
+            self.verify()
+
     def test_command_and_fixture_cannot_broaden_execution(self):
         self.inventory["tests"][0]["command"] = [str(self.build / "other")]
         with self.assertRaisesRegex(ValueError, "executable does not match"):
