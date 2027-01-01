@@ -23,7 +23,7 @@ jobs:
       related_profiles: ${{ steps.select.outputs.related_profiles }}
       docs_required: ${{ steps.select.outputs.docs_required }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -41,7 +41,7 @@ jobs:
     if: needs.changes.outputs.mode == 'full' && needs.changes.outputs.native_profile != 'windows-terminal'
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -94,7 +94,9 @@ jobs:
       FILE_DIALOG_QUALIFICATION_TIMEOUT: '120'
       CI_TEST_POLICY: ''
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - name: Configure MSVC environment
         if: runner.os == 'Windows'
         shell: pwsh
@@ -398,10 +400,12 @@ jobs:
       DOXYGEN_VERSION: '1.18.0'
       DOXYGEN_SHA256: 14fa81bdc34171edb5f1f02b1d60e74802f0439b77fa44e592565d517d72df90
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - name: Test documentation HTML processing
         run: python3 -m unittest discover -s tools/docs -p 'test_*.py' -v
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: '24'
       - name: Install documentation toolchain
@@ -454,7 +458,9 @@ jobs:
     needs: [changes, docs, naming, smoke]
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - name: Require success from every selected check
         env:
           CI_NEEDS: ${{ toJSON(needs) }}
