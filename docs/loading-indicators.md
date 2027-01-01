@@ -204,3 +204,7 @@ resize, pause/resume and orderly exit. Glyph appearance depends on terminal supp
 For the fifty LoadingState, Animal, BloodBar and Toy variants, see
 [prepared progress effects](progress-effects.md). The application supplies progress
 and reference ticks; these effects do not start a timer or work themselves.
+
+## Gallery endpoints
+
+The twelve fill ramps in `portals_loading_gallery` run from zero to exactly 100% in twelve seconds, then hold Complete without wrapping or idle repainting. F6 resets all twelve to zero and restarts the visible fill page. Space pauses or resumes; F3/F4 change pages. Returning to the fill page resumes its saved progress, including a completed result. Reduced motion preserves the stationary 37.5% preview, including after F6.

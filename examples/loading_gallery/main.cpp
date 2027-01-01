@@ -6,6 +6,7 @@
 #include <portals/ui_lyra.hpp>
 #include <portals/ui_style.hpp>
 
+#include <algorithm>
 #include <array>
 #include <format>
 #include <iostream>
@@ -27,7 +28,7 @@ public:
    * @param page Initial page in the range zero through three.
    */
   LoadingGallery(bool light, bool ascii, bool reduced, int seconds, int page)
-      : light_(light), ascii_(ascii), reduced_(reduced), page_(page), scene_(ui::scene([this](ManagedScene &, Application &) {
+      : light_(light), ascii_(ascii), reduced_(reduced), page_(page), elapsed_(reduced ? REDUCED_ELAPSED_MS : 0), scene_(ui::scene([this](ManagedScene &, Application &) {
           return content();
         })) {
     scene_.configure([this, seconds](ManagedScene &owner, Application &app) {
@@ -73,6 +74,15 @@ public:
         schedule();
       }
     });
+    scene_.onKey("F6", [this] {
+      timer_ = {};
+      elapsed_ = reduced_ ? REDUCED_ELAPSED_MS : 0;
+      last_ = app_->now();
+      paused_ = false;
+
+      publishProgress();
+      selectPage();
+    });
     scene_.onKey("F10 | Ctrl+C", ui::quit);
     scene_.onStop([this] {
       timer_ = {};
@@ -95,7 +105,8 @@ private:
   static constexpr int PAGE_COUNT = 4;
   static constexpr std::size_t PAGE_SIZE = 12;
   static constexpr SchedulerTime CADENCE_MS = 34;
-  static constexpr SchedulerTime CYCLE_MS = 12000;
+  static constexpr SchedulerTime LOAD_MS = 12000;
+  static constexpr SchedulerTime REDUCED_ELAPSED_MS = LOAD_MS * 3 / 8;
 
   ui::Description<Row> fillRow(std::size_t index) {
     GaugeOptions options;
@@ -103,7 +114,7 @@ private:
     options.fill = static_cast<ProgressFill>(index + 1);
     options.glyphs = ascii_ ? PrimitiveGlyphs::ASCII : PrimitiveGlyphs::UNICODE_GLYPHS;
 
-    return ui::hbox(ui::label(FILL_NAMES[index]).width(10), ui::gauge(gauges_[index], .375, options).flexX()).height(1);
+    return ui::hbox(ui::label(FILL_NAMES[index]).width(10), ui::gauge(gauges_[index], static_cast<double>(elapsed_) / LOAD_MS, options).flexX()).height(1);
   }
 
   template <std::size_t... Indices>
@@ -129,8 +140,9 @@ private:
   }
 
   void updateStatus() {
-    status_.text() = page_ == 0 ? std::format("Bars: {:.1f}%{}", static_cast<double>(elapsed_) / CYCLE_MS * 100,
-                                              paused_ ? " (paused)" : "")
+    status_.text() = page_ == 0 ? std::format("Bars: {:.1f}%{}", static_cast<double>(elapsed_) / LOAD_MS * 100,
+                                              elapsed_ == LOAD_MS ? " | Complete" : paused_ ? " (paused)"
+                                                                                            : "")
                                 : std::format("Spinners {}/3{}", page_, paused_ ? " (paused)" : "");
   }
 
@@ -160,7 +172,7 @@ private:
           spinnerLabels_[i].text() = name;
         }
       }
-    } else if (!paused_ && !reduced_) {
+    } else if (!paused_ && !reduced_ && elapsed_ < LOAD_MS) {
       schedule();
     }
 
@@ -174,28 +186,36 @@ private:
     frame.title = " Loading gallery ";
     frame.titleDecoration = TitleDecoration::SQUARE;
 
-    return ui::vbox(ui::label(status_, "Progress: 37.5%"),
+    return ui::vbox(ui::label(status_, "Bars: 0.0%"),
                     fillRows(std::make_index_sequence<FILL_NAMES.size()>{}).reference(bars_),
                     spinnerRows(std::make_index_sequence<PAGE_SIZE>{}).reference(spinners_), ui::spacer(),
-                    ui::label("F2 theme | F3/F4 page"), ui::label("Space pause | F10 quit"))
+                    ui::label("F2 theme | F3/F4 page"), ui::label("F6 restart | Space pause"), ui::label("F10 quit"))
       .framed(frame)
       .flex();
   }
 
+  void publishProgress() {
+    const auto fraction = static_cast<double>(elapsed_) / LOAD_MS;
+
+    for (const auto &gauge : gauges_) {
+      example::take(gauge.value(fraction));
+    }
+
+    updateStatus();
+  }
+
   void schedule() {
+    if (paused_ || reduced_ || elapsed_ == LOAD_MS) {
+      return;
+    }
+
     timer_ = example::take(app_->scheduler().at(scope_, app_->now() + CADENCE_MS, [this] {
       const auto now = app_->now();
 
-      elapsed_ = (elapsed_ + now - last_) % CYCLE_MS;
+      // Saturate before adding: a delayed frame still publishes exactly one, never wraps to zero.
+      elapsed_ += std::min(now - last_, LOAD_MS - elapsed_);
       last_ = now;
-
-      const auto fraction = static_cast<double>(elapsed_) / CYCLE_MS;
-
-      for (const auto &gauge : gauges_) {
-        example::take(gauge.value(fraction));
-      }
-
-      updateStatus();
+      publishProgress();
       schedule();
     }));
   }
@@ -212,7 +232,7 @@ private:
   ui::Ref<Label> status_;
   UiScope scope_;
   Subscription timer_, timeout_;
-  SchedulerTime last_{}, elapsed_{CYCLE_MS * 3 / 8};
+  SchedulerTime last_{}, elapsed_{};
   ui::Scene scene_;
 };
 } // namespace
@@ -231,7 +251,7 @@ int main(int argc, char **argv) {
     | lyra::opt(reduced)["--reduced-motion"]("Show static progress and spinners without animation")
     | lyra::opt(seconds, "seconds")["--seconds"]("Exit after 1..3600 seconds; default 0 waits")
     | lyra::help(help).description("Loading gallery: twelve fill ramps and34 activity spinners. No files or network. "
-                                   "F2 theme, F3/F4 page, Space pause, F10 quit. Exit 0 success/help, 1 runtime failure, 2 invalid arguments.");
+                                   "Fills run from 0 to 100% and hold. F2 theme, F3/F4 page, F6 restart, Space pause, F10 quit. Exit 0 success/help, 1 runtime failure, 2 invalid arguments.");
 
   const auto parsed = cli.parse({argc, argv});
 
