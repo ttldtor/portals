@@ -917,6 +917,26 @@ void defaultColorReports() {
 
   check(decode(pasted, {}, options).outputs == std::vector<Output>{InputEvent{PasteInputEvent{fg + bg}}, foreground},
         "reply-shaped paste content was interpreted as terminal colors");
+  // Clipboard requests must never turn into input or color replies. Inside a paste they are text.
+  for (const std::string terminator : {"\x07", "\x1b\\"}) {
+    const auto clipboard = "\x1b]52;c;?" + terminator;
+    const auto wire = fg + clipboard + bg + "q";
+    const auto run = decode(wire, {}, options);
+
+    check(run.outputs.size() == 4 && run.outputs.front() == Output{foreground} &&
+            run.outputs[2] == Output{background} && run.events.size() == 2 &&
+            std::holds_alternative<InputIssue>(run.events.front()) && run.events.back() == text(U'q'),
+          "clipboard request altered user input or adjacent reports");
+    partitions(wire, options);
+
+    const auto literal = "\x1b[200~" + clipboard + "\x1b[201~" + fg;
+
+    check(decode(literal, {}, options).outputs ==
+            std::vector<Output>{InputEvent{PasteInputEvent{clipboard}}, foreground},
+          "clipboard request inside a paste must remain literal");
+    partitions(literal, options);
+  }
+
   const auto unknown = decode("\x1b]0;title\x07q", {}, options);
 
   check(unknown.events.size() == 2 && std::holds_alternative<InputIssue>(unknown.events[0]) &&
