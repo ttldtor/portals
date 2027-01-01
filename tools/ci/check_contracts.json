@@ -31,6 +31,30 @@
     "tools/ci/test_release_qualification.py"
   ],
   "hosted_profiles": {
+    "loading-gallery": {
+      "paths": ["examples/loading_gallery/main.cpp"],
+      "required_targets": ["portals_loading_gallery"],
+      "test_targets": {
+        "portals.loading-gallery-dark-prepare": "portals_loading_gallery",
+        "portals.loading-gallery-light-prepare": "portals_loading_gallery",
+        "portals.loading-gallery-ascii-prepare": "portals_loading_gallery",
+        "portals.loading-gallery-reduced-prepare": "portals_loading_gallery",
+        "portals.loading-gallery-help": "portals_loading_gallery",
+        "portals.loading-gallery-page-1-prepare": "portals_loading_gallery",
+        "portals.loading-gallery-page-2-prepare": "portals_loading_gallery",
+        "portals.loading-gallery-page-3-prepare": "portals_loading_gallery"
+      }
+    },
+    "progress-effect-gallery": {
+      "paths": ["examples/progress_effects/main.cpp"],
+      "required_targets": ["portals_progress_effect_gallery"],
+      "test_targets": {
+        "portals.progress-effect-dark-prepare": "portals_progress_effect_gallery",
+        "portals.progress-effect-light-prepare": "portals_progress_effect_gallery",
+        "portals.progress-effect-ascii-prepare": "portals_progress_effect_gallery",
+        "portals.progress-effect-help": "portals_progress_effect_gallery"
+      }
+    },
     "file-dialog": {
       "paths": [
         "src/models/file_dialog.cpp",

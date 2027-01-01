@@ -130,6 +130,44 @@ class NativeProfileTests(unittest.TestCase):
     def select(self, *paths, status="M"):
         return select_native_profile([{"path": path, "status": status} for path in paths], self.root)
 
+    def test_gallery_profiles_select_only_the_changed_gallery(self):
+        profiles = hosted_profiles()
+        loading = profiles["loading-gallery"]["paths"][0]
+        effects = profiles["progress-effect-gallery"]["paths"][0]
+        for path in (loading, effects, "examples/choices/main.cpp", "tests/combo_box_example.cpp"):
+            file = self.root / path
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text("// fixture\n", encoding="utf-8")
+        (self.root / "tests/combo_box_example.cpp").write_text(
+            '#include "../examples/choices/main.cpp"\n', encoding="utf-8")
+        self.assertEqual(self.select(loading), "loading-gallery")
+        self.assertEqual(self.select(effects, "docs/index.md"), "progress-effect-gallery")
+        self.assertEqual(self.select(loading, effects), "related")
+        self.assertEqual(self.select(loading, effects, "docs/index.md"), "related")
+        self.assertTrue(checks.docs_required("full", "related", [loading, effects, "docs/index.md"]))
+        for profile, target, count in (("loading-gallery", "portals_loading_gallery", 8),
+                                       ("progress-effect-gallery", "portals_progress_effect_gallery", 4)):
+            plan = profile_outputs(profile)
+            self.assertEqual(plan["targets"], [target])
+            self.assertEqual(len(plan["tests"]), count)
+            self.assertNotIn("portals_consumer", plan["targets"])
+            self.assertEqual(len(checks.native_matrix(profile)["include"]), 2)
+            self.assertTrue(all(re.fullmatch(plan["ctest_regex"], name) for name in plan["tests"]))
+            self.assertIsNone(re.fullmatch(plan["ctest_regex"], plan["tests"][0] + "-extra"))
+        for path in ("examples/gallery/common.hpp", "CMakeLists.txt", "src/input.cpp"):
+            file = self.root / path
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text("// fixture\n", encoding="utf-8")
+            self.assertEqual(self.select(loading, path), "full")
+        for status in ("A", "D", "R100", "T"):
+            self.assertEqual(self.select(loading, status=status), "full")
+        # A wrapper for this exact source or an ambiguous bare include remains full.
+        wrapper = self.root / "tests/combo_box_example.cpp"
+        for directive in ('#include "../examples/loading_gallery/main.cpp"\n',
+                          '#include "main.cpp"\n', '#include UNKNOWN\n'):
+            wrapper.write_text(directive, encoding="utf-8")
+            self.assertEqual(self.select(loading), "full")
+
     def test_exact_modified_files_and_mixed_documentation(self):
         for path in self.profile["paths"]:
             with self.subTest(path=path):
@@ -222,12 +260,18 @@ class NativeProfileTests(unittest.TestCase):
     def test_profile_targets_and_tests_are_registered_in_cmake(self):
         root = Path(__file__).resolve().parents[2]
         cmake = (root / "CMakeLists.txt").read_text(encoding="utf-8")
+        for directory in ("loading_gallery", "progress_effects"):
+            cmake += (root / "examples" / directory / "CMakeLists.txt").read_text(encoding="utf-8")
         # Expand the existing literal foreach registrations, not arbitrary CMake.
         expanded = cmake
         for match in re.finditer(r"foreach\((\w+) IN ITEMS ([^)]+)\)(.*?)endforeach\(\)",
                                  cmake, re.DOTALL):
             for value in match[2].split():
                 expanded += match[3].replace("${" + match[1] + "}", value)
+        for match in re.finditer(r"foreach\((\w+) RANGE (\d+) (\d+)\)(.*?)endforeach\(\)",
+                                 cmake, re.DOTALL):
+            for value in range(int(match[2]), int(match[3]) + 1):
+                expanded += match[4].replace("${" + match[1] + "}", str(value))
         expanded += (root / "examples/consumer/CMakeLists.txt").read_text(encoding="utf-8")
         expanded += (root / "cmake/PortalsSixel.cmake").read_text(encoding="utf-8")
         targets = set(re.findall(r"add_(?:executable|library)\(\s*([A-Za-z0-9_]+)", expanded))
@@ -519,6 +563,24 @@ class RelatedProfileTests(unittest.TestCase):
 
 
 class GateTests(unittest.TestCase):
+    def test_gallery_gate_rejects_tampered_scope_or_matrix(self):
+        for profile in ("loading-gallery", "progress-effect-gallery"):
+            data = results("full", naming="success", smoke="success")
+            plan = profile_outputs(profile)
+            data["changes"]["outputs"].update(
+                native_profile=profile, targets=json.dumps(plan["targets"]),
+                tests=json.dumps(plan["tests"]), ctest_regex=plan["ctest_regex"],
+                related_profiles=json.dumps([profile]),
+                native_matrix=json.dumps(checks.native_matrix(profile)))
+            validate_results(data)
+            for key, value in (("targets", "[]"), ("tests", "[]"),
+                               ("ctest_regex", ".*"), ("related_profiles", "[]"),
+                               ("native_matrix", "{}")):
+                changed = copy.deepcopy(data)
+                changed["changes"]["outputs"][key] = value
+                with self.subTest(profile=profile, key=key), self.assertRaises(ValueError):
+                    validate_results(changed)
+
     def test_successful_modes(self):
         validate_results(results())
         validate_results(results("full", naming="success", smoke="success"))
@@ -529,7 +591,7 @@ class GateTests(unittest.TestCase):
         for profile in ("full", *hosted_profiles()):
             data = results("full", naming="success", smoke="success")
             data["changes"]["outputs"]["native_profile"] = profile
-            if profile == "windows-terminal":
+            if profile in {"windows-terminal", "loading-gallery", "progress-effect-gallery"}:
                 plan = profile_outputs(profile)
                 data["changes"]["outputs"].update(
                     targets=json.dumps(plan["targets"]), tests=json.dumps(plan["tests"]),

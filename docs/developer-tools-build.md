@@ -476,7 +476,8 @@ establish a measured timing improvement.
 
 ### Audited hosted native profiles
 
-Within `full`, `native_profile` is `full`, `file-dialog` or `sixel-tests`.
+Within `full`, `native_profile` is `full`, a registered hosted profile, or
+`related` for a union of focused profiles.
 Exact path allowlists and test/target mappings live in
 [`hosted_profiles`](../tools/ci/check_contracts.json), separately from the local
 planner's contract registry. Only present regular files with Git status exactly
@@ -542,6 +543,14 @@ The existing `sixel-tests` profile builds the encoder test and its dependencies,
 then runs the whole `portals.sixel` CTest. Test-only file-dialog edits use leaf
 profiles; production file-dialog edits retain their broader qualified contract
 and in-tree consumer. A consumer runs only when explicitly selected as a target.
+
+For modifications to `examples/loading_gallery/main.cpp` or
+`examples/progress_effects/main.cpp`, the gallery profiles select only the
+corresponding executable and its registered CTest checks on Windows and Linux.
+Changes to both select their union. Documentation changes still require docs;
+shared gallery headers, CMake files, additions and deletions require the full
+native plan. The usual naming check remains required. Release qualification is
+unchanged. This policy does not itself measure the new profile's runtime.
 
 The workflow verifies target existence, every source's target owners and CTest
 registrations from the actual CMake File API on each platform before building.
