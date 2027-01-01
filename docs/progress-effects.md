@@ -112,3 +112,7 @@ failure and allocation-free paint are covered separately by native unit tests.
 The fifty presets form four complete families from the pinned reference;
 other cli-kit families remain outside this API. This is native adaptation with
 explicit resource and timing contracts, not a promise of browser-rendering parity.
+
+## Gallery cycle and restart
+
+The gallery starts at zero, fills for nine seconds, then plays the full 1.5-second completion phase at 100%. It enters Succeeded automatically and holds without idle repainting. F6 restarts; F3/F4 select another effect and restart it. Space pauses or resumes the current phase. F5 still cycles the explicit states; returning to Running starts a new cycle. A fixed `--progress` keeps its supplied fraction and animates until stopped; `--reduced-motion` keeps the reference frame at zero.
