@@ -28,9 +28,7 @@ are required.
 
 Successful release workflows request GitHub artifact attestations for the exact
 archive bytes after checksum validation. The main release pipeline waits for
-attestation success before creating or publishing its release. Reader's retained
-recovery workflows also attest their verified draft archives before the job
-completes. This change does not add attestations to historical releases.
+attestation success before creating or publishing its release. This change does not add attestations to historical releases.
 Attestations identify the signing workflow and its source context. Verify that
 context against the expected repository and release qualification record.
 

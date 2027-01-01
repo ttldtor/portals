@@ -2574,6 +2574,8 @@ if(PORTALS_BUILD_DOCS)
   list(APPEND portals_documentation_inputs vendor/code-language-data/README.md)
   list(APPEND portals_documentation_inputs vendor/hyphenation/README.md)
   list(APPEND portals_documentation_inputs vendor/lexilla/README.md)
+  list(APPEND portals_documentation_inputs tools/security/README.md docs/security-dependencies.md
+    docs/static-analysis.md docs/sanitizers.md)
   list(APPEND portals_documentation_inputs docs/editable-document.md docs/ru/editable-document.md)
   list(APPEND portals_documentation_inputs docs/document-probe-reference.md docs/ru/document-probe-reference.md)
   list(APPEND portals_documentation_inputs docs/document-qualification.md docs/ru/document-qualification.md)
