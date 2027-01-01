@@ -530,3 +530,6 @@ Runnable SDK release bundles include the optional `portals::drawing` target and 
 [Security tools](../tools/security/README.md) check action pins, checkout credentials and permission scope,
 and inspect repository protection metadata without changing settings. All commands
 support --help. Local validation does not replace a successful GitHub release attestation.
+
+Use the [dependency inventory](security-dependencies.md) to check pinned identities, produce a CycloneDX SBOM and query OSV.
+See [static analysis](static-analysis.md) and [runtime sanitizers](sanitizers.md) for coverage and CI limits.

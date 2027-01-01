@@ -13,5 +13,8 @@
   ],
   ".github/workflows/release.yml/publish": [
     "contents"
+  ],
+  ".github/workflows/static-analysis.yml/analyze": [
+    "security-events"
   ]
 }
