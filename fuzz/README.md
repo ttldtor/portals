@@ -64,3 +64,7 @@ build/fuzz/fuzz/portals_fuzz_pss build/fuzz/corpus-pss \
 
 This harness ignores inputs above 16384 bytes. Unit tests cover the full parser
 input and rule limits separately; this bounded campaign does not replace them.
+
+## CI regression replay
+
+Pull requests, nightly runs and manual dispatches replay every checked-in fixture through the three sanitizer harnesses. The workflow supplies individual files to libFuzzer for deterministic replay. Each suite has a 75-second wall-clock budget and a 1024 MiB RSS limit. The job retains logs for seven days. It does not generate additional inputs.
