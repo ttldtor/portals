@@ -1,6 +1,7 @@
 // Copyright (c) 2026 ttldtor.
 // SPDX-License-Identifier: BSL-1.0
 #include "support/numeric_snap_reference.hpp"
+#include <portals/numeric_interval.hpp>
 #include <portals/slider.hpp>
 #include <portals/ui.hpp>
 
@@ -225,6 +226,37 @@ void sliderPartPaint() {
     return;
   }
   check(readOnly.styles[0].foreground == RgbColor{16, 17, 18}, "read-only selector matches after refresh");
+}
+
+void numericIntervalValidation() {
+  const NumericInterval defaults;
+  const NumericRange domain{0, 100, 5};
+  const auto original = take(NumericInterval::create(22, 78, domain));
+
+  check(defaults.lower() == 0 && defaults.upper() == 100, "default interval selects the complete default range");
+  check(original.lower() == 22 && original.upper() == 78 && original.range() == domain,
+        "programmatic endpoints preserve off-grid values in one snapshot");
+  const auto reversed = original.withEndpoints(80, 20);
+  check(!reversed && reversed.error() == NumericError::INVALID_RANGE, "reversed endpoints are rejected rather than swapped");
+  check(!NumericInterval::create(0, 120, domain), "upper endpoint must share the lower endpoint's domain");
+  check(!original.moved(IntervalThumb::LOWER, std::numeric_limits<double>::quiet_NaN()),
+        "non-finite pointer candidates are rejected");
+
+  const auto snapped = take(original.moved(IntervalThumb::LOWER, 57.5));
+  const auto joined = take(original.moved(IntervalThumb::LOWER, 99));
+  const auto clampedUpper = take(original.stepped(IntervalThumb::UPPER, -1, std::numeric_limits<std::uint64_t>::max()));
+  const auto stepped = take(original.stepped(IntervalThumb::LOWER, 1));
+  const auto separatedUpper = take(joined.stepped(IntervalThumb::UPPER, 1));
+  const auto separatedLower = take(joined.stepped(IntervalThumb::LOWER, -1));
+
+  check(snapped.lower() == 60 && snapped.upper() == 78, "pointer uses existing grid and its upper-tick tie rule");
+  check(joined.lower() == 78 && joined.upper() == 78, "the lower thumb stops at the off-grid upper thumb");
+  check(clampedUpper.lower() == 22 && clampedUpper.upper() == 22, "the upper thumb stops even on huge moves");
+  check(stepped.lower() == 27 && stepped.upper() == 78, "keyboard changes only the chosen endpoint");
+  check(separatedUpper.lower() == 78 && separatedUpper.upper() == 83 &&
+          separatedLower.lower() == 73 && separatedLower.upper() == 78, "coincident thumbs can be separated from either side");
+  check(take(original.stepped(IntervalThumb::UPPER, 1, 0)) == original && original.lower() == 22,
+        "zero steps and rejected edits preserve the original interval");
 }
 
 void numericValidation() {
@@ -1214,6 +1246,7 @@ int main() {
   sliderPartPaint();
   hueSliderPaint();
   numericValidation();
+  numericIntervalValidation();
   numericInput();
   numericOracle();
   nativeKeyboard();

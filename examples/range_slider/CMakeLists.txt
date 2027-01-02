@@ -1,0 +1,3 @@
+add_executable(portals_range_slider_example main.cpp)
+target_link_libraries(portals_range_slider_example PRIVATE portals::core portals::lyra)
+portals_enable_warnings(portals_range_slider_example)
