@@ -65,7 +65,8 @@ struct PointerPosition {
 RangeSlider::RangeSlider(WidthPolicy width, RangeSliderOptions options, ControlStyle style, SizePolicy policy)
     : Control(GraphemeText::from("", width).value(), "", "", style, policy), options_(options),
       track_(glyph("\xe2\x94\x80", "-", width)), fill_(glyph("\xe2\x94\x81", "=", width)),
-      lower_(glyph("[", "[", width)), upper_(glyph("]", "]", width)) {
+      lower_(glyph("[", "[", width)), upper_(glyph("]", "]", width)), sharedLower_(glyph("\xc2\xab", "<", width)),
+      sharedUpper_(glyph("\xc2\xbb", ">", width)) {
 }
 
 std::expected<CellSize, TreeError> RangeSlider::measure(CellSize) {
@@ -124,13 +125,16 @@ std::expected<void, TreeError> RangeSlider::paint(PaintContext &context) {
   const auto parts = style.sliderParts ? (*style.sliderParts)[state] : SliderAppearance{ink, ink, ink};
   const auto lower = thumbColumn(value_.lower(), value_.range(), size.width);
   const auto upper = thumbColumn(value_.upper(), value_.range(), size.width);
+  const bool sharedCell = lower == upper;
+  const auto &lowerGlyph = sharedCell ? sharedLower_ : lower_;
+  const auto &upperGlyph = sharedCell ? sharedUpper_ : upper_;
 
   for (std::int32_t column = 0; column < size.width; ++column) {
-    const bool isLower = column == lower && (lower != upper || active_ == IntervalThumb::LOWER);
-    const bool isUpper = column == upper && (lower != upper || active_ == IntervalThumb::UPPER);
+    const bool isLower = column == lower && (!sharedCell || active_ == IntervalThumb::LOWER);
+    const bool isUpper = column == upper && (!sharedCell || active_ == IntervalThumb::UPPER);
     const bool selected = (isLower && active_ == IntervalThumb::LOWER) || (isUpper && active_ == IntervalThumb::UPPER);
     const bool filled = column > lower && column < upper;
-    const auto &symbol = isLower ? lower_ : isUpper ? upper_ : filled ? fill_ : track_;
+    const auto &symbol = isLower ? lowerGlyph : isUpper ? upperGlyph : filled ? fill_ : track_;
     auto partInk = selected ? parts.thumb : filled ? parts.fill : parts.track;
 
     if (selected && focused() && enabled()) {

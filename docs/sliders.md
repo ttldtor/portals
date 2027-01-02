@@ -231,7 +231,7 @@ predicate to re-evaluate `:read-only` declarations.
 
 ## Selecting a range
 
-`RangeSlider` presents two endpoints on one track. Focus it with Tab, press Space to select the other handle, then use arrows or Home/End to move the selected endpoint. Pointer input chooses the nearest handle and supports dragging. Endpoints stop at each other and may coincide.
+`RangeSlider` presents two endpoints on one track. Focus it with Tab, press Space to select the other handle, then use arrows or Home/End to move the selected endpoint. Pointer input chooses the nearest handle and supports dragging. Endpoints stop at each other and may coincide. When both handles occupy one terminal cell, `«` identifies an active lower handle and `»` an active upper handle. Width policies that cannot display these glyphs in one cell use `<` and `>`.
 
 Bind the widget with `ManagedScene::bindRangeSlider` to one `Property<NumericInterval>` before running a native scene. The managed entry point requests held-button motion from the terminal. The free `bindRangeSlider` is for hosts that configure their own pointer protocol. The property owns the two endpoints and the numeric domain in a single snapshot. Programmatic assignments retain exact off-grid values. Pointer edits use the same domain-anchored snapping as `Slider`, and keyboard steps retain off-grid offsets until they reach a bound. Keep the binding token and property alive while the widget is in use, and release them on the UI thread before the tree and router.
 
