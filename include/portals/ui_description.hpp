@@ -339,7 +339,7 @@ public:
     return std::move(*this).scalarSettings({.step = amount});
   }
 
-  /** @param name Numeric skin: Slider ascii/line/rounded/blocks; SpinBox standard/compact/arrows.
+  /** @param name Numeric skin: Slider ascii/line/rounded/blocks/hue, SpinBox standard/compact/arrows.
    * @return Consuming numeric recipe; invalid names fail during mount.
    */
   Description &&skin(std::string_view name) &&
@@ -354,7 +354,7 @@ public:
   Description &&skin(SliderSkin value) &&
     requires std::same_as<T, Slider>
   {
-    constexpr std::array<std::string_view, 4> SKIN_NAMES{"ascii", "line", "rounded", "blocks"};
+    constexpr std::array<std::string_view, 5> SKIN_NAMES{"ascii", "line", "rounded", "blocks", "hue"};
     const auto index = static_cast<std::size_t>(value);
     return std::move(*this).skin(index < SKIN_NAMES.size() ? SKIN_NAMES[index] : std::string_view{});
   }
