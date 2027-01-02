@@ -1,0 +1,55 @@
+name: Sanitized corpus regression
+on:
+  pull_request:
+  schedule:
+    - cron: '13 2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: corpus-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  corpus:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      ASAN_OPTIONS: detect_leaks=1:abort_on_error=1
+      UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/naming-toolchain
+      - name: Build existing harnesses
+        run: |
+          sudo apt-get install -y libclang-rt-20-dev
+          cmake -S . -B build/corpus -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_C_COMPILER=clang-20 -DCMAKE_CXX_COMPILER=clang++-20 \
+            -DPORTALS_BUILD_FUZZERS=ON -DPORTALS_BUILD_TESTS=OFF \
+            -DPORTALS_BUILD_EXAMPLES=OFF -DPORTALS_BUILD_TOOLS=OFF
+          cmake --build build/corpus --parallel 2 --target portals_fuzz_input portals_fuzz_text portals_fuzz_pss
+      - name: Replay versioned fixtures under sanitizers
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/corpus-results"
+          clang++-20 --version > "$RUNNER_TEMP/corpus-results/toolchain.log"
+          failed=0
+          for suite in input text pss; do
+            files=(fuzz/corpus/"$suite"/*)
+            test -f "${files[0]}"
+            timeout 75s "build/corpus/fuzz/portals_fuzz_$suite" -runs=1 -timeout=5 -rss_limit_mb=1024 \
+              "${files[@]}" 2>&1 | tee "$RUNNER_TEMP/corpus-results/$suite.log" || failed=1
+          done
+          exit "$failed"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: corpus-regression
+          path: ${{ runner.temp }}/corpus-results/*.log
+          retention-days: 7
+          if-no-files-found: warn

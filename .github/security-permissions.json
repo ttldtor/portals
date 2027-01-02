@@ -1,0 +1,20 @@
+{
+  ".github/workflows/docs.yml/deploy": [
+    "pages",
+    "id-token"
+  ],
+  ".github/workflows/release-start.yml/dispatch": [
+    "contents",
+    "actions"
+  ],
+  ".github/workflows/release.yml/provenance": [
+    "id-token",
+    "attestations"
+  ],
+  ".github/workflows/release.yml/publish": [
+    "contents"
+  ],
+  ".github/workflows/static-analysis.yml/analyze": [
+    "security-events"
+  ]
+}
