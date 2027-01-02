@@ -3,6 +3,7 @@
 #include <portals/layout.hpp>
 #include <portals/range_slider.hpp>
 
+#include <algorithm>
 #include <cstdlib>
 #include <iostream>
 #include <memory>
@@ -106,6 +107,43 @@ void paintBounds() {
   check(empty.glyphs.empty(), "zero-width track emits no text");
 }
 
+void sharedHandlePaint() {
+  Fixture f;
+  const auto paint = [&] {
+    Capture capture;
+    take(f.tree->frame([&] {
+      take(f.tree->paint(f.node, capture));
+    }));
+
+    return capture.glyphs;
+  };
+  const auto shows = [](const auto &glyphs, std::string_view value) {
+    return std::ranges::find(glyphs, value) != glyphs.end();
+  };
+
+  const auto point = take(NumericInterval::create(65, 65));
+  take(f.model->set(point));
+  take(f.binding->sync());
+  auto glyphs = paint();
+  check(shows(glyphs, "\xc2\xab") && !shows(glyphs, "[") && !shows(glyphs, "]"),
+        "coincident handles use a shared lower marker instead of a lone bracket");
+
+  f.action(Action::ACTIVATE);
+  glyphs = paint();
+  check(shows(glyphs, "\xc2\xbb") && f.value() == point, "switching the shared marker does not edit the interval");
+
+  const auto rounded = take(NumericInterval::create(62, 64));
+  take(f.model->set(rounded));
+  take(f.binding->sync());
+  glyphs = paint();
+  check(shows(glyphs, "\xc2\xbb") && f.value() == rounded, "different endpoints can share one rounded cell");
+
+  f.action(Action::MOVE_END);
+  glyphs = paint();
+  check(shows(glyphs, "[") && shows(glyphs, "]") && !shows(glyphs, "\xc2\xbb"),
+        "separating the handles restores both ordinary markers");
+}
+
 void pointer() {
   Fixture f;
   f.mouse(2, MouseAction::PRESS);
@@ -180,6 +218,7 @@ void sourceConflict() {
 int main() {
   keyboard();
   paintBounds();
+  sharedHandlePaint();
   pointer();
   exactHandlePress();
   sourceConflict();

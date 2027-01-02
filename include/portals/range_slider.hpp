@@ -40,6 +40,7 @@ public:
   std::expected<void, TreeError> arrange(CellRect local) override;
 
   /** @brief Paint the track, selected interval and visible handles.
+   * When both handles project to one cell, a shared marker identifies the active endpoint.
    * @param context Borrowed synchronous paint sink.
    * @return Success, WOULD_BLOCK above the configured cap, or the first validation or sink error.
    */
@@ -65,6 +66,8 @@ private:
   GraphemeText fill_;
   GraphemeText lower_;
   GraphemeText upper_;
+  GraphemeText sharedLower_;
+  GraphemeText sharedUpper_;
 };
 
 /** @brief UI-affine scope owning input and model observation for one range slider.
