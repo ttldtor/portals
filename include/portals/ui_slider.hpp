@@ -91,7 +91,7 @@ inline std::expected<SliderOptions, TreeError> sliderOptions(const ControlSettin
   options.pageSteps = settings.pageSteps.value_or(options.pageSteps);
   options.readOnly = settings.readOnly.value_or(options.readOnly);
   if (settings.sliderSkin) {
-    constexpr std::array<std::string_view, 4> SKIN_NAMES{"ascii", "line", "rounded", "blocks"};
+    constexpr std::array<std::string_view, 5> SKIN_NAMES{"ascii", "line", "rounded", "blocks", "hue"};
     const auto found = std::ranges::find(SKIN_NAMES, *settings.sliderSkin);
     if (found == SKIN_NAMES.end()) {
       return std::unexpected(TreeError::INVALID_ARGUMENT);

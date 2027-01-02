@@ -2,7 +2,7 @@
 
 [Русская версия](ru/sliders.md) · [Controls](controls.md) · [Bindings](bindings-guide.md)
 
-A slider lets the user adjust a bounded value such as volume; a [Gauge](gauge.md) displays a value or progress without accepting that input. Use a slider where a relative position is useful; use a [SpinBox](spin-boxes.md) when direct numeric text entry matters. The [Slider API](../include/portals/slider.hpp) describes its options and checked operations. The recordings below use the complete guide application, including every built-in skin.
+A slider lets the user adjust a bounded value such as volume; a [Gauge](gauge.md) displays a value or progress without accepting that input. Use a slider where a relative position is useful; use a [SpinBox](spin-boxes.md) when direct numeric text entry matters. The [Slider API](../include/portals/slider.hpp) describes its options and checked operations. The recordings below use the complete guide application, including the four original skins.
 
 Use `ui::slider()` to edit a finite numeric value with the keyboard or mouse.
 The default horizontal slider starts at zero in the inclusive range 0..100,
@@ -10,7 +10,7 @@ with a user increment of one and an intrinsic width of 20 cells.
 
 ## A complete application
 
-The application edits sound and display settings with all four built-in skins, a custom glyph set, read-only and disabled examples, live value previews and Reset. The Themes button switches between Nord and Latte. F10 or Ctrl+C closes it.
+The application edits sound and display settings with four numeric skins, a custom glyph set, read-only and disabled examples, live value previews and Reset. The Themes button switches between Nord and Latte. F10 or Ctrl+C closes it.
 
 \include guide_slider.cpp
 
@@ -38,9 +38,13 @@ ui::slider(50).glyphs({"·", "=", "◆"});
 | `line` | `SliderSkin::LINE` | `─` / `━` / `●` |
 | `rounded` | `SliderSkin::ROUNDED` | `┄` / `━` / `◉` |
 | `blocks` | `SliderSkin::BLOCKS` | `░` / `█` / `■` |
+| `hue` | `SliderSkin::HUE` | `━` / `━` / `◉` |
+
+For color selection use `.skin("hue").range(0, 360)`. The palette covers the whole track and the themed thumb marks the selected value. Disabled controls retain the theme colors. `sliderHueColor(value / 360.0)` gives the selected RGB for a swatch or a hexadecimal label. Build `portals_hue_slider` to try the [interactive example](../examples/hue_slider/main.cpp).
 
 `.skin(SliderSkin::ROUNDED)` is the equivalent typed form. Custom `SliderGlyphs`
-owns its three strings and overrides the skin. Supply all three glyphs; each
+owns its three strings and overrides the glyph shapes. With the hue skin, the
+track keeps its color palette. Supply all three glyphs. Each
 must be one printable grapheme, occupy one cell under the scene's width policy,
 and use at most 64 UTF-8 bytes. Invalid custom glyphs produce checked setup errors.
 When the width policy cannot admit a built-in Unicode set, the entire set falls
@@ -50,7 +54,7 @@ The track occupies one terminal row. A pointer selects a numeric tick; the
 filled prefix and thumb share that same position. Themes color these parts
 independently. The glyph set does not change the range or input operations.
 
-![All slider skins, pointer drag and Reset in Nord](images/slider-skins-dark.gif)
+![Numeric slider skins, pointer drag and Reset in Nord](images/slider-skins-dark.gif)
 
 ![The same controls and state indications in Latte](images/slider-skins-light.gif)
 

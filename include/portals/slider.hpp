@@ -7,13 +7,20 @@
 
 namespace portals {
 
-/** @brief Built-in one-cell slider glyph sets. */
+/** @brief Built-in slider presentations using one-cell glyphs. */
 enum class SliderSkin {
   ASCII,   ///< Compatible default, retaining the original unfilled appearance.
   LINE,    ///< Fine track with a stronger filled prefix.
   ROUNDED, ///< Dotted track and rounded thumb.
-  BLOCKS   ///< Shaded track and solid filled prefix.
+  BLOCKS,  ///< Shaded track and solid filled prefix.
+  HUE      ///< Continuous hue track with the normal themed thumb.
 };
+
+/** @brief Convert a normalized hue position at full saturation and brightness to RGB.
+ * @param position Turns in [0, 1], starting and ending at red. Finite values outside the range are clamped.
+ * @return Owning RGB color. A non-finite position returns red.
+ */
+RgbColor sliderHueColor(double position) noexcept;
 
 /** @brief Owning custom one-cell printable graphemes used for slider parts.
  * Each value is at most 64 UTF-8 bytes and must measure one cell under the receiving width policy.
@@ -30,7 +37,7 @@ struct SliderOptions {
   std::uint64_t pageSteps{10};      ///< Positive increments applied by PageUp/PageDown.
   std::size_t maxPaintCells{16384}; ///< Positive bound on the allocated background area, including extra rows.
   bool readOnly{};                  ///< User mutation gate; programmatic model writes remain allowed.
-  SliderSkin skin{SliderSkin::ASCII}; ///< Valid built-in set; custom glyphs override it, and incompatible built-ins fall back to ASCII.
+  SliderSkin skin{SliderSkin::ASCII}; ///< Valid built-in set; custom glyphs override its shapes, and incompatible built-ins use ASCII shapes.
   std::optional<SliderGlyphs> glyphs{}; ///< Owning custom one-cell glyphs, validated using the receiving width policy.
 };
 
@@ -116,6 +123,7 @@ private:
     std::uint64_t pageSteps;
     std::size_t maxPaintCells;
     bool readOnly;
+    bool hueTrack;
   };
 
   NumericValue value_;

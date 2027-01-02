@@ -139,6 +139,31 @@ void sliderGlyphs() {
   }
 }
 
+void hueSliderPaint() {
+  Slider slider({}, {.skin = SliderSkin::HUE});
+  take(slider.arrange(take(CellRect::from({}, {7, 1}))));
+  SliderPaintCapture capture;
+  take(slider.paint(capture));
+
+  check(capture.styles.size() == 7 && capture.glyphs.size() == 7, "hue slider paints the full extent");
+  if (capture.styles.size() == 7 && capture.glyphs.size() == 7) {
+    check(capture.styles[1].foreground == RgbColor{255, 255, 0} &&
+            capture.styles[3].foreground == RgbColor{0, 255, 255} &&
+            capture.styles[6].foreground == RgbColor{255, 0, 0}, "hue track has stable yellow, cyan and red stops");
+    check(capture.glyphs.front() != capture.glyphs.back() && !capture.styles.front().foreground,
+          "the thumb retains its shape and theme color");
+  }
+
+  check(sliderHueColor(.25) == RgbColor{128, 255, 0}, "hue interpolates component values between stops");
+  check(sliderHueColor(std::numeric_limits<double>::quiet_NaN()) == RgbColor{255, 0, 0},
+        "invalid hue cannot produce a malformed color");
+
+  take(slider.arrange(take(CellRect::from({}, {1, 1}))));
+  SliderPaintCapture narrow;
+  take(slider.paint(narrow));
+  check(narrow.glyphs.size() == 1, "one-cell hue slider paints only the thumb");
+}
+
 void sliderPartPaint() {
   auto scheduler = take(Scheduler::create());
   auto tree = take(WidgetTree::create(*scheduler));
@@ -1187,6 +1212,7 @@ void deletingSceneCallbackAdmission() {
 int main() {
   sliderGlyphs();
   sliderPartPaint();
+  hueSliderPaint();
   numericValidation();
   numericInput();
   numericOracle();

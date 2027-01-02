@@ -25,11 +25,33 @@ std::optional<Action> sliderAction(const RoutedEvent &event) {
 }
 } // namespace
 
+RgbColor sliderHueColor(double position) noexcept {
+  constexpr std::uint8_t MAX_CHANNEL = 255;
+  constexpr std::array<RgbColor, 7> HUE_STOPS{{{MAX_CHANNEL, 0, 0}, {MAX_CHANNEL, MAX_CHANNEL, 0},
+                                             {0, MAX_CHANNEL, 0}, {0, MAX_CHANNEL, MAX_CHANNEL},
+                                             {0, 0, MAX_CHANNEL}, {MAX_CHANNEL, 0, MAX_CHANNEL}, {MAX_CHANNEL, 0, 0}}};
+
+  if (!std::isfinite(position) || position <= 0 || position >= 1) {
+    return HUE_STOPS.front();
+  }
+
+  const auto scaled = position * static_cast<double>(HUE_STOPS.size() - 1);
+  const auto index = std::min(static_cast<std::size_t>(scaled), HUE_STOPS.size() - 2);
+  const auto start = HUE_STOPS[index];
+  const auto end = HUE_STOPS[index + 1];
+  const auto fraction = scaled - static_cast<double>(index);
+  const auto channel = [fraction](std::uint8_t left, std::uint8_t right) {
+    return static_cast<std::uint8_t>(std::lround(std::lerp(static_cast<double>(left), static_cast<double>(right), fraction)));
+  };
+
+  return {channel(start.red, end.red), channel(start.green, end.green), channel(start.blue, end.blue)};
+}
+
 Slider::Slider(WidthPolicy width, SliderOptions options, ControlStyle style, SizePolicy policy)
     : Control(sliderGlyph("", width), "", "", style, policy),
-      options_{options.preferredWidth, options.pageSteps, options.maxPaintCells, options.readOnly},
+      options_{options.preferredWidth, options.pageSteps, options.maxPaintCells, options.readOnly, options.skin == SliderSkin::HUE},
       track_(sliderGlyph("-", width)), fill_(sliderGlyph("-", width)), thumb_(sliderGlyph("O", width)) {
-  if (options.skin < SliderSkin::ASCII || options.skin > SliderSkin::BLOCKS) {
+  if (options.skin < SliderSkin::ASCII || options.skin > SliderSkin::HUE) {
     validGlyphs_ = false;
     return;
   }
@@ -50,6 +72,9 @@ Slider::Slider(WidthPolicy width, SliderOptions options, ControlStyle style, Siz
       break;
     case SliderSkin::BLOCKS:
       source = {"\xe2\x96\x91", "\xe2\x96\x88", "\xe2\x96\xa0"};
+      break;
+    case SliderSkin::HUE:
+      source = {"\xe2\x94\x81", "\xe2\x94\x81", "\xe2\x97\x89"};
       break;
     default:
       validGlyphs_ = false;
@@ -156,7 +181,12 @@ std::expected<void, TreeError> Slider::paint(PaintContext &context) {
   for (std::int32_t column = 0; column < width; ++column) {
     const bool isThumb = column == thumbColumn_;
     const bool isFill = column < thumbColumn_;
-    const auto &partInk = isThumb ? parts.thumb : isFill ? parts.fill : parts.track;
+    auto partInk = isThumb ? parts.thumb : isFill ? parts.fill : parts.track;
+
+    if (options_.hueTrack && enabled() && !isThumb) {
+      partInk.foreground = sliderHueColor(static_cast<double>(column) / static_cast<double>(width - 1));
+    }
+
     const auto &glyph = isThumb ? thumb_ : isFill ? fill_ : track_;
     const std::array<RenderCommand, 1> command{TextCommand{{column, 0}, glyph, bounds_, partInk}};
     auto submitted = context.submit(command);
