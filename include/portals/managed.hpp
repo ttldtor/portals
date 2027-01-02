@@ -21,6 +21,7 @@
 #include <portals/primitives.hpp>
 #include <portals/radio_group.hpp>
 #include <portals/scroll_controls.hpp>
+#include <portals/range_slider.hpp>
 #include <portals/slider.hpp>
 #include <portals/spin_box.hpp>
 #include <portals/spinner.hpp>
@@ -1032,6 +1033,14 @@ public:
    * @return Authoritative bool model value or checked owner/node/model-type failure; no reporting.
    */
   std::expected<bool, ManagedError> checkedValue(Node<CheckBox> node);
+
+  /** @brief Bind a range slider before running this scene and request held-button motion from native hosts.
+   * @param node Live descendant of this managed scene.
+   * @param model Owning interval property from the same application's tree.
+   * @return Scoped binding or a checked managed admission or binding error.
+   */
+  std::expected<RangeSliderBinding, ManagedError> bindRangeSlider(Node<RangeSlider> node,
+                                                                 std::shared_ptr<Property<NumericInterval>> model);
   /** @param node Managed bool-bound checkbox or subtype. @param value Replacement bool.
    * @return Exact programmatic bool receipt, without user onChange or automatic reporting.
    */

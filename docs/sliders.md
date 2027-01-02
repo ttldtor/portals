@@ -228,3 +228,11 @@ specified in [layout](layout.md).
 The native `setSliderReadOnly` operation changes the input gate and invalidates
 paint. A standalone `StyleEngine` user must refresh styles after changing that
 predicate to re-evaluate `:read-only` declarations.
+
+## Selecting a range
+
+`RangeSlider` presents two endpoints on one track. Focus it with Tab, press Space to select the other handle, then use arrows or Home/End to move the selected endpoint. Pointer input chooses the nearest handle and supports dragging. Endpoints stop at each other and may coincide.
+
+Bind the widget with `ManagedScene::bindRangeSlider` to one `Property<NumericInterval>` before running a native scene. The managed entry point requests held-button motion from the terminal. The free `bindRangeSlider` is for hosts that configure their own pointer protocol. The property owns the two endpoints and the numeric domain in a single snapshot. Programmatic assignments retain exact off-grid values. Pointer edits use the same domain-anchored snapping as `Slider`, and keyboard steps retain off-grid offsets until they reach a bound. Keep the binding token and property alive while the widget is in use, and release them on the UI thread before the tree and router.
+
+Build `portals_range_slider_example` to try the [interactive range example](../examples/range_slider/main.cpp). F2 changes the theme and F10 exits.
