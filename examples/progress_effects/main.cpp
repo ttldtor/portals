@@ -46,9 +46,11 @@ public:
    * @param seconds Automatic exit delay; zero disables the deadline.
    * @param progress Fixed fraction, or a negative value for automatic progress.
    * @param reduced Disable animated reference ticks.
+   * @param frameProgress Show cumulative progress along the border.
    */
-  ProgressEffectGallery(bool light, bool ascii, int mode, int seconds, double progress, bool reduced)
-      : light_(light), reduced_(reduced), mode_(mode), fixedProgress_(progress),
+  ProgressEffectGallery(bool light, bool ascii, int mode, int seconds, double progress, bool reduced,
+                        bool frameProgress)
+      : light_(light), reduced_(reduced), frameProgress_(frameProgress), mode_(mode), fixedProgress_(progress),
         app_(example::take(Application::create())), owner_(example::take(ManagedScene::create(*app_))) {
     ProgressEffectOptions options;
 
@@ -61,9 +63,16 @@ public:
     frame.pattern = FramePattern::ROUNDED;
     frame.title = " Progress effects ";
     frame.titleDecoration = TitleDecoration::SQUARE;
+    frame.progress = frameProgress_ ? progressState() : ProgressState{};
+    frame.progressStyle = CellStyle{RgbColor{20, 140, 170}, {}, true};
 
-    const auto body = example::take(
-      ui::mount(*owner_, ui::vbox(ui::label(caption_, "Progress effect"), ui::label(motionCaption_, "Running"), ui::label("").flex(), ui::progressEffect(surface_, options).height(2), ui::label("").flex(), ui::label("F2 theme | F3/F4 effect"), ui::label("F5 state | F6 restart"), ui::label("Space pause | F10 quit")).framed(frame).flex()));
+    const auto body = example::take(ui::mount(*owner_,
+      ui::vbox(ui::label(caption_, "Progress effect"), ui::label(motionCaption_, "Running"), ui::label("").flex(),
+               ui::progressEffect(surface_, options).height(2), ui::label("").flex(),
+               ui::label("F2 theme | F3/F4 effect"), ui::label("F5 state | F6 restart"),
+               ui::label("F7 frame | Space pause"), ui::label("F10 quit"))
+        .framed(border_, frame)
+        .flex()));
     // Framed sizing addresses the outer Border; the inner column also needs a viewport policy.
     example::take(setSizePolicy(app_->tree(), body, DEFAULT_VIEWPORT_POLICY));
     example::take(owner_->theme(light_ ? catppuccinLatteTheme() : nordTheme()));
@@ -95,11 +104,15 @@ public:
 
       last_ = app_->now();
       updateCaption();
-      example::take(app_->tree().invalidate(surface_.node(), Invalidation::PAINT));
+      refreshProgress();
       schedule();
     }));
     example::take(owner_->onKey(example::take(parseShortcut("F6")), [this] {
       restart();
+    }));
+    example::take(owner_->onKey(example::take(parseShortcut("F7")), [this] {
+      frameProgress_ = !frameProgress_;
+      example::take(setBorderProgress(app_->tree(), border_.node(), frameProgress_ ? progressState() : ProgressState{}));
     }));
     example::take(owner_->onKey(Shortcut{key::Chord{InputKey::CHARACTER, U' '}}, [this] {
       paused_ = !paused_;
@@ -250,10 +263,9 @@ public:
     }
 
     ProgressEffectState state;
-    state.progress.value = fixedProgress_ >= 0 ? fixedProgress_ : std::min(1.0, static_cast<double>(elapsed_) / LOAD_MS);
+    state.progress = progressState();
     state.completion =
       fixedProgress_ >= 0 ? 0 : (elapsed_ > LOAD_MS ? static_cast<double>(elapsed_ - LOAD_MS) / SETTLE_MS : 0.0);
-    state.progress.mode = STATES[statusIndex_];
     if (state.progress.mode == ProgressMode::SUCCEEDED)
       state.completion = 1;
     state.frame = frame_;
@@ -308,8 +320,22 @@ private:
     paused_ = false;
     last_ = app_->now();
     updateCaption();
-    example::take(app_->tree().invalidate(surface_.node(), Invalidation::PAINT));
+    refreshProgress();
     schedule();
+  }
+
+  ProgressState progressState() const noexcept {
+    const auto value = fixedProgress_ >= 0 ? fixedProgress_ : std::min(1.0, static_cast<double>(elapsed_) / LOAD_MS);
+
+    return {STATES[statusIndex_], value};
+  }
+
+  void refreshProgress() {
+    if (frameProgress_) {
+      example::take(setBorderProgress(app_->tree(), border_.node(), progressState()));
+    }
+
+    example::take(app_->tree().invalidate(surface_.node(), Invalidation::PAINT));
   }
 
   void updateCaption() {
@@ -339,18 +365,19 @@ private:
 
       last_ = now;
       ++frame_;
-      example::take(app_->tree().invalidate(surface_.node(), Invalidation::PAINT));
+      refreshProgress();
       schedule();
     }));
   }
 
-  bool light_{}, paused_{}, reduced_{};
+  bool light_{}, paused_{}, reduced_{}, frameProgress_{};
   int mode_{};
   std::size_t statusIndex_{};
   double fixedProgress_{-1};
   std::uint32_t frame_{};
   std::unique_ptr<Application> app_;
   std::unique_ptr<ManagedScene> owner_;
+  ui::Ref<Border> border_;
   ui::Ref<ProgressEffect> surface_;
   ui::Ref<Label> caption_;
   ui::Ref<Label> motionCaption_;
@@ -362,14 +389,23 @@ private:
 
 /** @brief CLI help/validation complete before creating application services or opening a terminal. */
 int main(int argc, char **argv) {
-  bool help{}, check{}, ascii{}, reduced{};
+  bool help{}, check{}, ascii{}, reduced{}, frameProgress{};
   std::string progressText;
   double progress = -1;
   int mode{}, seconds{};
   std::string theme = "dark";
-  auto cli = lyra::cli() | lyra::opt(check)["--check"]("Prepare all 50 effects at 80x25 and 32x18 without opening a terminal") | lyra::opt(theme, "theme")["--theme"]("dark (default) or light").choices("dark", "light") | lyra::opt(mode, "mode")["--mode"]("Initial effect: 0..49 (default 0)") | lyra::opt(progressText, "fraction")["--progress"]("Fixed finite fraction 0..1; default 9s fill then 1.5s completion and hold") | lyra::opt(reduced)["--reduced-motion"]("Use stationary frame zero") | lyra::opt(ascii)["--ascii"]("Use portable ASCII brushes") | lyra::opt(seconds, "seconds")["--seconds"]("Exit after 1..3600 seconds; default 0 waits") | lyra::help(help).description("Progress effects: 50 deterministic native progress effects. "
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 "No files or network. F2 theme, F3/F4 effect (restarts), F5 state, F6 restart, Space pause, F10 quit. "
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 "Exit 0 success/help, 1 runtime failure, 2 invalid arguments.");
+  auto cli = lyra::cli()
+    | lyra::opt(check)["--check"]("Prepare all 50 effects at 80x25 and 32x18 without opening a terminal")
+    | lyra::opt(theme, "theme")["--theme"]("dark (default) or light").choices("dark", "light")
+    | lyra::opt(mode, "mode")["--mode"]("Initial effect: 0..49 (default 0)")
+    | lyra::opt(progressText, "fraction")["--progress"]("Fixed finite fraction 0..1; default 9s fill then 1.5s completion and hold")
+    | lyra::opt(reduced)["--reduced-motion"]("Use stationary frame zero")
+    | lyra::opt(ascii)["--ascii"]("Use portable ASCII brushes")
+    | lyra::opt(frameProgress)["--frame-progress"]("Show cumulative progress on the border (default off)")
+    | lyra::opt(seconds, "seconds")["--seconds"]("Exit after 1..3600 seconds; default 0 waits")
+    | lyra::help(help).description("Progress effects: 50 deterministic native progress effects. "
+                                   "No files or network. F2 theme, F3/F4 effect (restarts), F5 state, F6 restart, "
+                                   "F7 frame, Space pause, F10 quit. Exit 0 success/help, 1 runtime failure, 2 invalid arguments.");
 
   const auto parsed = cli.parse({argc, argv});
 
@@ -403,7 +439,7 @@ int main(int argc, char **argv) {
     }
   }
   try {
-    ProgressEffectGallery demo(theme == "light", ascii, mode, seconds, progress, reduced);
+    ProgressEffectGallery demo(theme == "light", ascii, mode, seconds, progress, reduced, frameProgress);
 
     if (check) {
       demo.check();

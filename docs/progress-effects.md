@@ -116,3 +116,5 @@ explicit resource and timing contracts, not a promise of browser-rendering parit
 ## Gallery cycle and restart
 
 The gallery starts at zero, fills for nine seconds, then plays the full 1.5-second completion phase at 100%. It enters Succeeded automatically and holds without idle repainting. F6 restarts; F3/F4 select another effect and restart it. Space pauses or resumes the current phase. F5 still cycles the explicit states; returning to Running starts a new cycle. A fixed `--progress` keeps its supplied fraction and animates until stopped; `--reduced-motion` keeps the reference frame at zero.
+
+Press F7 to show or hide cumulative progress along the outer frame. It fills clockwise, holds the full outline at 100%, and restarts with the effect. Pause freezes both displays. The frame option starts off; pass `--frame-progress` to enable it at launch. A fixed `--progress` uses the same fraction for the frame and the effect.
